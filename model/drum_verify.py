@@ -60,6 +60,33 @@ if _REFUSAL_TOOLS not in sys.path:
 import exit_contract  # noqa: E402
 import refusal  # noqa: E402
 
+
+class Refused(refusal.Refused, ValueError, RuntimeError):
+    """A precondition is not met; nothing was attempted. Also a `ValueError`
+    (the shape every drum reader's refusal has, #1861) and a `RuntimeError`
+    (what the --json destination check raised before), so a caller written
+    against either type catches it."""
+
+
+def check_json_destination(name: str) -> None:
+    """Make `--json`'s parent directory, or REFUSE the path.
+
+    Called before any voice is read, so a path that names a directory, or
+    whose parent cannot be made, is refused in seconds. It used to raise at the
+    write instead, after the whole table had been measured: exit 1 and a
+    traceback, which is what a caller reads as a failed comparison, with the
+    record lost (#2097). A parent that is there but not writable passes here
+    -- `mkdir(exist_ok=True)` cannot see permission -- and is REFUSED at the
+    write."""
+    p = pathlib.Path(name)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as why:
+        raise Refused(f"--json {name}: its parent cannot be made ({why})") from why
+    if p.is_dir():
+        raise Refused(f"--json {name} is a directory, not a file to write")
+
+
 # The sixteen sounds, in the order model/drums_fx_render.py numbers the solo
 # renders (drums_fx.SOUND_NAMES). STOPS is kept as the revision-8 subset so a
 # caller can still ask for just those eight.
@@ -207,12 +234,6 @@ OSC_NOMINAL = [205.3, 369.6, 304.4, 522.7, 800.0, 540.0]
 
 
 # ---------------------------------------------------------------- io ----------
-class Refused(refusal.Refused, ValueError):
-    """A WAV this module cannot read: absent, not RIFF, a directory (#1861).
-    Also a `ValueError`, the shape every drum reader's refusal has, so a
-    caller written against either type catches it."""
-
-
 def read_wav(path: str) -> tuple[int, np.ndarray]:
     """Mono float64, DC removed, peak-normalised to 1.0. Levels are not
     comparable across the reference set anyway (LEVEL was pinned at max).
@@ -688,6 +709,13 @@ def main() -> int:
         print(f"!! no reference recording mapped for {unknown}", file=sys.stderr)
         a.voices = [v for v in a.voices if v in REF_MAIN]
 
+    if a.json:
+        try:
+            check_json_destination(a.json)
+        except Refused as why:
+            print(f"REFUSED: {why}", file=sys.stderr)
+            return 2
+
     os.makedirs(a.out, exist_ok=True)
     results, refs_wav, ours_wav = {}, {}, {}
 
@@ -781,8 +809,13 @@ def main() -> int:
         return exit_contract.REFUSED
 
     if a.json:
-        with open(a.json, "w") as fh:
-            json.dump(results, fh, indent=1, default=float)
+        try:
+            with open(a.json, "w") as fh:
+                json.dump(results, fh, indent=1, default=float)
+        except OSError as why:
+            print(f"REFUSED: the table above was measured, but --json {a.json} could not be "
+                  f"written ({why})", file=sys.stderr)
+            return 2
         print(f"\nmetrics: {a.json}")
     return 0
 
