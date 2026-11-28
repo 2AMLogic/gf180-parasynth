@@ -45,6 +45,7 @@ sys.path.insert(0, str(ROOT / "model"))
 
 import audio_measure as am                                          # noqa: E402
 import partial_trajectory as pt                                     # noqa: E402
+import refusal                                                      # noqa: E402
 import refprofile as rp                                             # noqa: E402
 import run_case as rc                                               # noqa: E402
 import scorecard as sb                                              # noqa: E402
@@ -2812,3 +2813,109 @@ def test_a_bench_that_exited_nonzero_is_refused_whatever_it_printed(tmp_path, mo
     res = _m5a_run(monkeypatch, tmp_path, _smoke_report, returncode=1)
     assert _board(res) == sb.NO_VERDICT
     assert "did not pass" in res["note"], res["note"]
+
+
+# ===========================================================================
+# #2171: a substituted filter path's refusal is recognised by FAMILY. A class
+# NAMED `Refused` outside the family, and every other exception, are execution
+# errors.
+# ===========================================================================
+class _PathRefusingInCurve:
+    """Enough of `SelectedFilterPath`'s interface to reach `curve()`, where it raises."""
+    engine = "control-engine"
+
+    def __init__(self, error):
+        self.error = error
+
+    def curve(self, freqs, cut_hz, res, amp):
+        raise self.error
+
+
+def _as_far_as_the_substituted_curve(monkeypatch, path):
+    """The real `run_filter_case` on F1A, both frozen clips stood in by one curve
+    on one grid, so the path's `curve()` is the next call."""
+    freqs = np.geomspace(100.0, 8000.0, 24)
+    clip = (freqs, np.zeros(len(freqs)), {"sha256": "0" * 64, "rig": None})
+    monkeypatch.setattr(rc, "load_filter_reference", lambda clip_id, inject="": clip)
+    monkeypatch.setattr(rc, "dut_probe_grid", lambda meta: freqs)
+    case = next(c for c in rc.load_cases() if c["case_id"] == "F1A")
+    return rc.run_filter_case(case, "", False, engine_path=path)
+
+
+def _refusal_classes():
+    """One class per shape of refusal a substituted path can raise."""
+    class ToleranceUncited(refusal.Refused):
+        pass
+
+    class PathRefused(refusal.Refused, RuntimeError):
+        pass
+
+    class SourceUnavailable(PathRefused):
+        pass
+    return {"a-siblings-own-Refused": rp.Refused,
+            "the-base-under-another-name": ToleranceUncited,
+            "a-modules-Refused-under-another-name": SourceUnavailable}
+
+
+@pytest.mark.parametrize("shape", ["a-siblings-own-Refused", "the-base-under-another-name",
+                                   "a-modules-Refused-under-another-name"])
+def test_a_substituted_paths_refusal_is_relabelled_whatever_its_class_is_called(monkeypatch, shape):
+    """START RED (#2171). `run_filter_case` knew a substituted path's refusal by
+    the NAME `Refused`, so either shape under another name left it as its own
+    class: not the `run_case.Refused` this boundary owes, for any caller that
+    does not catch the family itself. The relabel names the path's engine."""
+    klass = _refusal_classes()[shape]
+    assert issubclass(klass, refusal.Refused), klass
+    assert (klass.__name__ == "Refused") == (shape == "a-siblings-own-Refused")
+    with pytest.raises(rc.Refused) as err:
+        _as_far_as_the_substituted_curve(monkeypatch, _PathRefusingInCurve(klass("<control>")))
+    assert str(err.value) == "F1 control-engine filter path: <control>"
+
+
+def test_a_class_named_refused_outside_the_family_is_an_execution_error(monkeypatch):
+    """Rule 8, asked of the name test this replaces: a class NAMED `Refused`
+    that is not `refusal.Refused` satisfied it while stating no precondition.
+    The family test rejects it. Intended: `tools/check_refused_base.py` calls
+    such a definition NON-CONFORMING, and `tools/refusal.py` makes the family,
+    not the spelling, the refusal."""
+    impostor = type("Refused", (RuntimeError,), {})
+    assert impostor.__name__ == "Refused" and not issubclass(impostor, refusal.Refused)
+    with pytest.raises(impostor, match="<control>") as err:
+        _as_far_as_the_substituted_curve(monkeypatch, _PathRefusingInCurve(impostor("<control>")))
+    assert "curve" in [fr.name for fr in err.traceback]
+
+
+def test_a_substituted_paths_unrelated_error_stays_an_execution_error(monkeypatch):
+    """The input that defeats the wrong repair (rule 8): a handler that relabels
+    every exception REFUSED. An `AssertionError` raised in `curve()` must leave
+    as itself."""
+    with pytest.raises(AssertionError, match="<control>") as err:
+        _as_far_as_the_substituted_curve(
+            monkeypatch, _PathRefusingInCurve(AssertionError("<control>")))
+    assert "curve" in [fr.name for fr in err.traceback]
+
+
+def test_without_a_substituted_path_only_the_fixed_model_paths_own_refusal_is_relabelled(
+        monkeypatch):
+    """`engine_path is None` is the path every in-tree caller but the RTL scorer
+    takes, and #2171 leaves it alone: the fixed-model path's own `Refused` is
+    relabelled by the first handler, as before, and a family subclass under
+    another name raised in its `curve()` leaves under its own class, as before."""
+    import f1_filter_path as fp
+    other_name = _refusal_classes()["the-base-under-another-name"]
+
+    def fixed_model_path(raised):
+        path = _PathRefusingInCurve(raised)
+        path.engine = rc.ENGINE
+        return path
+
+    monkeypatch.setattr(fp, "SelectedFilterPath",
+                        lambda **kw: fixed_model_path(fp.Refused("<control>")))
+    with pytest.raises(rc.Refused, match=r"^F1 selected filter path: <control>$"):
+        _as_far_as_the_substituted_curve(monkeypatch, None)
+
+    monkeypatch.setattr(fp, "SelectedFilterPath",
+                        lambda **kw: fixed_model_path(other_name("<control>")))
+    with pytest.raises(other_name, match="<control>") as err:
+        _as_far_as_the_substituted_curve(monkeypatch, None)
+    assert not isinstance(err.value, rc.Refused)
