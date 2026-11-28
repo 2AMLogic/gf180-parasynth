@@ -210,9 +210,20 @@ the balance would not fix the tail. Still blocking any knob claim, and therefore
 ## Files
 
 - `candidate3.json` — levels, preservation, all band measures and 1/3 octaves, with commit and dirty flag.
-  Re-derived identically by this session from a clean tree.
+  Re-derived identically by this session from a clean tree — but the commit it names is not on origin (#2027,
+  first paragraph below).
 - `tools/cymbal_tone_realisation.py` — the realisation and its per-1/3-octave error, `--report` / `--check` / `--json`.
 - `tools/test_cymbal_tone_realisation.py` — the tests, including the controls that must fail.
 - `model/cymbal_candidate.py` — revision 3, with the prediction of §1 in its docstring.
 - Reproduce: `python3 tools/cymbal_candidate_eval.py --out <path>` (≈4.5 min), then
   `python3 tools/make_cymbal_pack.py --out <dir>` (≈1.5 min).
+
+**The commit this record names is not on origin (#2027).** `candidate3.json` says `commit: 0eb7719d…`,
+`sources_dirty: false`. On 2026-11-28 that SHA was not an ancestor of `origin/main` in a full-history clone, a fetch of
+every ref origin advertises brought no such object, and the GitHub commits endpoint answered 422
+(`No commit found for SHA`). The flag says `model/` and `tools/` were unmodified relative to that HEAD; it does not make
+the HEAD recoverable, so **the figures in `candidate3.json` cannot be reproduced from a known tree.**
+The file's `source_provenance` key records the lookup and its date, and
+`tools/check_cymbal_source_provenance.py --all` reports it as a historical unknown, never as a verified
+source. It landed in `b3a91221`, a branch commit of the two-parent merge of PR #402, so a squash merge did not
+discard it; it was never part of the branch as pushed, and how it left is not recorded.
