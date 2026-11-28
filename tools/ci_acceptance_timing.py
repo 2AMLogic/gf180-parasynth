@@ -29,7 +29,8 @@ like a check that passed:
 
     0  measured, and the window is clean
     1  measured, and the window contains a timeout cancellation
-    2  REFUSED -- could not measure (no `gh`, API error, window too short)
+    2  REFUSED -- could not measure (no `gh`, API error, window too short, a
+       job or step timestamp of a shape the Actions API did not write)
 
 Network-dependent, so it is NOT part of `make verify`; run it by hand when you
 need the evidence. Its own tests (`tools/test_ci_acceptance_timing.py`) are
@@ -47,6 +48,7 @@ import argparse
 import datetime as _dt
 import json
 import pathlib
+import re
 import statistics
 import subprocess
 import sys
@@ -56,6 +58,8 @@ import refusal
 DEFAULT_WORKFLOW = "moog-acceptance.yml"
 DEFAULT_JOB = "acceptance"
 REFUSED = 2
+_API_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+_A_STAMP = "must be a timestamp as the Actions API writes it (2026-11-28T14:37:08Z)"
 
 
 class Refusal(refusal.Refused, Exception):
@@ -84,16 +88,34 @@ def runner_class(runner_name: str | None) -> str:
     return runner_name
 
 
-def _parse_ts(value: str | None) -> _dt.datetime | None:
-    if not value:
+def _parse_ts(value, field: str = "timestamp", where: str = "") -> _dt.datetime | None:
+    """A timestamp as the Actions API writes it, or None when the API has not
+    recorded it (absent or null). Any other value is REFUSED naming the field
+    and the value (#2191): the shape is pinned rather than left to
+    fromisoformat(), and still parsed under guard because the shape admits
+    2026-13-45T25:61:61Z, which is not a date."""
+    if value is None:
         return None
-    return _dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    want = f"{where}{field} {_A_STAMP}, not {value!r}"
+    if not isinstance(value, str) or not _API_TIME.fullmatch(value):
+        raise Refusal(want)
+    try:
+        return _dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise Refusal(want) from None
 
 
-def _span_seconds(start: str | None, end: str | None) -> float | None:
-    a, b = _parse_ts(start), _parse_ts(end)
+def _span_seconds(start, end, *, where: str = "", start_field: str = "started_at",
+                  end_field: str = "completed_at") -> float | None:
+    """Seconds from `start_field` to `end_field`, or None when either is not
+    recorded. A span that runs backwards is REFUSED (#2191): well-shaped, and a
+    number nobody measured."""
+    a = _parse_ts(start, start_field, where)
+    b = _parse_ts(end, end_field, where)
     if a is None or b is None:
         return None
+    if b < a:
+        raise Refusal(f"{where}{end_field} {end} is before {start_field} {start}")
     return (b - a).total_seconds()
 
 
@@ -127,14 +149,18 @@ def parse_jobs(run_meta: dict, jobs_payload: dict, job_name: str) -> list[JobRec
     for job in jobs_payload.get("jobs") or []:
         if job.get("name") != job_name:
             continue
+        rid = run_meta.get("databaseId") or job.get("run_id")
+        where = f"run {rid} job `{job_name}`: "
         steps: dict[str, float] = {}
-        for step in job.get("steps") or []:
-            dur = _span_seconds(step.get("started_at"), step.get("completed_at"))
+        for i, step in enumerate(job.get("steps") or []):
+            dur = _span_seconds(step.get("started_at"), step.get("completed_at"), where=where,
+                                start_field=f"steps[{i}].started_at",
+                                end_field=f"steps[{i}].completed_at")
             if dur is not None:
                 steps[step.get("name", "?")] = dur
-        job_s = _span_seconds(job.get("started_at"), job.get("completed_at"))
+        job_s = _span_seconds(job.get("started_at"), job.get("completed_at"), where=where)
         out.append(JobRecord(
-            run_id=run_meta.get("databaseId") or job.get("run_id"),
+            run_id=rid,
             event=run_meta.get("event", "?"),
             branch=run_meta.get("headBranch", "?"),
             sha=(run_meta.get("headSha") or "")[:8],
@@ -142,7 +168,8 @@ def parse_jobs(run_meta: dict, jobs_payload: dict, job_name: str) -> list[JobRec
             conclusion=job.get("conclusion") or "?",
             runner=runner_class(job.get("runner_name")),
             runner_name=job.get("runner_name") or "",
-            queue_s=_span_seconds(job.get("created_at"), job.get("started_at")),
+            queue_s=_span_seconds(job.get("created_at"), job.get("started_at"), where=where,
+                                  start_field="created_at", end_field="started_at"),
             job_minutes=(job_s / 60.0) if job_s is not None else None,
             steps=steps,
         ))

@@ -15,8 +15,12 @@ way the full-run log interleaves them.
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
+import os
 import pathlib
+import re
+import subprocess
 import sys
 from dataclasses import asdict
 
@@ -25,9 +29,9 @@ import pytest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from ci_verify_fast_timing import (                                # noqa: E402
-    BATCH, REFERENCE, REFUSED, JobTiming, Refusal, UnitTiming, collect, main, n_files,
-    parse_job_log, parse_summary_line, same_sha_groups, slug, spearman,
-    summarise,
+    BATCH, REFERENCE, REFUSED, JobTiming, Refusal, UnitTiming, _overlap, _parse_ts,
+    _span_seconds, collect, main, n_files, parse_job_log, parse_summary_line,
+    same_sha_groups, slug, spearman, summarise,
 )
 
 PASS_TABLE = [
@@ -370,3 +374,274 @@ def test_the_real_gh_wrapper_reports_gh_absence_as_a_refusal(monkeypatch):
     monkeypatch.setattr(m.subprocess, "run", boom)
     with pytest.raises(Refusal, match="gh"):
         m._gh(["api", "x"], pathlib.Path("."))
+
+
+# -- timestamps: the shape the Actions API writes (#2191) ---------------------
+
+REFERENT = (pathlib.Path(__file__).resolve().parent.parent
+            / "docs/ci-tools-xdist-measurement-2026-11-28")
+A_STAMP = "must be a timestamp as the Actions API writes it (2026-11-28T14:37:08Z)"
+JOB_WINDOW = {"started_at": "2026-11-28T07:08:28Z", "completed_at": "2026-11-28T07:18:57Z"}
+OTHER_RUNS = [
+    {"id": 1, "created_at": "2026-11-28T07:08:12Z", "updated_at": "2026-11-28T08:05:17Z"},
+    {"id": 2, "created_at": "2026-11-28T07:00:00Z", "updated_at": "2026-11-28T09:00:00Z"},
+    {"id": 3, "created_at": "2026-11-28T07:00:00Z", "updated_at": "2026-11-28T07:08:00Z"},
+    {"id": 4, "created_at": "2026-11-28T08:00:00Z", "updated_at": "2026-11-28T09:00:00Z"},
+]
+
+
+@pytest.mark.parametrize("value", ["soon", 5, "2026-11-28", "", 0, False, True], ids=repr)
+def test_parse_ts_refuses_a_stamp_of_the_wrong_shape_rather_than_answering(value):
+    """The rows of #2191 at the function, for this module's own copy of the
+    helper: on origin/main the same ValueError ('soon'), AttributeError (5,
+    True), None read as 'not recorded' ('', 0, False) and naive datetime for
+    the bare date that tools/test_ci_acceptance_timing.py records."""
+    with pytest.raises(Refusal):
+        _parse_ts(value)
+
+
+def test_parse_ts_refuses_a_well_shaped_stamp_that_is_not_a_date():
+    """The input that defeats a guard on shape alone: the regex is satisfied,
+    fromisoformat() raises ValueError, and main() catches only Refusal."""
+    with pytest.raises(Refusal):
+        _parse_ts("2026-13-45T25:61:61Z")
+
+
+@pytest.mark.parametrize("value", ["2026-11-28T14:37:08", "2026-11-28T14:37:08+00:00",
+                                   "2026-11-28T14:37:08.5Z", "20261128T143708Z"], ids=repr)
+def test_parse_ts_refuses_the_spellings_fromisoformat_accepts_and_the_api_never_wrote(value):
+    """Pinned to what the API writes: all 540 started_at / completed_at in the
+    committed jobs documents end in Z at whole seconds. `+00:00` is refused
+    with the rest: nothing that writes this payload spells it that way, and a
+    pin that admits two spellings is not pinned."""
+    with pytest.raises(Refusal):
+        _parse_ts(value)
+
+
+def test_parse_ts_reads_null_as_not_recorded():
+    """The API's own spelling of 'not recorded' (a job or a step still
+    running): absent and null both arrive as None, and that is not a refusal."""
+    assert _parse_ts(None) is None
+
+
+def test_parse_ts_still_parses_the_api_shape():
+    assert _parse_ts("2026-11-28T14:37:08Z") == dt.datetime(2026, 11, 28, 14, 37, 8,
+                                                            tzinfo=dt.timezone.utc)
+
+
+def test_a_span_that_runs_backwards_is_refused_not_a_negative_number():
+    """On origin/main this answered -1511.0: a number nobody measured, in the
+    place a measurement goes."""
+    with pytest.raises(Refusal, match="completed_at 2026-11-28T14:37:08Z is before "
+                                      "started_at 2026-11-28T15:02:19Z"):
+        _span_seconds("2026-11-28T15:02:19Z", "2026-11-28T14:37:08Z")
+
+
+def test_a_span_with_one_end_of_the_wrong_shape_is_refused_not_a_type_error():
+    """On origin/main: TypeError, can't subtract offset-naive and offset-aware."""
+    with pytest.raises(Refusal, match="started_at must be a timestamp"):
+        _span_seconds("2026-11-28", "2026-11-28T15:02:19Z")
+
+
+def test_a_forward_span_keeps_its_value_and_an_equal_one_is_zero():
+    """The control for both guards. A well-formed span is unchanged; an equal
+    pair is 0.0 and not backwards (121 of the 252 step spans in the committed
+    jobs documents are exactly zero); an unrecorded end is still no measurement."""
+    assert _span_seconds("2026-11-28T14:37:08Z", "2026-11-28T15:02:19Z") == 1511.0
+    assert _span_seconds("2026-11-28T14:37:08Z", "2026-11-28T14:37:08Z") == 0.0
+    assert _span_seconds(None, "2026-11-28T15:02:19Z") is None
+    assert _span_seconds("2026-11-28T14:37:08Z", None) is None
+
+
+def test_overlap_still_counts_only_the_runs_in_flight_and_skips_an_unrecorded_one():
+    """The control for the guard below: run 2 overlaps the job window, run 3
+    ended before it began and run 4 began after it ended. A run whose stamps
+    the API has not recorded is skipped, as before, and is not a refusal."""
+    assert _overlap(OTHER_RUNS[0], JOB_WINDOW, OTHER_RUNS) == 1
+    unrecorded = [dict(r, created_at=None, updated_at=None) if r["id"] == 2 else r for r in OTHER_RUNS]
+    assert _overlap(OTHER_RUNS[0], JOB_WINDOW, unrecorded) == 0
+
+
+@pytest.mark.parametrize("field,value,spelt", [("created_at", "soon", "'soon'"),
+                                               ("updated_at", 5, "5"),
+                                               ("created_at", "2026-11-28", "'2026-11-28'")])
+def test_overlap_refuses_one_bad_stamp_among_several_runs_naming_that_run(field, value, spelt):
+    """One bad stamp among several runs. On origin/main 'soon' and 5 left as
+    ValueError and AttributeError, and the bare date as TypeError when it
+    reached the comparison with the job's zoned end."""
+    runs = [dict(r, **{field: value}) if r["id"] == 2 else r for r in OTHER_RUNS]
+    with pytest.raises(Refusal, match=re.escape(f"other run 2 {field} {A_STAMP}, not {spelt}")):
+        _overlap(OTHER_RUNS[0], JOB_WINDOW, runs)
+
+
+def _payload_with(step: bool = False, **fields) -> dict:
+    """A `/jobs` document whose gate step's fields are replaced, or the job's
+    when `step` is False. Both of its spans are 629 s."""
+    doc = _jobs_payload(44, 1, "success", "2026-11-28T07:08:28Z", "2026-11-28T07:18:57Z")
+    (doc["jobs"][0]["steps"][0] if step else doc["jobs"][0]).update(fields)
+    return doc
+
+
+def _two_completed_runs(**fields) -> dict:
+    """RUNS with its in-progress run completed and `fields` replaced on it, so
+    `_overlap` has another run to hold the job's window against."""
+    second = dict(RUNS["workflow_runs"][1], status="completed", run_attempt=1, **fields)
+    return {"workflow_runs": [dict(RUNS["workflow_runs"][0], run_attempt=1), second]}
+
+
+def _main_with_gh_stubbed(monkeypatch, jobs: dict, runs: dict | None = None) -> int:
+    import ci_verify_fast_timing as m
+
+    def fake_gh(args, cwd):
+        if args[0] == "api" and "runs?per_page" in args[1]:
+            return json.dumps(runs or RUNS)
+        if args[0] == "api":
+            return json.dumps(jobs)
+        return "\n".join(PASS_TABLE) + "\n"
+    monkeypatch.setattr(m, "_gh", fake_gh)
+    return main(["--limit", "5"])
+
+
+ISSUE_STAMPS = [
+    ("gate step started_at='soon'", _payload_with(step=True, started_at="soon"), None,
+     f"steps[0].started_at {A_STAMP}, not 'soon'"),
+    ("gate step completed_at=5", _payload_with(step=True, completed_at=5), None,
+     f"steps[0].completed_at {A_STAMP}, not 5"),
+    ("job started_at is a bare date", _payload_with(started_at="2026-11-28"),
+     _two_completed_runs(), f"started_at {A_STAMP}, not '2026-11-28'"),
+    ("job completed_at=''", _payload_with(completed_at=""), None,
+     f"completed_at {A_STAMP}, not ''"),
+    ("gate step runs backwards", _payload_with(step=True, completed_at="2026-11-28T07:08:27Z"), None,
+     "steps[0].completed_at 2026-11-28T07:08:27Z is before steps[0].started_at 2026-11-28T07:08:28Z"),
+    ("another run's created_at='soon'", _payload_with(), _two_completed_runs(created_at="soon"),
+     f"other run 2 created_at {A_STAMP}, not 'soon'"),
+    ("another run's updated_at=5", _payload_with(), _two_completed_runs(updated_at=5),
+     f"other run 2 updated_at {A_STAMP}, not 5"),
+]
+
+
+@pytest.mark.parametrize("label,jobs,runs,named", ISSUE_STAMPS, ids=[r[0] for r in ISSUE_STAMPS])
+def test_main_refuses_a_bad_stamp_naming_the_run_the_attempt_the_job_and_the_field(
+        monkeypatch, capsys, label, jobs, runs, named):
+    """Through main(), as a shell calls it, with the `gh` fetch stubbed. On
+    origin/main the first two and the last two left as a traceback (exit 1,
+    FAIL's code) and the rest answered with a report. The message is the proof
+    that the refusal came from reading the mutated field, not from somewhere
+    else on the way."""
+    assert _main_with_gh_stubbed(monkeypatch, jobs, runs) == 2, label
+    out, err = capsys.readouterr()
+    assert err.startswith("REFUSED: run 1 attempt 1 job `m5a-fast`: "), (label, err)
+    assert named in err, (label, err)
+    assert out == "" and "Traceback" not in err, label
+
+
+def test_main_still_measures_a_well_formed_payload_through_the_same_stub(monkeypatch, capsys):
+    """The control for every refusal above: the guard did not make the tool
+    refuse everything."""
+    assert _main_with_gh_stubbed(monkeypatch, _payload_with()) == 0
+    out, err = capsys.readouterr()
+    assert err == "" and "2 `m5a-fast` execution(s)" in out
+
+
+def test_main_reads_a_step_the_api_has_not_completed_as_no_gate_time(monkeypatch, capsys):
+    """A job cancelled inside the gate step has no step `completed_at`: no
+    gate time (collect's own test measures that), and not a refusal."""
+    assert _main_with_gh_stubbed(monkeypatch, _payload_with(step=True, completed_at=None)) == 0
+    assert "REFUSED" not in capsys.readouterr().err
+
+
+def test_collect_still_reads_a_job_the_api_has_not_started_as_never_started(monkeypatch):
+    """`started_at: null` is the API's own 'not recorded' for a job the scope
+    filter skipped: the record comes back without a log being fetched, and is
+    not a refusal."""
+    import ci_verify_fast_timing as m
+    seen = []
+
+    def fake_gh(args, cwd):
+        seen.append(args)
+        if args[0] == "api" and "runs?per_page" in args[1]:
+            return json.dumps({"workflow_runs": [dict(RUNS["workflow_runs"][0], run_attempt=1)]})
+        return json.dumps(_payload_with(started_at=None, completed_at=None))
+    monkeypatch.setattr(m, "_gh", fake_gh)
+    [rec] = collect("o/r", "rungs.yml", "m5a-fast", 5, pathlib.Path("."))
+    assert (rec.started_at, rec.table, rec.error, rec.overlap_runs) == (None, False, None, None)
+    assert not [c for c in seen if c[0] == "run"]
+
+
+def _gh_first_on_path(tmp_path, monkeypatch, answers: dict) -> None:
+    """A `gh` first on PATH answering from `answers`: `runs` for the runs
+    listing, `jobs` for a jobs document, `log` for `run view`."""
+    d = tmp_path / "bin"
+    d.mkdir()
+    for name, text in answers.items():
+        (tmp_path / f"{name}.txt").write_text(text)
+    gh = d / "gh"
+    gh.write_text(f"#!{sys.executable}\nimport sys\n"
+                  "a = sys.argv[1:]\n"
+                  "which = 'runs' if a[0] == 'api' and 'runs?' in a[1] else ('jobs' if a[0] == 'api' else 'log')\n"
+                  f"print(open({str(tmp_path) + '/'!r} + which + '.txt').read())\n")
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{d}{os.pathsep}{os.environ['PATH']}")
+
+
+def test_the_shipped_cli_exits_2_without_a_traceback(tmp_path, monkeypatch):
+    """The issue's second row as a shell meets it: the script itself, over a
+    payload whose gate step says 5. On origin/main: `Traceback (most recent
+    call last): ... AttributeError: 'int' object has no attribute 'replace'`,
+    exit 1."""
+    import ci_verify_fast_timing as m
+    _gh_first_on_path(tmp_path, monkeypatch, {
+        "runs": json.dumps(RUNS), "jobs": json.dumps(_payload_with(step=True, completed_at=5)),
+        "log": ""})
+    r = subprocess.run([sys.executable, m.__file__, "--limit", "5"],
+                       capture_output=True, text=True)
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert r.stderr.startswith("REFUSED: run 1 attempt 1 job `m5a-fast`: steps[0].completed_at "), r.stderr
+    assert "Traceback" not in r.stderr and r.stdout == "", r.stderr
+
+
+def _referent_stamps() -> list[tuple[str, str, str, object]]:
+    """(document, job, field, value) for every timestamp in the two committed
+    jobs documents of the #2177 investigation, which the pin was read off: an
+    external referent the API wrote, not this file's own fixtures. The rows
+    whose field is `span` carry the pair (start, end) of a job, a queue or a
+    step."""
+    docs = sorted(REFERENT.glob("jobs-*.json"))
+    assert [d.name for d in docs] == ["jobs-shards.json", "jobs-xdist.json"], docs
+    out = []
+    for d in docs:
+        for job in json.loads(d.read_text())["jobs"]:
+            out += [(d.name, job["name"], f, job[f]) for f in ("created_at", "started_at", "completed_at")]
+            out += [(d.name, job["name"], f"steps[{i}].{f}", s[f])
+                    for i, s in enumerate(job["steps"]) for f in ("started_at", "completed_at")]
+            out += [(d.name, job["name"], "span", (a, b)) for a, b in
+                    [(job["started_at"], job["completed_at"]), (job["created_at"], job["started_at"])]
+                    + [(s["started_at"], s["completed_at"]) for s in job["steps"]]]
+    return out
+
+
+def _strptime(v: str) -> dt.datetime:
+    return dt.datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+
+
+def test_every_stamp_in_the_committed_jobs_documents_parses_and_no_span_runs_backwards():
+    """Positive grounding for the pin, through this module's own copy of the
+    helpers. The regex was read off these documents, so this checks it against
+    them rather than against this file's own examples; it counts them, so an
+    empty referent cannot pass; and it expects each value from strptime(), a
+    reader independent of the code under test. It also pins that no real span
+    runs backwards, so that guard refuses nothing the API wrote."""
+    stamps = _referent_stamps()
+    values = [s for s in stamps if s[2] != "span"]
+    created = [s for s in values if s[2] == "created_at"]
+    assert len(values) == 558 and len(created) == 18       # 540 started_at / completed_at
+    for doc, job, field, v in values:
+        assert _parse_ts(v) == _strptime(v), (doc, job, field, v)
+    spans = [s[3] for s in stamps if s[2] == "span"]
+    assert len(spans) == 288                               # 18 jobs, 18 queues, 252 steps
+    zeros = 0
+    for a, b in spans:
+        secs = _span_seconds(a, b)
+        assert secs == (_strptime(b) - _strptime(a)).total_seconds(), (a, b)
+        zeros += secs == 0
+    assert zeros == 121

@@ -44,7 +44,7 @@ REFUSED IS AN OUTCOME. This queries a live API, so it can fail to answer:
     1  measured, and the window contains a NO-VERDICT unit or a capped job
     2  REFUSED -- could not measure (no `gh`, API error, empty or short
        window, a focus slug that appears in no record, too many unreadable
-       logs)
+       logs, a timestamp of a shape the Actions API did not write)
 
 Network-dependent, so it is NOT part of `make verify`; its tests
 (`tools/test_ci_verify_fast_timing.py`) are offline and parse fixture logs.
@@ -90,6 +90,8 @@ class Refusal(refusal.Refused, Exception):
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s")
 _ROW = re.compile(r"^(PASS|NO-VERDICT|LAUNCH-ERROR|FAIL(?:\([^)]*\))?)\s+(\d+(?:\.\d+)?)s\s+(.*)$")
+_API_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+_A_STAMP = "must be a timestamp as the Actions API writes it (2026-11-28T14:37:08Z)"
 
 
 @dataclass
@@ -197,16 +199,34 @@ def parse_job_log(lines, job: str = DEFAULT_JOB) -> list[UnitTiming]:
     return list(rows.values())
 
 
-def _parse_ts(value: str | None) -> _dt.datetime | None:
-    if not value:
+def _parse_ts(value, field: str = "timestamp", where: str = "") -> _dt.datetime | None:
+    """A timestamp as the Actions API writes it, or None when the API has not
+    recorded it (absent or null). Any other value is REFUSED naming the field
+    and the value (#2191): the shape is pinned rather than left to
+    fromisoformat(), and still parsed under guard because the shape admits
+    2026-13-45T25:61:61Z, which is not a date."""
+    if value is None:
         return None
-    return _dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    want = f"{where}{field} {_A_STAMP}, not {value!r}"
+    if not isinstance(value, str) or not _API_TIME.fullmatch(value):
+        raise Refusal(want)
+    try:
+        return _dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise Refusal(want) from None
 
 
-def _span_seconds(start: str | None, end: str | None) -> float | None:
-    a, b = _parse_ts(start), _parse_ts(end)
+def _span_seconds(start, end, *, where: str = "", start_field: str = "started_at",
+                  end_field: str = "completed_at") -> float | None:
+    """Seconds from `start_field` to `end_field`, or None when either is not
+    recorded. A span that runs backwards is REFUSED (#2191): well-shaped, and a
+    number nobody measured."""
+    a = _parse_ts(start, start_field, where)
+    b = _parse_ts(end, end_field, where)
     if a is None or b is None:
         return None
+    if b < a:
+        raise Refusal(f"{where}{end_field} {end} is before {start_field} {start}")
     return (b - a).total_seconds()
 
 
@@ -368,24 +388,29 @@ def _gh(args: list[str], cwd: pathlib.Path) -> str:
     return proc.stdout
 
 
-def _step_secs(job: dict, name: str) -> float | None:
-    for step in job.get("steps") or []:
+def _step_secs(job: dict, name: str, where: str = "") -> float | None:
+    for i, step in enumerate(job.get("steps") or []):
         if step.get("name") == name:
-            return _span_seconds(step.get("started_at"), step.get("completed_at"))
+            return _span_seconds(step.get("started_at"), step.get("completed_at"), where=where,
+                                 start_field=f"steps[{i}].started_at",
+                                 end_field=f"steps[{i}].completed_at")
     return None
 
 
-def _overlap(run: dict, job: dict, all_runs: list[dict]) -> int | None:
+def _overlap(run: dict, job: dict, all_runs: list[dict], where: str = "") -> int | None:
     """Other runs of this workflow in flight while this job ran (a lower
     bound: only runs inside the fetched window are counted)."""
-    s, e = _parse_ts(job.get("started_at")), _parse_ts(job.get("completed_at"))
+    s = _parse_ts(job.get("started_at"), "started_at", where)
+    e = _parse_ts(job.get("completed_at"), "completed_at", where)
     if s is None or e is None:
         return None
     n = 0
     for other in all_runs:
         if other.get("id") == run.get("id"):
             continue
-        c, u = _parse_ts(other.get("created_at")), _parse_ts(other.get("updated_at"))
+        other_run = f"other run {other.get('id')} "
+        c = _parse_ts(other.get("created_at"), other_run + "created_at", where)
+        u = _parse_ts(other.get("updated_at"), other_run + "updated_at", where)
         if c is not None and u is not None and c <= e and u >= s:
             n += 1
     return n
@@ -399,13 +424,14 @@ def _collect_job(repo: str, run: dict, attempt: int, job_name: str, cwd: pathlib
     if not hits:
         return None                                      # the job is not in this attempt at all
     j = hits[0]
+    where = f"run {rid} attempt {attempt} job `{job_name}`: "
     rec = JobTiming(
         run_id=rid, attempt=attempt, event=run.get("event", "?"), branch=run.get("head_branch", "?"),
         sha=(run.get("head_sha") or "")[:8], created_at=run.get("created_at", ""),
         conclusion=j.get("conclusion") or "?", runner_name=j.get("runner_name") or "",
         started_at=j.get("started_at"), completed_at=j.get("completed_at"),
-        gate_secs=_step_secs(j, GATE_STEP), units=[], table=False,
-        overlap_runs=_overlap(run, j, all_runs), error=None, job_id=j.get("id"))
+        gate_secs=_step_secs(j, GATE_STEP, where), units=[], table=False,
+        overlap_runs=_overlap(run, j, all_runs, where), error=None, job_id=j.get("id"))
     if not j.get("started_at"):
         return rec                                      # never started (skipped by the scope filter)
     try:
