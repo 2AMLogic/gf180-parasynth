@@ -29,6 +29,7 @@ printed). Exit 2: REFUSED, and nothing above it is a measurement.
 """
 from __future__ import annotations
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -79,6 +80,16 @@ def stop_hogs(live: list[subprocess.Popen]) -> None:
             h.kill()
     for h in live:
         h.wait()
+
+
+def require_xdist() -> None:
+    """`pytest_argv` passes `-n 2`, which only pytest-xdist understands. Without
+    it pytest exits 4 ("unrecognized arguments: -n"), which is no verdict; say
+    so by name instead of leaving the reader to decode a tail dump."""
+    if importlib.util.find_spec("xdist") is None:
+        raise Refused("pytest-xdist is not installed in this interpreter "
+                      f"({sys.executable}); this probe runs `-n 2` and cannot "
+                      "run without it. Install pytest-xdist in a venv.")
 
 
 def pytest_argv() -> list[str]:
@@ -220,6 +231,11 @@ def main(argv: list[str]) -> int:
         ap.error(f"--hogs values must be 0..{MAX_HOGS} (shared host) and --runs at least 1")
     if a.pin is not None and shutil.which("taskset") is None:
         print("REFUSED: --pin needs taskset, which this host lacks.", file=sys.stderr)
+        return REFUSED
+    try:
+        require_xdist()
+    except Refused as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
         return REFUSED
     BASTEMP.parent.mkdir(parents=True, exist_ok=True)
 

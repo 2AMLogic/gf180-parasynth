@@ -126,6 +126,17 @@ def test_a_hog_that_dies_mid_run_refuses_rather_than_reports_that_run_as_load(mo
         probe.probe(hogs=1, pin=None, runs=1, timeout=1.0)
 
 
+def test_missing_xdist_refuses_by_name_not_as_pytest_exit_4(monkeypatch):
+    monkeypatch.setattr(probe.importlib.util, "find_spec", lambda name: None)
+    with pytest.raises(probe.Refused, match="pytest-xdist is not installed"):
+        probe.require_xdist()
+    monkeypatch.setattr(probe, "BASTEMP", probe.BASTEMP)
+    assert probe.main(["--hogs", "0", "--runs", "1"]) == probe.REFUSED
+
+
+@pytest.mark.skipif(probe.importlib.util.find_spec("xdist") is None,
+                    reason="REFUSED precondition: the real run uses `-n 2`, needs pytest-xdist "
+                           "(absent from the `tools` CI job by declared scope)")
 def test_one_real_run_beside_one_real_hog_harvests_both_observations(tmp_path, monkeypatch):
     monkeypatch.setattr(probe, "BASTEMP", tmp_path / "pytest-tmp")
     r = probe.probe(hogs=1, pin=None, runs=1, timeout=300.0)["runs"][0]
