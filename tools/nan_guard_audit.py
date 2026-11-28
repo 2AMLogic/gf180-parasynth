@@ -988,10 +988,11 @@ def sites_main(gate: bool, ref: str | None, root: pathlib.Path = ROOT) -> int:
 # lives: a population held in a local (`max(err)`), a running accumulator's
 # other operand (`worst = max(worst, abs(db - ref))`), a non-literal argument
 # after a first one that is not a population (`max(math.log2(lo / p) ..., ...)`).
-# The rule here counts them: with `rebalance` registered, 115 sites in 32
+# The rule here counts them: with `rebalance` registered, 118 sites in 33
 # files on each of those trees -- the filed 48, `rebalance`'s own `min()`
 # (a first-argument population the filed walk missed only because nothing in
-# the function's name matches), and 66 beyond both.
+# the function's name matches), and 68 beyond both (counts as of 177e38a3, which added
+# `xdist_run_table.render_summary`'s three).
 #
 # WHAT THE GATE IS BLIND TO, stated rather than left to be found:
 #
@@ -1120,16 +1121,18 @@ def aggregate_sites(sources: dict[str, str],
 #: entry covers every occurrence of its key: `holdout.py`'s seven
 #: `max(worst, FAIL)` are one verdict.
 #:
-#: 115 sites, 98 keys, on origin/main @ 616b8d63 with #2019 merged and this
-#: branch's two guards, 2026-11-28. 49 of the sites pass the filed walk's own
-#: test (the filed 48 and `rebalance`'s); the other 66 are what that test
+#: 118 sites, 101 keys, on origin/main @ 616b8d63 with #2019 merged and this
+#: branch's two guards, 2026-11-28, plus `xdist_run_table.render_summary`'s three,
+#: which landed on main after that tree (2c0677b4) and were triaged against 177e38a3.
+#: 50 of the sites pass the filed walk's own test (the filed 48, `rebalance`'s
+#: and `max(walls)`'s); the other 68 are what that test
 #: dropped. A `file:line` cites the tree the verdict was written against --
 #: origin/main as above -- and this branch's two guards come after it, shifting
 #: the lines from cymbal_band_balance.py:736 and cymbal_tone_render.py:292 down.
 #:
 #:   12 REACHABLE, 10 keys     7 repaired here behind two refusals, 2 with a
 #:                             repair in flight on #1928, 3 filed as #2081
-#:   42 UNREACHABLE, 36 keys   an integer, a literal beside a first-position
+#:   45 UNREACHABLE, 39 keys   an integer, a literal beside a first-position
 #:                             value, a token grammar with no nan spelling, a
 #:                             guard that raises first, or a value nothing reads
 #:   61 UNDETERMINED, 52 keys  57 a value computed in process with no record or
@@ -1137,7 +1140,7 @@ def aggregate_sites(sources: dict[str, str],
 #:                             numbers read off a plan's JSON rows without a
 #:                             cast; each says what would settle it
 #:
-#: WRONG BEFORE RIGHT (98 keys): 1 was first judged unreachable and then found
+#: WRONG BEFORE RIGHT (101 keys): 1 was first judged unreachable and then found
 #: reachable -- `cymbal_tone_render.verdict`'s four, passed over on a reading
 #: of `verdict(ours, ref)`'s signature (two dicts, in-process) before
 #: `fischer_curves()` was read and turned out to be a `json.loads`. One
@@ -1578,6 +1581,19 @@ AGGREGATE_VERDICTS: dict[tuple, tuple] = {
     ('tools/werner_fig9.py', 'min', 'check', 'min(lo)'):
         _v(UNDETERMINED,
            "the other end of the same three edges."),
+    ('tools/xdist_run_table.py', 'max', 'render_summary', 'max(r.peak_tree_rss_mb for r in group)'):
+        _v(UNREACHABLE,
+           ("`peak_tree_rss_mb` is `int(mem[\"peak_tree_rss_mb\"])` (L180), an integer, and an int has "
+            "no NaN spelling; `int()` of a NaN or Infinity raises before the field is stored.")),
+    ('tools/xdist_run_table.py', 'max', 'render_summary', 'max(walls)'):
+        _v(UNREACHABLE,
+           ("`walls` is `job_wall_min` (L211), a difference of two `datetime`s parsed by "
+            "`fromisoformat` (`_t`, L155), divided by a constant. A datetime has no NaN and an "
+            "unparseable stamp raises, so the float is finite or the run refuses. None is filtered "
+            "out by the comprehension at L280.")),
+    ('tools/xdist_run_table.py', 'min', 'render_summary', 'min(walls)'):
+        _v(UNREACHABLE,
+           "the other end of `max(walls)`: the same finite `job_wall_min` population (L211, L280)."),
 }
 
 
