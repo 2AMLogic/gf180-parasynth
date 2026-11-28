@@ -168,7 +168,7 @@ def test_injected_defect_ratio_only_attribution_fails_the_changing_fundamental_c
     assert not d.synthetic_control()["changing fundamental"]["ok"]
 
 
-NON_FINITE = [float("nan"), float("inf"), -float("inf")]
+NON_FINITE = [float("nan"), float("inf"), -float("inf"), None]  # None is no number either (#2063)
 
 
 def _scored_inputs():
@@ -194,7 +194,7 @@ def test_the_scored_errors_reproduce_the_record_and_a_moved_one_is_refused():
         d.scored_reproduce_record(model, reference, scored)
 
 
-@pytest.mark.parametrize("bad", NON_FINITE, ids=["nan", "inf", "-inf"])
+@pytest.mark.parametrize("bad", NON_FINITE, ids=["nan", "inf", "-inf", "none"])
 def test_a_scored_error_that_is_not_a_finite_number_is_refused_naming_event_and_partial(bad):
     """NaN in only the record operand: refused, naming the event and partial."""
     model, reference, scored = _scored_inputs()

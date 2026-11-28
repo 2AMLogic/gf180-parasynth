@@ -23,9 +23,9 @@ def is_finite_number(x) -> bool:
     return math.isfinite(x)
 
 
-def non_finite(fields: Mapping[str, object]) -> list[str]:
-    """`"<field> = <value>"` for every value that is neither a finite number nor
-    None: what a reader names when it refuses (#1994).
+def non_finite(fields: Mapping[str, object], *, allow_none: bool = False) -> list[str]:
+    """`"<field> = <value>"` for every value that is not a finite number: what a
+    reader names when it refuses (#1994).
 
     A reader that takes a number out of a JSON record or a plugin host and
     compares it must ask this BEFORE the comparison. IEEE makes every ordering
@@ -35,12 +35,14 @@ def non_finite(fields: Mapping[str, object]) -> list[str]:
 
     Every offending field is listed, +-inf with the NaNs, and so is every other
     value that is not a finite number (a flag, a string, an array) or an int too
-    large for a float. `None` is passed over: it is "no reading", and each reader
-    already decides what that means where it reads it.
+    large for a float. `None` is NOT finite, exactly as in `is_finite_number`, and
+    is named by default: a reader that then does arithmetic on it would raise
+    TypeError where a refusal belongs. A reader whose own code handles "no
+    reading" before it computes opts in with `allow_none=True`.
     """
     out = []
     for name, value in fields.items():
-        if value is None:
+        if allow_none and value is None:
             continue
         try:
             finite = is_finite_number(value)

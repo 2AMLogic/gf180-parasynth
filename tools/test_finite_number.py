@@ -48,5 +48,13 @@ def test_non_finite_names_a_value_that_is_not_a_finite_number_at_all(bad):
     assert [s.split(" = ")[0] for s in non_finite({"f": bad})] == ["f"], bad
 
 
-def test_non_finite_passes_over_none_because_the_reader_decides_what_absent_means():
-    assert non_finite({"absent": None, "present": 0.0, "nan": float("nan")}) == ["nan = nan"]
+def test_non_finite_names_none_by_default_as_is_finite_number_does():
+    """None is not a finite number (is_finite_number says so), so the default
+    must agree: a reader that does arithmetic on it would raise TypeError."""
+    assert non_finite({"absent": None, "present": 0.0, "nan": float("nan")}) == [
+        "absent = None", "nan = nan"]
+
+
+def test_non_finite_passes_over_none_only_when_the_reader_opts_in():
+    assert non_finite({"absent": None, "present": 0.0, "nan": float("nan")},
+                      allow_none=True) == ["nan = nan"]

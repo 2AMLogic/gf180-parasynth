@@ -91,7 +91,7 @@ def assert_readback(*, expected_hz: float, measured_hz: float, pitch_tol_cents: 
         if abs(cents) > pitch_tol_cents:
             fails.append(f"pitch: {measured_hz:.2f} Hz vs expected {expected_hz:.2f} Hz "
                          f"({cents:+.0f} cents)")
-    level_bad = non_finite({"level_dbfs": level_dbfs})
+    level_bad = non_finite({"level_dbfs": level_dbfs}, allow_none=True)  # None handled below
     floor_bad = non_finite({"min_level_dbfs": min_level_dbfs})
     if level_bad:
         fails.append(f"level: {level_dbfs} dBFS is not a finite number (silence is not data)")
@@ -101,7 +101,8 @@ def assert_readback(*, expected_hz: float, measured_hz: float, pitch_tol_cents: 
         fails.append(f"level: {level_dbfs} dBFS below {min_level_dbfs} (silence is not data)")
     for pin, want in (pins_set or {}).items():
         got = (pins_read or {}).get(pin)
-        read_bad, set_bad = non_finite({"read back": got}), non_finite({"set": want})
+        # `got is None` is handled below; a `None` pin SET value is not.
+        read_bad, set_bad = non_finite({"read back": got}, allow_none=True), non_finite({"set": want})
         if read_bad:
             fails.append(f"pin {pin}: read back {got}, which is not a finite number")
         if set_bad:

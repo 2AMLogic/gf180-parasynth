@@ -148,17 +148,20 @@ def check(record: dict, candidate: dict, baseline: dict, manifest: dict) -> list
         # v3: the raw reading is the record's own worst event, not the v1 figure
         events = record["diagnostics"]["events"]
         keys = ("value", "reference") if ra.get("valid") else ("unqualified_value", "unqualified_reference")
-        read = {f"diagnostics.properties[Envelope attack].{k}": v for k, v in zip(keys, raw)}
+        # the record's own attack reading may be absent (a MISMATCH, handled below);
+        # a per-event reading that feeds max() may not be (a `None` there is a TypeError)
+        raw_read = {f"diagnostics.properties[Envelope attack].{k}": v for k, v in zip(keys, raw)}
+        read = {}
         read.update({f"diagnostics.events[{i}].attack_10_90_ms.{side}": e["attack_10_90_ms"][side]
                      for i, e in enumerate(events) for side in ("model", "reference")})
-        bad = non_finite(read)
+        bad = non_finite(raw_read, allow_none=True) + non_finite(read)
         if bad:
             raise mf.Refused("the M1A board record carries a value that is not a finite number: "
                              + ", ".join(bad))
         pairs = [(e["attack_10_90_ms"]["model"], e["attack_10_90_ms"]["reference"])
                  for e in events]
         m, r = max(pairs, key=lambda p: abs(p[0] - p[1]))
-        if raw[0] is None or abs(raw[0] - m) > 1e-5 or abs(raw[1] - r) > 1e-5:
+        if raw[0] is None or raw[1] is None or abs(raw[0] - m) > 1e-5 or abs(raw[1] - r) > 1e-5:
             problems.append("record attack reading is not its own worst event")
     elif raw != (ca["value"], ca["reference"], ca["error"]):
         problems.append("record attack reading differs from the candidate's")

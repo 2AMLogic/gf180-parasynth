@@ -193,3 +193,12 @@ def test_readback_still_reports_an_absent_level_and_an_absent_pin_as_failures():
                                pins_set={"range": 3.0}, pins_read={})
     assert fails == ["level: None dBFS below -60.0 (silence is not data)",
                      "pin range: set 3.0, read back None"]
+
+
+def test_readback_refuses_a_pin_set_to_none_rather_than_raising():
+    """`None` as the SET value is not "no reading": `abs(got - None)` is a
+    TypeError (#2063). Only the read-back operand may be absent."""
+    fails = ec.assert_readback(expected_hz=1, measured_hz=1, level_dbfs=-10.0,
+                               min_level_dbfs=-60.0, pins_set={"range": None},
+                               pins_read={"range": 3.0})
+    assert fails == ["pin range: set None, which is not a finite number"]

@@ -52,7 +52,7 @@ def test_choice_rule():
     assert m.choose({.75: base}, base) is None                                   # baseline never chosen
 
 
-NON_FINITE = [float("nan"), float("inf"), -float("inf")]
+NON_FINITE = [float("nan"), float("inf"), -float("inf"), None]  # None is no number either (#2063)
 
 
 def _record_of(measured):
@@ -78,7 +78,7 @@ def test_a_recorded_property_the_render_does_not_reproduce_is_refused():
         m.reproduces_record(measured, record)
 
 
-@pytest.mark.parametrize("bad", NON_FINITE, ids=["nan", "inf", "-inf"])
+@pytest.mark.parametrize("bad", NON_FINITE, ids=["nan", "inf", "-inf", "none"])
 def test_a_recorded_property_that_is_not_a_finite_number_is_refused_naming_it(bad):
     """NaN in only the record operand: refused, naming the property."""
     measured, record = _measured(), _record_of(_measured())
@@ -98,7 +98,7 @@ def test_the_baseline_moving_phase_curves_reproduce_219_and_a_moved_one_is_refus
         m.reproduces_model_curves(_curves(10.0), _curves(10.0 + 1e-8))
 
 
-@pytest.mark.parametrize("bad", NON_FINITE, ids=["nan", "inf", "-inf"])
+@pytest.mark.parametrize("bad", NON_FINITE, ids=["nan", "inf", "-inf", "none"])
 def test_a_recorded_219_curve_range_that_is_not_a_finite_number_is_refused_naming_the_partial(bad):
     """NaN in only the record operand: refused, naming the partial."""
     recorded = _curves(10.0)
