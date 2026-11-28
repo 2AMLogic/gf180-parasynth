@@ -177,8 +177,15 @@ def harmonic_summary(model, reference, f0_model, f0_reference, sr, *, context=""
         max(measured))
 
 
-def _load_i2s_candidate(path, required_samples: int):
-    """Load only a complete mono signed-int16 I2S phrase at the target rate."""
+def _load_i2s_candidate(path, required_samples: int) -> I2SCandidate:
+    """The scored phrase from a complete mono signed-int16 I2S capture at the
+    target rate (#2155).
+
+    A capture window is sized by where its last register write landed, not by
+    the phrase, so a capture legitimately runs past the phrase (the committed
+    saw-cutoff one by 21 samples). The samples past it are scored by nothing:
+    `captured_samples`, `discarded_tail_samples` and `scored_sha256` say so,
+    where the whole-file `sha256` cannot."""
     from scipy.io import wavfile
 
     candidate_path = pathlib.Path(path)
@@ -194,7 +201,10 @@ def _load_i2s_candidate(path, required_samples: int):
         raise Refused(f"decoded I2S WAV is short ({len(candidate)} < {required_samples} samples)")
     if not np.isfinite(candidate).all():
         raise Refused("decoded I2S WAV contains non-finite samples")
-    return candidate[:required_samples].astype(np.float64) / 32768.0, digest
+    scored = candidate[:required_samples]
+    return I2SCandidate(scored.astype(np.float64) / 32768.0, digest, len(candidate),
+                        hashlib.sha256(scored.astype("<i2").tobytes()).hexdigest(),
+                        len(candidate) - len(scored))
 
 
 def _metric(name, ours, ref, units, tolerance, basis):
@@ -275,6 +285,14 @@ class FrozenReference(NamedTuple):
     audio_sha256: str
     manifest_path: pathlib.Path
     manifest_sha256: str
+
+
+class I2SCandidate(NamedTuple):
+    pcm: np.ndarray
+    sha256: str
+    captured_samples: int
+    scored_sha256: str
+    discarded_tail_samples: int
 
 
 def load_reference(case_id="M5A", *, manifest_path=None,
@@ -359,13 +377,14 @@ def measure(*, pulse_shape=M5A_PULSE_WAVE, voice_factory=None,
     manifest_digest = reference.manifest_sha256
     digest = reference.audio_sha256
 
-    candidate_pcm = None
-    candidate_sha256 = None
+    candidate = None
     if candidate_wav is not None:
         if inject:
             raise Refused("Mono model/reference injection cannot alter supplied decoded I2S audio")
         required_samples = int(round(manifest["timeline"]["audio_duration_s"] * SR))
-        candidate_pcm, candidate_sha256 = _load_i2s_candidate(candidate_wav, required_samples)
+        candidate = _load_i2s_candidate(candidate_wav, required_samples)
+    candidate_pcm = None if candidate is None else candidate.pcm
+    candidate_sha256 = None if candidate is None else candidate.sha256
 
     # Integrated scoring must measure the samples that arrived from I2S. The
     # software voice is only needed for the model-only comparison path.
@@ -576,6 +595,10 @@ def measure(*, pulse_shape=M5A_PULSE_WAVE, voice_factory=None,
             "wrong_then_right": manifest["qualification"]["wrong_then_right"],
             "duration_s": len(combined) / SR,
         "candidate_i2s_sha256": candidate_sha256,
+        "candidate_i2s_scored": (None if candidate is None else {
+            "sha256": candidate.scored_sha256, "samples": len(candidate.pcm),
+            "captured_samples": candidate.captured_samples,
+            "discarded_tail_samples": candidate.discarded_tail_samples}),
             "note": ("Metrics use decoded SPI-to-I2S samples." if candidate_sha256 else
                  ("Fixed integer model comparison; M5A also has a separate SPI-to-I2S smoke."
                   if case_id == "M5A" else
