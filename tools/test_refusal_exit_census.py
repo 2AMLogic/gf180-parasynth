@@ -35,6 +35,8 @@ from __future__ import annotations
 
 import ast
 import pathlib
+import shutil
+import subprocess
 import sys
 import textwrap
 
@@ -584,3 +586,123 @@ def test_leaf_skipping_walkers_equal_the_full_walk_on_deeply_nested_input():
     assert {id(h) for _, h in handlers} == {id(h) for h in ref_handlers}
     sites = census_mod.label_sites(tree, {}, {}, {"REFUSED": 2}, frozenset())
     assert [(s[0], s[1]) for s in sites] == [(2, "inner")], sites
+
+
+# --------------------------------------------------------------- issue #2195
+# MIN_PY_FILES is a floor on TRACKED PATHS, counted before the scan excludes
+# test_*.py and tools/exit_contract.py and skips unreadable files.  So it
+# admits a list that parses to nothing: 300 staged, empty test_*.py files
+# clear the floor and hand all three passes zero trees, which they report as
+# a clean census -- every line green over an apparatus that never ran
+# (docs/verification-rules.md rule 8).  The floor itself had also shipped
+# with no test.  The controls below pin both ends: the provider's 299/300
+# boundary, and the consumer's refusal on zero parsed trees.  WRONG BEFORE IT
+# WAS RIGHT: on 342c45e1 the CLI fixture below exited 0 with both checks
+# `ok`, and the empty-provider stub returned (True, lines) from check().
+
+# What the CLI must find in a scratch repository to run at all: the contract
+# and the runner, which census() parses, and the base class it imports.
+CLI_NEEDS = ("refusal_exit_census.py", "refusal.py", "exit_contract.py", "run_all.py")
+
+
+def _git(repo, *args):
+    r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True)
+    assert r.returncode == 0, f"git {' '.join(args[:2])} in {repo}: {r.stderr}"
+
+
+def _scratch_repo(tmp_path, n_py):
+    """A Git repository holding exactly n_py tracked, EMPTY test_*.py files
+    beside UNTRACKED copies of the modules the CLI needs.  Untracked on
+    purpose: staged, they would parse to trees and the scan would not be
+    empty.  Staging is what `git ls-files` reads; no commit is needed."""
+    (tmp_path / "tools").mkdir()
+    for name in CLI_NEEDS:
+        shutil.copy(pathlib.Path(census_mod.__file__).parent / name,
+                    tmp_path / "tools" / name)
+    names = [f"test_{i}.py" for i in range(n_py)]
+    for name in names:
+        (tmp_path / name).write_text("")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "--", *names)
+    return tmp_path
+
+
+@pytest.fixture
+def at_the_floor(tmp_path):
+    """The provider floor, met entirely by paths the scan excludes."""
+    return _scratch_repo(tmp_path, census_mod.MIN_PY_FILES)
+
+
+def test_2195_provider_refuses_299_and_accepts_300(tmp_path, monkeypatch):
+    """The provider floor's own boundary, pinned: 299 tracked Python paths
+    REFUSE naming the floor, 300 are returned.  Green on 342c45e1 before the
+    consumer guard existed -- this is the guard that already shipped."""
+    assert census_mod.MIN_PY_FILES == 300
+    repo = _scratch_repo(tmp_path, 299)
+    monkeypatch.setattr(census_mod, "ROOT", repo)
+    with pytest.raises(census_mod.Refused,
+                       match=rf"299 Python files, under the {census_mod.MIN_PY_FILES} "):
+        census_mod.tracked_python()
+    (repo / "test_299.py").write_text("")
+    _git(repo, "add", "--", "test_299.py")
+    assert len(census_mod.tracked_python()) == 300
+
+
+def test_2195_the_floor_admits_a_list_that_parses_to_nothing(at_the_floor,
+                                                             monkeypatch):
+    """Provider side of the defect: exactly 300 tracked paths, every one
+    excluded by the scan.  The floor accepts the list and the parser returns
+    no tree, which is the gap the consumer guard below has to close."""
+    monkeypatch.setattr(census_mod, "ROOT", at_the_floor)
+    files = census_mod.tracked_python()
+    assert len(files) == census_mod.MIN_PY_FILES
+    assert census_mod.parse_sources(files) == {}
+
+
+def test_2195_census_refuses_zero_parsed_trees(at_the_floor, monkeypatch):
+    """Consumer side: census() must REFUSE on an empty parse result rather
+    than report three passes over no trees."""
+    monkeypatch.setattr(census_mod, "ROOT", at_the_floor)
+    with pytest.raises(census_mod.Refused, match="zero parsed source files"):
+        census_mod.census()
+
+
+def test_2195_dash_check_exits_2_with_no_green_verdict(at_the_floor):
+    """Through the CLI exit path `make verify` runs, on the real Git
+    provider: exit 2, the reason on stderr, and not one `ok` line on
+    stdout.  The refusal is the consumer's -- it names zero parsed files,
+    not the floor the 300 paths satisfied."""
+    r = subprocess.run([sys.executable, "tools/refusal_exit_census.py", "--check"],
+                       cwd=at_the_floor, capture_output=True, text=True)
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "REFUSED: " in r.stderr and "zero parsed source files" in r.stderr
+    assert "Python files, under the" not in r.stderr
+    assert "ok " not in r.stdout
+
+
+def test_2195_empty_provider_stub_refuses_through_check(monkeypatch, capsys):
+    """The issue's original reproduction: tracked_python() stubbed to return
+    [].  check() propagates the refusal instead of returning a verdict, and
+    the CLI maps it to exit 2 with nothing on stdout."""
+    monkeypatch.setattr(census_mod, "tracked_python", lambda: [])
+    with pytest.raises(census_mod.Refused, match="zero parsed source files"):
+        census_mod.check()
+    assert census_mod.main(["--check"]) == 2
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert "REFUSED: " in out.err and "zero parsed source files" in out.err
+
+
+def test_2195_one_parsed_tree_is_the_least_the_consumer_accepts(at_the_floor,
+                                                                monkeypatch):
+    """Where the consumer guard stops, pinned so the residual is a decision
+    and not an accident: its bound is ZERO parsed trees, so one parseable
+    file beside the 300 excluded ones clears it and the passes report over
+    that single file.  A positive floor was left out of #2195 on purpose;
+    tightening the bound must turn this red, visibly."""
+    (at_the_floor / "mod.py").write_text("x = 1\n")
+    _git(at_the_floor, "add", "--", "mod.py")
+    monkeypatch.setattr(census_mod, "ROOT", at_the_floor)
+    res = census_mod.census()
+    assert res["n_python_files"] == census_mod.MIN_PY_FILES + 1
+    assert res["codes"] == {}

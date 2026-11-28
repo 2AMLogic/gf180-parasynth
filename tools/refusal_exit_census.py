@@ -56,7 +56,14 @@ PRECONDITIONS, ASSERTED AT THE POINT OF USE, REFUSED (exit 2) WHEN UNMET:
 
   * `git ls-files` must run from this repository, and must list at least 300
     Python files.  A census over a partial tree would under-report the
-    families and read exactly like a census over the whole one.
+    families and read exactly like a census over the whole one.  That floor
+    counts TRACKED PATHS, before the scan excludes `test_*.py` and
+    `tools/exit_contract.py` and skips unreadable files.
+  * At least one of those paths must parse.  300 staged, empty `test_*.py`
+    files satisfy the floor above and hand every pass zero trees, which the
+    passes report as a clean census (issue #2195); a provider other than
+    `tracked_python()` meets no floor at all.  `census()` REFUSES on an empty
+    parse result, so an empty scan is never four clean answers.
   * `tools/exit_contract.py` must parse and must declare `NO_EVIDENCE` as a
     set/frozenset of int literals, and `tools/run_all.py` must import it.
     The "which side does run_all land on" column is read from the contract's
@@ -123,6 +130,11 @@ import refusal
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
+# The unit is TRACKED `.py` PATHS as `git ls-files` lists them -- not the files
+# the census scans.  parse_sources() then excludes test_*.py and
+# tools/exit_contract.py and skips anything it cannot read, so this floor
+# admits a list that parses to nothing (300 empty test_*.py files clear it);
+# census() asserts the scanned count itself and REFUSES on zero parsed trees.
 MIN_PY_FILES = 300
 CONTRACT = pathlib.Path("tools") / "exit_contract.py"
 RUNNER = pathlib.Path("tools") / "run_all.py"
@@ -539,6 +551,12 @@ def census() -> dict:
     _runner_honours_contract(runner_tree)
     contract_ints = _contract_ints(contract_tree)
     trees = parse_sources(files)  # one read+parse per file, shared by all three passes
+    if not trees:
+        raise Refused(
+            f"zero parsed source files: parse_sources() returned no tree for any of "
+            f"the {len(files)} tracked Python paths (test_*.py and {CONTRACT} are "
+            f"excluded, unreadable files are skipped), so every pass below would "
+            f"report an empty scan as a clean census")
     handlers = handler_census(files, contract_ints, trees)
     constants = constant_census(files, trees)
     labels = label_census(files, contract_ints, no_evidence, trees)
