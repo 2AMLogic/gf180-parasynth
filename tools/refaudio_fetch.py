@@ -33,9 +33,16 @@ and S3 routes (#1602): a copy of each here had drifted from them. Only the
 transfer is this tool's own.
 """
 from __future__ import annotations
-import os, pathlib, shlex, subprocess, sys
-import refusal
+
+import os
+import pathlib
+import shlex
+import shutil
+import subprocess
+import sys
+
 import refaudio_local as rl
+import refusal
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 REFAUDIO = REPO / "refaudio"
@@ -56,6 +63,7 @@ def preconditions(archive: str, members: list[str]) -> tuple[str, str]:
     if not ssh or not root:
         raise Refused("REFAUDIO_SSH / REFAUDIO_ROOT are not set: this host has no route to the "
                       "reference-audio storage. Open a `reference-audio` issue instead.")
+    if shutil.which("ssh") is None:
     rl.pack_record(archive, refaudio=REFAUDIO)       # Refused if not in catalog
     if not members:
         raise Refused("no member paths given")
