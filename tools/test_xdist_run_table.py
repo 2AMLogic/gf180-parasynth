@@ -218,7 +218,16 @@ def test_a_jobs_path_that_is_a_directory_is_refused(tmp_path, capsys):
     assert capsys.readouterr().err.startswith("REFUSED:")
 
 
-@pytest.mark.parametrize("doc", [None, b"[]"], ids=["missing", "top-level-list"])
+@pytest.mark.parametrize("doc", [
+    None,
+    b"[]",
+    b'{"jobs":{}}',
+    b'{"jobs":""}',
+    b'{"jobs":[{"name":null}]}',
+    b'{"jobs":[{"name":5}]}',
+    b'{"jobs":' + b"9" * 4301,
+], ids=["missing", "top-level-list", "jobs-empty-dict", "jobs-empty-string",
+        "name-null", "name-int", "int-digit-limit"])
 def test_the_shipped_cli_exits_2_without_a_traceback(tmp_path, doc):
     """What a shell sees. The tests above drive main(); this drives
     ``python tools/xdist_run_table.py`` and reads the exit status and stderr,
@@ -233,3 +242,24 @@ def test_the_shipped_cli_exits_2_without_a_traceback(tmp_path, doc):
     assert r.returncode == 2, r.stderr
     assert "Traceback" not in r.stderr, r.stderr
     assert "REFUSED:" in r.stderr, r.stderr
+
+
+def test_the_shipped_cli_still_accepts_an_empty_jobs_list(tmp_path):
+    """Control: ``{"jobs":[]}`` is a valid document with no matching job, so
+    the table prints with blank job columns and exits 0."""
+    d = write_run(tmp_path, "n1", 1)
+    jobs = tmp_path / "jobs.json"
+    jobs.write_text('{"jobs": []}')
+    r = subprocess.run([sys.executable, str(pathlib.Path(xt.__file__)),
+                        str(jobs), str(d)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "(no jobs record)" in r.stdout
+
+
+def test_a_refused_jobs_file_emits_no_table(tmp_path):
+    d = write_run(tmp_path, "n1", 1)
+    jobs = tmp_path / "jobs.json"
+    jobs.write_text('{"jobs":{}}')
+    r = subprocess.run([sys.executable, str(pathlib.Path(xt.__file__)),
+                        str(jobs), str(d)], capture_output=True, text=True)
+    assert r.returncode == 2 and r.stdout == "", (r.returncode, r.stdout)
