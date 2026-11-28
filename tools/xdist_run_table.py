@@ -30,6 +30,18 @@ the two documents compare like with like. ``pytest's own`` is the ``in <t>s``
 of pytest's summary line. The difference between them is overhead that no
 worker count can remove.
 
+The union cell is the collection check's to state, and only a ``PASS`` or
+``FAIL`` says the check stated it. A ``union.json`` that says ``REFUSED`` is
+the check declining to compare, with ``missing`` / ``extra`` / ``duplicate``
+empty -- which says nothing, since a hole is a FAIL and every later refusal
+comes only after the holes were found empty. So ``render()`` read ``6678 ran
+once; outcomes identical to baseline`` into a refusal, exit 0: two claims the
+check had just declined to make (#2178). A run with no ``union.json`` read
+``0 ran once; outcomes identical to baseline`` the same way, and a verdict the
+check never writes read like a verdict. All three REFUSE the table (exit 2)
+naming the run, the file, and for a refusal its property and reason; a ``FAIL``
+is a finding and reaches the table.
+
 Usage::
 
     python tools/xdist_run_table.py jobs.json run-dir [run-dir ...]
@@ -53,6 +65,8 @@ import refusal
 
 PASS, REFUSED = "PASS", "REFUSED"
 CANDIDATES = ("n1", "n2", "nauto", "n8")
+#: the three verdicts ``check_collection_union.py`` writes to a ``union.json``
+VERDICTS = ("PASS", "FAIL", "REFUSED")
 SUMMARY = re.compile(r"^((?:\d+ (?:passed|failed|skipped|xfailed|xpassed|errors?|warnings?),? ?)+)"
                      r" in ([\d.]+)s")
 RSS = re.compile(r"^\[rss\] peak RSS (\d+) MB\s+user ([\d.]+)s\s+sys ([\d.]+)s\s+wall ([\d.]+)s")
@@ -136,7 +150,8 @@ class Run:
     counts: dict = field(default_factory=dict)          # the union check's tally
     summary_counts: dict = field(default_factory=dict)   # pytest's own line
     summary_line: str = ""
-    verdict: str = ""                                   # the check's overall verdict
+    verdict: str = ""                                   # the check's overall verdict; PASS or FAIL
+                                                        # once read_run_dir is through with it (#2178)
     expected: int = 0                                   # what the collection lists
     outcome_diffs: int = 0
     union_holes: int = 0
@@ -183,15 +198,21 @@ def read_run_dir(path) -> Run:
         raise Refusal(f"{path.name}: mem.json says peak {run.peak_tree_rss_mb} MB and the "
                       f"log's [mem] line says {log['mem_peak_mb']}: two records, one run")
     union = path / "union.json"
-    if union.exists():
-        u = json.loads(union.read_text())
-        run.verdict = u["verdict"]
-        run.expected = int(u.get("expected", 0))
-        run.counts = u.get("counts", {})
-        run.outcome_diffs = len(u.get("outcome_diffs", []))
-        run.union_holes = sum(len(u.get(k, [])) for k in ("missing", "extra", "duplicate"))
-    else:
-        run.verdict = "(not checked)"
+    if not union.exists():
+        raise Refusal(f"{path.name}: no union.json: the collection check left no record, "
+                      "so neither half of the union cell was established")
+    u = json.loads(union.read_text())
+    run.verdict = u["verdict"]
+    if run.verdict == REFUSED:
+        raise Refusal(f"{path.name}: union.json says REFUSED [{u.get('property', '')}]: "
+                      f"{u.get('reason', '')}")
+    if run.verdict not in VERDICTS:
+        raise Refusal(f"{path.name}: union.json verdict is {run.verdict!r}, not one of "
+                      f"{', '.join(VERDICTS)}: a verdict tools/check_collection_union.py never writes")
+    run.expected = int(u.get("expected", 0))
+    run.counts = u.get("counts", {})
+    run.outcome_diffs = len(u.get("outcome_diffs", []))
+    run.union_holes = sum(len(u.get(k, [])) for k in ("missing", "extra", "duplicate"))
     return run
 
 
