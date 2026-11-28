@@ -342,12 +342,20 @@ def stage_movement(names, quantum: int = 1, **kw) -> dict:
                 moving_tanh=round(moving_cost["tanh"], 2),
                 held_tanh=round(held.last_cost["tanh"], 2)))
         good = [r for r in rows if "residual_db" in r]
+        # a verdict over the SCORED sweeps, or None when there is nothing to
+        # verdict. `any()` over an empty `good` is False -- what "the cost did
+        # not move" looks like -- and `abs(nan - x) > 1e-9` is False too
+        # (#134); `not good` is tested on its own because `all()` over an
+        # empty population is True.
         out[name] = dict(
             sweeps=rows,
             worst_residual_db=round(max((r["residual_db"] for r in good),
                                         default=float("nan")), 2),
-            inner_loop_cost_moves=any(
-                abs(r["moving_tanh"] - r["held_tanh"]) > 1e-9 for r in good),
+            inner_loop_cost_moves=(
+                None if not good or not all(
+                    math.isfinite(r["moving_tanh"]) and math.isfinite(r["held_tanh"])
+                    for r in good)
+                else any(abs(r["moving_tanh"] - r["held_tanh"]) > 1e-9 for r in good)),
             coefficient_update_mults_per_sample=COEF_UPDATE_MULTS,
             refused=len(rows) - len(good))
     return out
