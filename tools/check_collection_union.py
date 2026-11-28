@@ -35,7 +35,9 @@ Verdicts (``REFUSED`` is first-class, CLAUDE.md):
   the collection failed, is empty, or its count line disagrees with its lines;
   a junit file cannot be read or has no testcase; two expected ids key alike;
   the junit disagrees with pytest's own summary line in the log; the baseline
-  is not itself a complete run. Exit 2.
+  is not itself a complete run. Exit 2. So is a ``--json`` path that cannot be
+  written: the report is printed, then ``REFUSED [output]`` (#2163) -- the
+  record was asked for and not produced, whatever the verdict above it says.
 
 Outcome classes are read from junit children: ``<failure>`` FAILED (an
 XPASS(strict) is pytest's own failure), ``<error>`` ERROR unless its message
@@ -78,9 +80,12 @@ Run::
 ``control`` injects each defect this file names into REAL inputs and prints a
 properties x defects matrix (docs/verification-rules.md rule 4): it exits 0
 only if the clean comparison passes and every injected defect was caught
-through the property meant to catch it. ``tools/test_check_collection_union.py``
-runs the same controls against a project real pytest produced, and disables a
-guard to see its control go NOT CAUGHT.
+through the property meant to catch it, and 2 when the clean comparison is
+itself REFUSED (#2163) -- the controls then had nothing to inject into, which
+is not a control that ran and was not caught.
+``tools/test_check_collection_union.py`` runs the same controls against a
+project real pytest produced, and disables a guard to see its control go NOT
+CAUGHT.
 
 Exit 0 PASS, 1 FAIL, 2 REFUSED.
 """
@@ -608,7 +613,15 @@ def control(collect_text: str, cases: list[Case], log: str | None = None,
 
 
 def control_exit(rows: list[Control]) -> int:
-    """0 only if the clean comparison passed AND every defect was caught."""
+    """0 only if the clean comparison passed AND every defect was caught; 2
+    when the clean comparison itself was REFUSED (#2163): the controls then had
+    nothing to inject into, which is "could not run", not "ran and was not
+    caught". With no clean row nothing has been shown to pass."""
+    clean = next((r for r in rows if r.name == "clean"), None)
+    if clean is None:
+        return EXIT[FAIL]
+    if clean.verdict == REFUSED:
+        return EXIT[REFUSED]
     return 0 if all(r.caught for r in rows) else 1
 
 
@@ -681,12 +694,20 @@ def main(argv: list[str]) -> int:
     if args.mode == "control":
         rows = control(collect_text, cases, log, baseline_cases, baseline_log)
         print(render_matrix(rows))
-        return control_exit(rows)
+        code = control_exit(rows)
+        if code == EXIT[REFUSED]:
+            clean = next(r for r in rows if r.name == "clean")
+            print(f"REFUSED [{clean.moved[0]}]: {clean.reason}")
+        return code
     r = check(collect_text=collect_text, cases=cases, log=log,
               baseline_cases=baseline_cases, baseline_log=baseline_log)
     print(r.render())
     if args.json:
-        Path(args.json).write_text(json.dumps(r.as_json(), indent=1) + "\n")
+        try:
+            Path(args.json).write_text(json.dumps(r.as_json(), indent=1) + "\n")
+        except OSError as exc:
+            print(f"REFUSED [output]: cannot write {args.json}: {exc.strerror}")
+            return EXIT[REFUSED]
     return EXIT[r.verdict]
 
 
