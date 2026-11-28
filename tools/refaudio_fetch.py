@@ -64,6 +64,7 @@ def preconditions(archive: str, members: list[str]) -> tuple[str, str]:
         raise Refused("REFAUDIO_SSH / REFAUDIO_ROOT are not set: this host has no route to the "
                       "reference-audio storage. Open a `reference-audio` issue instead.")
     if shutil.which("ssh") is None:
+        raise Refused("`ssh` executable not found on PATH")
     rl.pack_record(archive, refaudio=REFAUDIO)       # Refused if not in catalog
     if not members:
         raise Refused("no member paths given")
