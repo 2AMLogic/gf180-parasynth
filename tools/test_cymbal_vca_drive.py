@@ -524,6 +524,178 @@ def test_a_refused_control_still_records_its_measurements(monkeypatch, tmp_path)
     assert "properties" in written and written["gate"] == rec["gate"]
 
 
+# ---------------------------------------------------------------------------
+# The same clean run, evaluated a SECOND time (#2188). `record()` re-evaluates
+# it for the record itself once `check()` has returned, outside #2056's
+# handler. Sequencing was the only guard -- the first evaluation decides
+# whether `record()` gets that far -- so a `Refused` from the second left as a
+# traceback, through `main --json`, and the shell read exit 1 again.
+#
+# The source is real, not by construction only: property 12 re-reads the gap
+# through the refusing accessor (`envelope_properties` -> `targets_gap_short`
+# -> `balance_targets`), so a drifted `balance.json` refuses the clean
+# `properties(cfg, targets)` with BOTH arguments given, and `envelope_record()`
+# through the very same line. `main()` sequences both behind its own guarded
+# `balance_targets()`; the mid-run drift and the direct caller are not so
+# protected. The first control below runs that real chain.
+#
+# The plant measures everything for real and refuses the clean config on its
+# SECOND evaluation only: `check()` makes the first, under #2056's handler,
+# and `record()` the second. The second control pins that split.
+# ---------------------------------------------------------------------------
+
+_REEVAL_WHY = "planted: the record's own clean evaluation cannot be made"
+_REEVAL_ROW = f"  REFUSED  clean run: {_REEVAL_WHY}"
+_REEVAL_ENTRY = f"clean run: {_REEVAL_WHY}"
+
+
+def _properties_refusing_the_clean_run_on_its_second_evaluation(refused_defects=()):
+    """`vd.properties` measuring for real, but REFUSING the clean config
+    (`defect is None`) on its SECOND evaluation only, and the named defects on
+    every evaluation, as in 3b."""
+    real = vd.properties
+    clean_evaluations = 0
+
+    def properties(cfg=None, targets=None):
+        nonlocal clean_evaluations
+        d = (cfg or {}).get("defect")
+        if d in refused_defects:
+            raise vd.Refused(f"apparatus off for {d}: nothing was measured")
+        if d is None:
+            clean_evaluations += 1
+            if clean_evaluations == 2:
+                raise vd.Refused(_REEVAL_WHY)
+        return real(cfg, targets)
+
+    return properties
+
+
+def _envelope_record_refusing(cfg=None):
+    raise vd.Refused(_REEVAL_WHY)
+
+
+def test_control_drift_refuses_the_real_clean_properties(monkeypatch, tmp_path):
+    """Why a handler and not a comment saying sequencing is the guard: the
+    record's own clean evaluation has a refusal source no plant invented.
+    Nothing is patched here but the record the real accessor reads."""
+    rec = json.loads(vd.BALANCE_ARTIFACT.read_text())
+    rec["gap_db"]["short"]["gap_db"] = 12.0
+    drifted = tmp_path / "balance.json"
+    drifted.write_text(json.dumps(rec))
+    targets = vd.balance_targets()
+    cfg = vd.config()
+
+    monkeypatch.setattr(vd, "BALANCE_ARTIFACT", drifted)
+
+    with pytest.raises(vd.Refused) as exc:
+        vd.properties(cfg, targets)
+    assert "drifted" in str(exc.value)
+    with pytest.raises(vd.Refused):
+        vd.envelope_record(cfg)
+
+
+def test_control_the_plant_refuses_only_the_records_own_clean_evaluation(monkeypatch):
+    """The premise of "the call inside `check()` succeeded": with the plant in
+    place `check()` is green and refuses nothing, and the NEXT clean evaluation
+    -- the one `record()` makes -- is the one that refuses."""
+    monkeypatch.setattr(vd, "properties",
+                        _properties_refusing_the_clean_run_on_its_second_evaluation())
+
+    ok, lines, refused = vd.check()
+    assert ok is True and refused == [], "\n".join(lines)
+    assert not any("REFUSED" in ln for ln in lines), "\n".join(lines)
+
+    with pytest.raises(vd.Refused) as exc:
+        vd.properties(vd.config(), vd.balance_targets())
+    assert str(exc.value) == _REEVAL_WHY
+
+
+def test_record_books_its_own_clean_refusal_and_measures_nothing(monkeypatch):
+    """RED on the unfixed tree, where this very call raised
+    `cymbal_vca_drive.Refused: planted: ...` out of `record()`. The refusal is
+    the clean run's -- it is the same evaluation `check()` makes -- so it is
+    booked under the name `main()` reads, and nothing of the record is built
+    beside it."""
+    monkeypatch.setattr(vd, "properties",
+                        _properties_refusing_the_clean_run_on_its_second_evaluation())
+
+    rec = vd.record()
+
+    assert set(rec) == {"tool", "gate"}
+    assert rec["gate"]["ok"] is False
+    assert rec["gate"]["refused"] == [_REEVAL_ENTRY]
+    assert rec["gate"]["lines"][-1] == _REEVAL_ROW
+    assert not any("REFUSED" in ln for ln in rec["gate"]["lines"][:-1])
+    assert vd.clean_run_refusal(rec["gate"]["refused"]) == _REEVAL_WHY
+
+
+def test_a_refused_reevaluation_writes_no_record_and_exits_refused(monkeypatch,
+                                                                  tmp_path, capsys):
+    """RED on the unfixed tree: the `Refused` left `main()` and the shell read
+    exit 1. `--json` must end as #2056's does -- the declared NO-EVIDENCE
+    status, no file, and nothing claimed written."""
+    monkeypatch.setattr(vd, "properties",
+                        _properties_refusing_the_clean_run_on_its_second_evaluation())
+    path = tmp_path / "vca-drive.json"
+
+    rc = vd.main(["--json", str(path)])
+
+    assert rc == REFUSED == 2 and rc != exit_contract.FAIL
+    assert rc in exit_contract.NO_EVIDENCE
+    assert not path.exists()
+    out = capsys.readouterr().out
+    assert f"REFUSED: {_REEVAL_ENTRY}" in out
+    assert "wrote" not in out
+
+
+def test_the_records_own_clean_refusal_still_reads_as_the_clean_runs(monkeypatch,
+                                                                     tmp_path):
+    """A control refused inside `check()` AND the record's own clean evaluation
+    refused: the clean run's entry must still be FIRST, because `main()` reads
+    only `refused[0]` to tell a clean-run refusal from a control's. Booked
+    second it would not be found and `--json` would write the gate alone as a
+    record -- the refusal rendered as a result. The control's entry is kept."""
+    path = tmp_path / "vca-drive.json"
+
+    def arm():
+        monkeypatch.setattr(vd, "properties",
+                            _properties_refusing_the_clean_run_on_its_second_evaluation(
+                                {_REFUSING}))
+
+    arm()
+    rec = vd.record()
+
+    assert rec["gate"]["ok"] is False
+    assert rec["gate"]["refused"] == [_REEVAL_ENTRY, f"{_REFUSING}: {_WHY}"]
+    assert f"  REFUSED  {_REFUSING}: {_WHY}" in rec["gate"]["lines"]
+    assert rec["gate"]["lines"][-1] == _REEVAL_ROW
+    assert vd.clean_run_refusal(rec["gate"]["refused"]) == _REEVAL_WHY
+
+    arm()
+    assert vd.main(["--json", str(path)]) == REFUSED
+    assert not path.exists()
+
+
+def test_record_books_a_refusal_from_envelope_record_too(monkeypatch, tmp_path):
+    """The other call in the same record, with the same source: `envelope_record`
+    re-evaluates property 12 through the same refusing accessor. RED on the
+    unfixed tree, where a `Refused` from it left `record()` as a traceback
+    whether or not the `properties` call beside it was handled."""
+    monkeypatch.setattr(vd, "envelope_record", _envelope_record_refusing)
+    path = tmp_path / "vca-drive.json"
+
+    rec = vd.record()
+
+    assert set(rec) == {"tool", "gate"}
+    assert rec["gate"]["ok"] is False
+    assert rec["gate"]["refused"] == [_REEVAL_ENTRY]
+    assert rec["gate"]["lines"][-1] == _REEVAL_ROW
+    assert vd.clean_run_refusal(rec["gate"]["refused"]) == _REEVAL_WHY
+
+    assert vd.main(["--json", str(path)]) == REFUSED
+    assert not path.exists()
+
+
 def test_a_clean_run_that_measures_a_failure_still_exits_fail(monkeypatch, capsys):
     """The paired positive: a clean property that ran and disagreed is a
     RESULT (1). The REFUSED handler must not absorb it."""
