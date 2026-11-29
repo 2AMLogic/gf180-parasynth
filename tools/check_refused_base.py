@@ -50,12 +50,54 @@ siblings already in the tree conform through either term. The term reads
 every `class` statement in the module, nested ones included, by its bases; a
 nested class's repo-class bases resolve through module-level bindings only.
 
+THE THIRD TERM IS KEYED ON THE CLASS'S OWN WORDS (#2337). The base-keyed term
+nets `ValueError` only, so ten refusals on `Exception` / `RuntimeError` /
+`AssertionError` -- `MidiPortRefused`, `UnwrapRefused`, `KitRefused`,
+`ScanRefused`, `RigRefusal`, two `ControlRefused`, `InventoryRefused`,
+`PreconditionRefused`, `ProseNeedsRefused` -- were on no census and past
+every `except refusal.Refused` boundary. A net over every exception base
+would list ~150 non-refusals (test stubs, plugin rigs, harness errors), so
+this term needs a key, and a key can be renamed around; it therefore reads
+THREE, and a class matching any of them, nested included, must be classified
+one of three ways (on the base; pinned in NON_REFUSAL_ALLOWLIST; or, when it
+IS a refusal whose re-base belongs to a tracked family, named in
+DEFERRED_REBASE with the issue it waits on):
+
+  * NAME -- the class is called `*Refused` / `*Refusal`, on any base, in or
+    out of a def. No exception precondition: the family term flags a bare
+    `class Refused:` too, and for the same reason.
+  * DOCSTRING -- the class's own docstring says refuse / refuses / refused /
+    refusal / REFUSED, in any case, as a whole word -- a `class
+    Halt(RuntimeError)` whose docstring is `Refuses to continue.` is the
+    input that defeats a name-only key, and this key catches it. Restricted
+    to EXCEPTION classes (resolved through repo classes to a builtin
+    exception): prose about refusal is everywhere in records and rigs, and a
+    class that cannot be raised cannot be a refusal.
+  * CENSUS -- the class name is in `refusal_exit_census.REFUSAL_CLASSES`,
+    READ from that module, never copied: a name added there by hand is a
+    refusal to the census and is not nothing to this guard.
+
+Every row names the key(s) that listed it (`[listed by: ...]`), so a reader
+who would rename around the term sees which key to rename around. The name
+and docstring keys skip `test_*.py` (the census's own exclusion): harnesses
+name refusal-shaped stubs on purpose (`HarnessRefused`, `_NotAKitRefusal`).
+The base key is as #2311 shipped it and reads tests.
+
+WHAT THIS TERM CANNOT SEE (rule 8, stated rather than hoped): a refusal whose
+name says nothing AND whose docstring says nothing -- a `class
+Halt(RuntimeError)` whose docstring is `The rig must not be used.` -- and a
+class whose exception-ness is invisible because a base resolves to no
+indexed module (a third-party exception). Only the runtime can see the
+first; `tools/refusal_exit_shape_scan.py` and the exit census see the
+second's effects. Neither is a reason to key on nothing.
+
 Exit codes (this repository's convention; 2 = could not run, no evidence):
-  0  clean -- every definition resolves to refusal.Refused, and every
-      ValueError-derived class is either on the base or allow-listed
+  0  clean -- every definition resolves to refusal.Refused, and every class
+      the base, name, docstring or census key lists is on the base, pinned
+      as a non-refusal, or deferred to a named issue
   1  at least one NON-CONFORMING definition (re-base it on refusal.Refused,
-     preserving its secondary bases; do not catch Exception instead), or an
-     UNCLASSIFIED ValueError-derived class, or a stale/empty allow-list entry
+      preserving its secondary bases; do not catch Exception instead), or an
+      UNCLASSIFIED class, or a stale / empty / issue-less list entry
   2  git could not run
   3  REFUSED -- a tracked (or given) `*.py` file failed to parse; a partial
      parse can never masquerade as a clean result
@@ -64,9 +106,16 @@ from __future__ import annotations
 
 import argparse
 import ast
+import builtins
+import re
 import subprocess
 import sys
 from pathlib import Path
+
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+import refusal_exit_census as census         # noqa: E402  (REFUSAL_CLASSES, read not copied)
 
 CANONICAL_REL = "tools/refusal.py"
 CANONICAL_CLASS = "Refused"
@@ -77,11 +126,47 @@ CLASS_NAMES = ("Refused", "Refusal")
 # bases carry ~150 non-refusal classes in this tree (test stubs, plugin
 # rigs, harness errors), so a net over them would be a rubber stamp.
 UNCLASSIFIED_BASES = ("ValueError",)
-# `<repo-relative path>:<ClassName>` -> why it is NOT a refusal. Empty while
-# every ValueError-derived class in the tree is a refusal. A class rebased
-# onto refusal.Refused must be REMOVED from here: the entry goes stale and
-# the run exits 1 until it does.
-NON_REFUSAL_ALLOWLIST: dict[str, str] = {}
+# The name key (#2337): a class CALLED a refusal, on any base.
+REFUSAL_NAME = re.compile(r"(Refused|Refusal)$")
+# The docstring key (#2337): the class's own words, as a whole word, in any
+# case -- refuse / refuses / refused / refusal / REFUSED. `\b` keeps
+# `prefused` out; `\w*` after `refus` reads every inflection.
+REFUSAL_DOCSTRING = re.compile(r"\brefus\w*", re.IGNORECASE)
+# A DEFERRED_REBASE reason must name the issue its re-base waits on with the
+# phrase `tracked in #N`: that phrase, and no other `#N` the reason may cite,
+# is the tracking issue the row prints.
+DEFERRED_ISSUE = re.compile(r"\btracked in #(\d+)")
+# Every builtin exception type, by name: what "is an exception class" resolves
+# to, through repo classes, before the docstring key reads a class.
+BUILTIN_EXCEPTIONS = frozenset(
+    n for n in dir(builtins)
+    if isinstance(getattr(builtins, n), type) and issubclass(getattr(builtins, n), BaseException))
+# `<repo-relative path>:<ClassName>` -> why it is NOT a refusal. A class
+# rebased onto refusal.Refused must be REMOVED from here: the entry goes
+# stale and the run exits 1 until it does.
+NON_REFUSAL_ALLOWLIST: dict[str, str] = {
+    "tools/run_case.py:StaleBase":
+        "a batch-level abort, not a per-case outcome: its own docstring says 'Not a per-case "
+        "refusal', its two handlers (run_case.main, score_f1_rtl.main) exit 2 before any case "
+        "runs, and on the base a per-case `except Refused` would swallow it as one case's "
+        "refusal and keep running a batch whose premise is false. It stays in "
+        "refusal_exit_census.REFUSAL_CLASSES for that exit code, which is why the census key "
+        "lists it and this pin is what classifies it.",
+}
+# `<repo-relative path>:<ClassName>` -> why a refusal is NOT yet on the base.
+# An entry must SAY it is a refusal and cite the open issue its re-base waits
+# on; the guard prints every entry on every run, and an entry whose class no
+# longer needs it (re-based, renamed, deleted) is reported like a stale pin.
+DEFERRED_REBASE: dict[str, str] = {
+    "model/audio_measure.py:NonFiniteAudio":
+        "IS a refusal ('A refusal, not a failure'); a leaf of audio_measure.InsufficientEvidence, "
+        "whose re-base is the defect class of #1751 / #1763 / #1782, with its own census "
+        "(tools/estimator_refusal_census.py) and its own conversion in tools/run_case.py; the "
+        "family is re-based at its root, never leaf by leaf -- tracked in #2347.",
+    "model/reference_rigs.py:RenderRefusal":
+        "IS a refusal (the host boundary will not vouch for the render); a leaf of "
+        "audio_measure.InsufficientEvidence, re-based with its family at the root -- tracked in #2347.",
+}
 
 
 def git(*args: str, cwd: Path) -> str:
@@ -356,43 +441,105 @@ def _reaches(ix: Index, path: str, node: ast.ClassDef, test, seen: frozenset) ->
     return False
 
 
-def unclassified(ix: Index) -> tuple[list[tuple[str, int, str, str]], list[str], list[tuple[str, str]]]:
-    """The base-keyed term (#2311): ([(key, lineno, name, bases-string)],
-    live allow-list keys, [(allow-list key, problem)]) over every class in
-    the index, whatever its name and nested ones included, that derives from
-    a `UNCLASSIFIED_BASES` builtin and not from `refusal.Refused`. A
-    NON-CONFORMING `Refused`/`Refusal` is the first term's row and is not
-    repeated here. The third list holds the allow-list entries that classify
-    nothing -- their class was rebased, renamed or deleted, or the entry
-    carries no reason -- so a dead exemption cannot wait for the next class
-    to claim it."""
+def _is_test_file(path: str) -> bool:
+    """`test_*.py` by basename -- refusal_exit_census.parse_sources' own
+    exclusion, so the two instruments skip the same files."""
+    return Path(path).name.startswith("test_")
+
+
+def is_exception_class(ix: Index, path: str, node: ast.ClassDef) -> bool:
+    """Whether `node`, as written in `path`, derives -- directly, or through
+    repo classes its bases resolve to -- from a builtin exception. A base that
+    resolves to no indexed class and is no builtin (a third-party exception)
+    reads as NOT an exception: a stated blind spot of the docstring key, not
+    a zero."""
+    return _reaches(ix, path, node,
+                    lambda s, c: c is None and s.split(".")[-1] in BUILTIN_EXCEPTIONS,
+                    frozenset())
+
+
+def listing_keys(ix: Index, path: str, node: ast.ClassDef, name: str) -> list[str]:
+    """Which keys list this class (#2311's base key, then #2337's three):
+    `base:<Builtin>`, `name`, `docstring`, `census`. Empty means no term of
+    the guard reads the class."""
+    keys = []
+    for w in UNCLASSIFIED_BASES:
+        if _reaches(ix, path, node, lambda s, c, w=w: s in (w, f"builtins.{w}"), frozenset()):
+            keys.append(f"base:{w}")
+    if _is_test_file(path):
+        return keys                           # harnesses name refusal-shaped stubs on purpose
+    if REFUSAL_NAME.search(name):
+        keys.append("name")
+    if name in census.REFUSAL_CLASSES:
+        keys.append("census")
+    doc = ast.get_docstring(node)
+    if doc and REFUSAL_DOCSTRING.search(doc) and is_exception_class(ix, path, node):
+        keys.append("docstring")
+    return keys
+
+
+def unclassified(ix: Index, full_tree: bool = False) -> tuple[list[tuple], list[str], list[tuple[str, str]]]:
+    """The base-, name-, docstring- and census-keyed term (#2311, #2337):
+    ([(key, lineno, name, bases-string, listing keys)], live list-classified
+    keys, [(list key, problem)]) over every class in the index, whatever its
+    name and nested ones included, that some key lists and that is not on
+    `refusal.Refused`. A NON-CONFORMING `Refused`/`Refusal` is the first
+    term's row and is not repeated here. The second list holds the live keys
+    that NON_REFUSAL_ALLOWLIST or DEFERRED_REBASE classifies; the third, the
+    entries in either list that classify nothing -- their class was rebased,
+    renamed or deleted, the entry carries no reason, or a deferral cites no
+    issue -- so a dead exemption cannot wait for the next class to claim it.
+
+    A list entry is judged against the files this run INDEXED: on `full_tree`
+    every entry is (a typo'd path is stale there); a `--paths` run on a
+    fixture says nothing about an entry naming a file it was not asked
+    about, and does not pretend to."""
     canonical = (ix.canonical, CANONICAL_CLASS)
-    rows: list[tuple[str, int, str, str]] = []
+    rows: list[tuple] = []
     live: list[str] = []
     candidates = [((p, n), node) for (p, n), node in ix.every_class.items()]
     candidates += [((p, n), node) for p, n, node in ix.nested]
     for (path, name), node in sorted(candidates, key=lambda c: (c[0][0], c[1].lineno)):
         if (path, name) == canonical or _dataclass_record(node):
             continue
-        derives = any(_reaches(ix, path, node,
-                               lambda s, c, w=w: s in (w, f"builtins.{w}"), frozenset())
-                       for w in UNCLASSIFIED_BASES)
-        if not derives:
-            continue                         # not of the base this term nets
         if _reaches(ix, path, node, lambda s, c: c == canonical, frozenset()):
             continue                         # on refusal.Refused: a classified refusal
         if (path, name) in ix.classes:
             continue                         # NON-CONFORMING: the first term's row
+        keys = listing_keys(ix, path, node, name)
+        if not keys:
+            continue                         # no key reads this class
         key = class_key(path, name, ix.root)
         live.append(key)
-        if key in NON_REFUSAL_ALLOWLIST:
+        if key in NON_REFUSAL_ALLOWLIST or key in DEFERRED_REBASE:
             continue
         bases = ", ".join(base_repr(b) for b in node.bases) or "(none)"
-        rows.append((key, node.lineno, name, bases))
+        rows.append((key, node.lineno, name, bases, keys))
+    # A list entry is judged against the files this run INDEXED (see the
+    # docstring): `full_tree` judges every entry, so a committed typo'd path
+    # is stale there and nowhere else.
+    indexed = {_rel_posix(str(f), ix.root) for f in ix.files} | {_rel_posix(ix.canonical, ix.root)}
+    judged = lambda k: full_tree or k.split(":", 1)[0] in indexed
     problems = [(k, "no reason given" if not v.strip() else "no unclassified class matches it")
                 for k, v in sorted(NON_REFUSAL_ALLOWLIST.items())
-                if k not in live or not v.strip()]
-    return rows, [k for k in live if k in NON_REFUSAL_ALLOWLIST], problems
+                if judged(k) and (k not in live or not v.strip())]
+    problems += [(k, "no reason given" if not v.strip()
+                  else "cites no issue (#N); name the issue the re-base waits on"
+                  if not DEFERRED_ISSUE.search(v) else "no unclassified class matches it")
+                 for k, v in sorted(DEFERRED_REBASE.items())
+                 if judged(k) and (k not in live or not v.strip() or not DEFERRED_ISSUE.search(v))]
+    return rows, [k for k in live if k in NON_REFUSAL_ALLOWLIST or k in DEFERRED_REBASE], problems
+
+
+def _rel_posix(path: str, root: Path) -> str:
+    """A path as `class_key` spells its path part: repo-relative POSIX, or as
+    given when the file is outside the tree (a fixture)."""
+    p = Path(path)
+    try:
+        p = p.relative_to(root)
+    except ValueError:
+        pass
+    return p.as_posix()
 
 
 def repo_root() -> Path:
@@ -420,7 +567,7 @@ def main(argv=None) -> int:
         root = repo_root()
         ix = build_index(_collect(root, a.paths), root)
         found, total, exempt = nonconforming([], root, ix)
-        unclass, allowed, stale = unclassified(ix)
+        unclass, allowed, stale = unclassified(ix, full_tree=a.paths is None)
     except SystemExit as exc:                    # git failure (2) or a parse refusal (3)
         return int(exc.code or 0)
 
@@ -430,20 +577,32 @@ def main(argv=None) -> int:
         print(f"  exempt (dataclass record, not an exception): {k}")
     print(f"{len(found)} of {total} definition(s) do not resolve to refusal.Refused "
           f"({len(exempt)} exempt dataclass record(s))")
-    for k, line, name, bases in unclass:
-        print(f"  UNCLASSIFIED: {k} <- [{bases}] (line {line}): a {'/'.join(UNCLASSIFIED_BASES)}-derived "
-              f"class neither on refusal.Refused nor in NON_REFUSAL_ALLOWLIST")
-    for k in allowed:
+    for k, line, name, bases, keys in unclass:
+        print(f"  UNCLASSIFIED: {k} <- [{bases}] (line {line}) [listed by: {', '.join(keys)}]: "
+              f"neither on refusal.Refused nor in NON_REFUSAL_ALLOWLIST / DEFERRED_REBASE")
+    bad = {k for k, _ in stale}
+    pinned = [k for k in allowed if k in NON_REFUSAL_ALLOWLIST and k not in bad]
+    deferred = [k for k in allowed if k in DEFERRED_REBASE and k not in bad]
+    for k in pinned:
         print(f"  allow-listed (not a refusal): {k} -- {NON_REFUSAL_ALLOWLIST[k]}")
+    for k in deferred:
+        issue = DEFERRED_ISSUE.search(DEFERRED_REBASE[k])
+        print(f"  deferred (a refusal; re-base tracked in #{issue.group(1) if issue else '?'}): "
+              f"{k} -- {DEFERRED_REBASE[k]}")
     for k, why in stale:
-        print(f"  STALE ALLOW-LIST ENTRY: {k} -- {why}; remove it")
-    print(f"{len(unclass)} unclassified {'/'.join(UNCLASSIFIED_BASES)}-derived class(es) "
-          f"({len(allowed)} allow-listed as non-refusals, {len(stale)} stale allow-list entries)")
+        label = "STALE ALLOW-LIST ENTRY" if k in NON_REFUSAL_ALLOWLIST else "STALE DEFERRED ENTRY"
+        tail = ("cite the issue" if why.startswith("cites no issue") else "remove it")
+        print(f"  {label}: {k} -- {why}; {tail}")
+    print(f"{len(unclass)} unclassified class(es) "
+          f"({len(pinned)} allow-listed as non-refusals, {len(deferred)} deferred, "
+          f"{len(stale)} stale list entries)")
     if unclass or stale:
-        print(f"\nevery {'/'.join(UNCLASSIFIED_BASES)}-derived class is either a refusal -- re-base it "
-              f"on refusal.Refused, keeping ValueError as a secondary base so `except ValueError` "
-              f"consumers keep working -- or it is not, and NON_REFUSAL_ALLOWLIST says why. "
-              f"An allow-list entry whose class no longer needs it is removed, never left.")
+        print(f"\nevery class a key lists -- a {'/'.join(UNCLASSIFIED_BASES)} base, a name ending "
+              f"Refused/Refusal, a docstring that says refuse, or the census set -- is either a "
+              f"refusal, re-based on refusal.Refused with its old base kept so `except <base>` "
+              f"consumers keep working; or it is not, and NON_REFUSAL_ALLOWLIST says why; or it "
+              f"is a refusal whose re-base waits on a named issue, and DEFERRED_REBASE names it. "
+              f"A list entry whose class no longer needs it is removed, never left.")
     if found:
         print(f"\nevery class Refused/Refusal must subclass refusal.Refused "
               f"(directly or through a conforming chain), preserving every "
