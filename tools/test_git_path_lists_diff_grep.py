@@ -37,9 +37,13 @@ every reader meets them from git itself rather than from a mock of it, and
 asserts the reader returns every name once, whole, compared AS BYTES against
 what the filesystem holds -- which is asserted before any reader runs, because
 a filesystem that cannot hold a name would make its control vacuous, not green.
-(A filesystem that refuses non-UTF-8 names fails here loudly rather than
-skipping: measured 2026-11-29, a ZFS dataset refused `a\\xffb.py` with
-`OSError` errno 84, and tmpfs held it.)
+(A filesystem that refuses non-UTF-8 names -- measured 2026-11-29: a
+`utf8only=on` ZFS dataset refused `a\\xffb.py` with `OSError` errno 84, as
+macOS APFS does with EILSEQ, and tmpfs held it -- is PROBED once per run by
+`_fs_holds_non_utf8`.  Where it cannot hold the name the fixture drops that
+one name, the controls still run on every valid-UTF-8 odd name, and the
+`\\xff` assertions SKIP visibly rather than fail at fixture setup or pass
+vacuously.)
 
 Two further names keep the repair honest (rule 8, the input that defeats the
 fix that looks sufficient): `a\\rb.py` and `a\\xffb.py` defeat `-z` +
@@ -78,6 +82,7 @@ readers) and `tools/test_git_path_lists_split.py` (#2244, the `ls-files` /
 from __future__ import annotations
 
 import codecs
+import errno
 import locale
 import os
 import pathlib
@@ -105,7 +110,32 @@ QUOTE_LIKE = [PLAIN, SPACED, SPACED_DIR, b'c"d.py', b"e\nf.py", b"g\th.py",
 #: by universal newlines, and the strict UTF-8 decode raises on `\xff`.
 TEXT_MODE_DEFEATS = [b"a\rb.py", b"a\xffb.py"]
 NON_UTF8 = b"a\xffb.py"
-ODD = QUOTE_LIKE + TEXT_MODE_DEFEATS
+CR_NAME = b"a\rb.py"
+
+
+def _fs_holds_non_utf8(directory: pathlib.Path) -> bool:
+    """Whether the filesystem under `directory` can create `NON_UTF8`.  Only
+    the refusals a UTF-8-enforcing filesystem gives (EILSEQ, EINVAL) answer
+    False; any other OSError is a real fault and propagates."""
+    directory.mkdir(parents=True, exist_ok=True)
+    probe = os.path.join(os.fsencode(directory), NON_UTF8)
+    try:
+        with open(probe, "wb") as f:
+            f.write(b"")
+    except OSError as e:
+        if e.errno in (errno.EILSEQ, errno.EINVAL):
+            return False
+        raise
+    os.unlink(probe)
+    return True
+
+
+def _odd_names(tmp_path: pathlib.Path) -> list[bytes]:
+    """The odd names this filesystem can hold: always `QUOTE_LIKE` + CR, and
+    `NON_UTF8` too where `tmp_path` accepts it."""
+    odd = QUOTE_LIKE + [CR_NAME]
+    return odd + [NON_UTF8] if _fs_holds_non_utf8(tmp_path / "probe") else odd
+
 
 BASE = b"x = 1\n"
 #: Changed content: holds the line each grep reader looks for.
@@ -147,7 +177,7 @@ def _names(odd: list[bytes]) -> tuple[list[bytes], list[bytes]]:
     return model, committed
 
 
-def _odd_repo(path: pathlib.Path, odd: list[bytes] = ODD) -> tuple[pathlib.Path, str]:
+def _odd_repo(path: pathlib.Path, odd: list[bytes]) -> tuple[pathlib.Path, str]:
     """A throwaway repository at `path`: every name under `odd` in both scopes,
     plus `OUTSIDE`, tracked and committed as BASE, then every one changed in
     the working tree to CHANGED -- so `git diff --name-only <base>` lists
@@ -189,11 +219,12 @@ def test_sound_report_cmd_changed_lists_every_changed_model_file_once_whole(
     of nine sound-model files was listed -- and with a spaced file alone,
     "(none -- this commit does not change the sound; no report needed)",
     exit 0."""
-    repo, base = _odd_repo(tmp_path / "odd")
+    odd = _odd_names(tmp_path)
+    repo, base = _odd_repo(tmp_path / "odd", odd)
     monkeypatch.chdir(repo)
     assert sr.cmd_changed(base) == 0
     out = capsys.readouterr().out
-    for rel in _names(ODD)[0]:
+    for rel in _names(odd)[0]:
         shown = r"model/a\xffb.py" if rel == b"model/" + NON_UTF8 else os.fsdecode(rel)
         assert out.count(shown) == 1, (rel, shown, out)
     assert "(none --" not in out, out
@@ -210,20 +241,30 @@ def test_i2s_transcript_reader_lists_each_committed_file_once_whole(tmp_path):
     rest.  Every transcript left the set, and the first name that was not a
     file raised FileNotFoundError in `read_text` before any transcript was
     validated."""
-    repo, _base = _odd_repo(tmp_path / "odd")
+    odd = _odd_names(tmp_path)
+    repo, _base = _odd_repo(tmp_path / "odd", odd)
     got = sorted(os.fsencode(rel) for rel in
                  tit._committed_files_containing(repo, "-e", tit.SIMULATOR_LINE))
-    assert got == sorted(_names(ODD)[1]), got
+    assert got == sorted(_names(odd)[1]), got
 
 
 def test_score_m5a_i2s_reader_lists_each_committed_file_once_whole(tmp_path):
     """The same reader behind a fixed string: `git grep -lF VERIFIED_LINE --
     docs fpga/reports` + `.split()`, feeding a loop that binds each run to
     its own WAV digest."""
-    repo, _base = _odd_repo(tmp_path / "odd")
+    odd = _odd_names(tmp_path)
+    repo, _base = _odd_repo(tmp_path / "odd", odd)
     got = sorted(os.fsencode(rel) for rel in
                  tm5a._committed_files_containing(repo, "-F", tm5a.VERIFIED_LINE))
-    assert got == sorted(_names(ODD)[1]), got
+    assert got == sorted(_names(odd)[1]), got
+
+
+def test_non_utf8_name_is_exercised(tmp_path):
+    """The `\\xff` name is in the fixture wherever the filesystem can hold
+    it, and its absence is a visible skip, never a silent drop."""
+    if not _fs_holds_non_utf8(tmp_path / "probe"):
+        pytest.skip("this filesystem refuses non-UTF-8 names (utf8only ZFS / APFS)")
+    assert NON_UTF8 in _odd_names(tmp_path)
 
 
 # ------------------------------------------------------- the controls' own control
@@ -236,7 +277,7 @@ def test_the_fixture_defeats_a_text_mode_nul_split(tmp_path):
     repository does not hold.  `\\xff`: the decode raises."""
     commands = [_diff, lambda base: _grep("-e", tit.SIMULATOR_LINE),
                 lambda base: _grep("-F", tm5a.VERIFIED_LINE)]
-    cr_only, base = _odd_repo(tmp_path / "cr", QUOTE_LIKE + TEXT_MODE_DEFEATS[:1])
+    cr_only, base = _odd_repo(tmp_path / "cr", QUOTE_LIKE + [CR_NAME])
     assert b"docs/a\nb.py" not in _on_disk(cr_only)
     for command in commands:
         seen = [os.fsencode(p) for p in subprocess.run(
@@ -246,7 +287,9 @@ def test_the_fixture_defeats_a_text_mode_nul_split(tmp_path):
         assert seen.count(b"docs/a\nb.py") == 1, seen
     if codecs.lookup(locale.getpreferredencoding(False)).name != "utf-8":
         pytest.skip("the text pipe is not UTF-8 here, so the \\xff input does not raise")
-    odd, base = _odd_repo(tmp_path / "odd")
+    if not _fs_holds_non_utf8(tmp_path / "probe"):
+        pytest.skip("this filesystem refuses non-UTF-8 names, so the \\xff half cannot run")
+    odd, base = _odd_repo(tmp_path / "odd", QUOTE_LIKE + TEXT_MODE_DEFEATS)
     for command in commands:
         with pytest.raises(UnicodeDecodeError):
             subprocess.run(["git", "-C", str(odd), *command(base)],
