@@ -165,7 +165,8 @@ DEFERRED_REBASE: dict[str, str] = {
         "family is re-based at its root, never leaf by leaf -- tracked in #2347.",
     "model/reference_rigs.py:RenderRefusal":
         "IS a refusal (the host boundary will not vouch for the render); a leaf of "
-        "audio_measure.InsufficientEvidence, re-based with its family at the root -- tracked in #2347.",
+        "audio_measure.InsufficientEvidence, re-based with its family at the root -- "
+        "tracked in #2347.",
 }
 
 
@@ -478,7 +479,8 @@ def listing_keys(ix: Index, path: str, node: ast.ClassDef, name: str) -> list[st
     return keys
 
 
-def unclassified(ix: Index, full_tree: bool = False) -> tuple[list[tuple], list[str], list[tuple[str, str]]]:
+def unclassified(ix: Index, full_tree: bool = False
+                  ) -> tuple[list[tuple], list[str], list[tuple[str, str]]]:
     """The base-, name-, docstring- and census-keyed term (#2311, #2337):
     ([(key, lineno, name, bases-string, listing keys)], live list-classified
     keys, [(list key, problem)]) over every class in the index, whatever its
