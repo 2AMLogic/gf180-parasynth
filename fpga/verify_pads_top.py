@@ -79,6 +79,7 @@ import synth_top_model as stm                       # noqa: E402
 _REFUSAL_TOOLS = str(ROOT / "tools")
 if _REFUSAL_TOOLS not in sys.path:
     sys.path.append(_REFUSAL_TOOLS)
+import refusal  # noqa: E402
 from exit_contract import FAIL, PASS, REFUSED  # noqa: E402
 
 BENCH = ROOT / "rtl-sketch/tb_pads_top.v"
@@ -101,6 +102,10 @@ RE_READY = re.compile(r"READY seg (\d+) level (\d+) g (\d+)")
 RE_WRT = re.compile(r"writes drained (\d+), spi\+uart slot collisions (\d+)")
 RE_STRB = re.compile(r"sample strobed in (\d+) frames, MISSING in (\d+), worst strobe cycle (\d+) of 256")
 RE_BUSY = re.compile(r"busy at a tick: (\d+); core overrun (\d+)")
+
+
+class Refused(refusal.Refused, Exception):
+    """A log the bench never wrote: nothing was measured."""
 
 
 # ---- scripts: what the player does, and so what must happen -------------------
@@ -374,8 +379,17 @@ def simulate(scenario, inject, outdir, *, wrapper=WRAPPER, rom=ROM, timeout_s=54
 
 # ---- analysis ------------------------------------------------------------------
 def _rows(path):
+    """The bench's log as rows; REFUSES (Refused) when the log is absent or
+    cannot be read -- a run that wrote no log measured nothing. An existing but
+    empty log is no rows, which the counts turn into a FAIL, never a PASS."""
     p = Path(path)
-    return [ln.split() for ln in p.read_text().splitlines() if ln.strip()] if p.exists() else []
+    if not p.is_file():
+        raise Refused(f"{p}: the simulation wrote no log; nothing was measured")
+    try:
+        return [ln.split() for ln in p.read_text().splitlines() if ln.strip()]
+    except OSError as exc:
+        raise Refused(f"{p}: the simulation's log cannot be read ({exc}); nothing was "
+                      "measured") from exc
 
 
 def _ints(row):
@@ -390,6 +404,13 @@ def analyze(run):
     script = run["script"]
     comp = {"scenario": run["scenario"], "inject": run["inject"]}
     detail = []
+    try:
+        wr_rows = _rows(run["files"]["wrs"])
+        tx_rows = _rows(run["files"]["txd"])
+        i2s = _rows(run["files"]["i2s"])
+    except Refused as exc:
+        comp["precondition"] = [str(exc)]
+        return False, comp, [str(exc)]
     segs = [(int(m.group(1)), int(m.group(2))) for m in RE_SEG.finditer(report)]
     if len(segs) != len(script.segs):
         comp["segment_mismatch"] = (len(segs), len(script.segs))
@@ -401,14 +422,13 @@ def analyze(run):
             readies.setdefault(int(m.group(1)), int(m.group(3)))
 
     wr_all, x_bad = [], 0
-    for row in _rows(run["files"]["wrs"]):
+    for row in wr_rows:
         v = _ints(row)
         if v is None:
             x_bad += 1
             continue
         wr_all.append((v[0], v[1], v[2], v[3], v[4], v[5] & 0xFFFFFFFF, v[6]))
-    tx = [_ints(r) for r in _rows(run["files"]["txd"])]
-    i2s = _rows(run["files"]["i2s"])
+    tx = [_ints(r) for r in tx_rows]
 
     for k in ("writes_expected", "writes_seen", "writes_bad", "extra_writes",
               "missing_writes", "hit_frame_bad", "boot_frame_bad", "host_writes_missing",
@@ -676,6 +696,9 @@ def main(argv=None) -> int:
         if ok:
             print(f"verify_pads_top: NEGATIVE CONTROL NOT CAUGHT ({a.inject})")
             return 1
+        if rec["state"] == "REFUSED":
+            print(f"verify_pads_top: control {a.inject} REFUSED rather than failed -- no verdict")
+            return 2
         if not REASONS[a.inject](comp):
             print(f"verify_pads_top: control {a.inject} failed for the WRONG reason: "
                   f"{ {k: comp.get(k) for k in ('extra_writes', 'writes_bad', 'wire_mismatch', 'host_writes_missing', 'refused')} }")

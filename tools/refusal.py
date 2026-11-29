@@ -18,7 +18,9 @@ exception is an EXECUTION ERROR (plan090), never a refusal, and the
 deliberately-total handlers that say so stay exactly as they are.
 
 Exit conventions are untouched here: how a caught refusal maps to a process
-exit code is #804's layer. This module only fixes the class boundary.
+exit code is #804's layer. This module fixes the class boundary, and from
+#2338 lends the one guard the tool-output parsers share, `int_field`: an
+integer field of a report row, or the caller's own Refused naming it.
 """
 from __future__ import annotations
 
@@ -26,3 +28,21 @@ from __future__ import annotations
 class Refused(Exception):
     """A stated missing precondition: a first-class outcome, distinct from
     pass and fail, carrying its own reason."""
+
+
+def int_field(text: str, what: str, refused: type) -> int:
+    """int(text) on a tool-output row, or `refused` naming the row.
+
+    `refused` is the CALLER's own `class Refused`, never this base: a handler
+    written `except Refused` catches only its module's class (subclasses of a
+    common base are siblings), so a raise of refusal.Refused here would escape
+    it as a traceback -- the defect this helper exists to end. `what` names the
+    report and the row; the message carries the field the tool never settled.
+    The domain is int()'s own: whatever int() accepts (`1_000`, a padded ` 6 `)
+    is read, not refused."""
+    if refused is Refused:
+        raise TypeError("int_field: pass the caller's own Refused, never refusal.Refused")
+    try:
+        return int(text)
+    except ValueError as exc:
+        raise refused(f"{what}: {text!r} is not an integer") from exc

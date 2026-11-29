@@ -48,6 +48,10 @@ for _p in ("fpga", "model", "rtl-sketch"):
 import build_arty                                   # noqa: E402
 import pads_rom as pr                               # noqa: E402
 import xdc_bindings as xb                           # noqa: E402
+_REFUSAL_TOOLS = str(ROOT / "tools")
+if _REFUSAL_TOOLS not in sys.path:
+    sys.path.append(_REFUSAL_TOOLS)
+import refusal  # noqa: E402
 
 CONFIG = build_arty.CONFIG
 PART = build_arty.PART
@@ -57,6 +61,10 @@ PADS_REPORT = "pads_inputs.rpt"
 INPUTS = ("btn[0]", "btn[1]", "btn[2]", "btn[3]", "sw_pads", "sw_reset")
 SCENARIOS = ("phases", "switch", "reset")
 sha = build_arty.sha
+
+
+class Refused(refusal.Refused, ValueError):
+    """A report of the wrong shape: the build cannot be judged from it."""
 
 
 def _key(p: Path) -> str:
@@ -199,14 +207,19 @@ def timing_verdict(m: dict) -> tuple:
 
 
 def pads_inputs_report(text: str) -> list:
-    """Problems in pads_inputs.rpt (empty = all six inputs dispositioned)."""
+    """Problems in pads_inputs.rpt (empty = all six inputs dispositioned). An
+    END count the tool never settled is one problem naming the row, never a
+    bare ValueError."""
     got, end = {}, None
-    for line in text.splitlines():
-        f = line.split("\t")
-        if f[0] == "INPUT" and len(f) >= 3:
-            got[f[1]] = f[2]
-        elif f[0] == "END" and len(f) == 2:
-            end = int(f[1])
+    try:
+        for line in text.splitlines():
+            f = line.split("\t")
+            if f[0] == "INPUT" and len(f) >= 3:
+                got[f[1]] = f[2]
+            elif f[0] == "END" and len(f) == 2:
+                end = refusal.int_field(f[1], f"{PADS_REPORT} END row {line!r}", Refused)
+    except Refused as exc:
+        return [str(exc)]
     probs = [] if end == 0 else [f"{PADS_REPORT}: END {end}"]
     for p in INPUTS:
         if got.get(p) != "1":
