@@ -71,6 +71,33 @@ counted by running it.  And the listing line in `cmd_changed()` is guarded,
 not assumed: with the reader fixed and `print("   ", f)` put back, the
 control above is RED with `UnicodeEncodeError` at that line.
 
+THE REFUSAL OF THE SAME READER (#2254) is controlled here too, because it is
+the same harness.  `cmd_changed()` read only stdout, and `git diff` exits
+non-zero with EMPTY stdout for a ref it cannot resolve, so `--changed
+nosuchref` printed "(none -- this commit does not change the sound; no report
+needed)" and exited 0 -- an unknown in the place where a result belongs.  Now
+git's stderr is printed, a REFUSED line follows, exit 2.  START RED
+(2026-11-29, against a69a4299, git 2.43.0): 5 refusal controls RED -- four at
+`assert 0 == 2` with "(none --" in the captured output (`nosuchref`, the
+empty ref, outside a repository, `--cached`), the fifth with
+`UnicodeEncodeError` at the header's `print` of a non-UTF-8 ref -- and the
+two positive controls plus the #2250 control green both times.  Each refusal
+control asserts the REASON, not merely a non-zero: git's own line must be in
+the output and the directory is asserted to be (or not to be) a repository
+first, so a control cannot pass for another control's reason.
+
+The input that defeats a returncode check alone (rule 8) is a ref git reads
+as an OPTION: `--cached` exits 0 with empty stdout and would still have said
+"(none --".  `--end-of-options` is in the command for it, and its control
+asserts against git that the adversary is real.  Wrong before it was right,
+twice: #2254 supposed a non-git directory gives exit 128 and `fatal: not a
+git repository`; measured, it is 129 with `warning: Not a git repository`
+and the whole usage text, and 1 with `error: Could not access '<ref>'` once
+`--end-of-options` is in the command -- so that control was re-anchored to
+git's own line rather than a message text.  And `--changed --cached` never
+reaches the function: argparse refuses the space form itself; `--changed=--cached`
+does.
+
 Named apart from `tools/test_git_path_lists.py` (#2246, the `splitlines()`
 readers) and `tools/test_git_path_lists_split.py` (#2244, the `ls-files` /
 `ls-tree` `.split()` readers): the three files must not collide in a merge.
@@ -199,6 +226,177 @@ def test_sound_report_cmd_changed_lists_every_changed_model_file_once_whole(
     assert "(none --" not in out, out
     for rel in OUTSIDE:
         assert os.fsdecode(rel) not in out, (rel, out)
+
+
+# ------------------------------- model/sound_report.py, the refusal (#2254)
+
+def _plain_repo(path: pathlib.Path) -> str:
+    """A throwaway repository at `path` with one commit and no odd names:
+    `model/fixed.py`, a sound-model file the report maps to LADDER, and
+    `README`, which is not one.  Returns the base rev.  `git diff <base> --`
+    compares the base to the working tree, so a caller changes what it needs
+    and does not commit."""
+    path.mkdir(parents=True)
+    _git(path, "init", "-q", "-b", "main")
+    for k, v in (("user.email", "control@example.com"), ("user.name", "control"),
+                 ("commit.gpgsign", "false")):
+        _git(path, "config", k, v)
+    for rel in (b"model/fixed.py", b"README"):
+        _write(path, rel, BASE)
+    _git(path, "add", "-f", "-A")
+    _git(path, "commit", "-q", "-m", "base")
+    return _git(path, "rev-parse", "HEAD").decode().strip()
+
+
+def _is_git_repo(path: pathlib.Path) -> bool:
+    r = subprocess.run(["git", "-C", str(path), "rev-parse", "--is-inside-work-tree"],
+                       capture_output=True)
+    return r.returncode == 0 and r.stdout.strip() == b"true"
+
+
+def _assert_refused(out: str, rc: int) -> None:
+    """A refusal and nothing else: exit 2 (this module's REFUSED code), git's
+    message, and neither half of the false verdict nor the header that
+    promises a list."""
+    assert rc == 2, (rc, out)
+    assert "REFUSED" in out, out
+    assert "(none --" not in out, out
+    assert "no report needed" not in out, out
+    assert "sound-model files changed against" not in out, out
+
+
+@pytest.mark.parametrize("ref", ["nosuchref", ""])
+def test_cmd_changed_refuses_a_ref_git_cannot_resolve(tmp_path, monkeypatch, capsys, ref):
+    """THE control (#2254).  Unfixed, `git diff --name-only <ref> --` exited
+    128 with EMPTY stdout for a ref it cannot resolve and `cmd_changed` read
+    only stdout, so `--changed nosuchref` printed "(none -- this commit does
+    not change the sound; no report needed)" and returned 0.  An empty ref is
+    the same exit.  The control asserts the REASON, not merely a non-zero:
+    git's own `fatal: bad revision` line must be in the output, so a refusal
+    for another reason (a directory that is not a repository) cannot pass it.
+    The first two asserts are git, not this repository's code: the exit
+    status and the empty stdout the issue is about."""
+    repo = tmp_path / "repo"
+    _plain_repo(repo)
+    monkeypatch.chdir(repo)
+    assert _is_git_repo(repo), "not a repository: this control would pass for the wrong reason"
+    git = subprocess.run(["git", "diff", "--name-only", "-z", "--end-of-options", ref, "--"],
+                         capture_output=True)
+    assert (git.returncode, git.stdout) == (128, b""), (git.returncode, git.stdout, git.stderr)
+    assert b"bad revision" in git.stderr, git.stderr
+    rc = sr.cmd_changed(ref)
+    out = capsys.readouterr().out
+    _assert_refused(out, rc)
+    assert git.stderr.decode().strip() in out, out
+
+
+def test_cmd_changed_refuses_outside_a_git_repository(tmp_path, monkeypatch, capsys):
+    """Measured on git 2.43.0, and different from what #2254 supposed (exit
+    128, `fatal: not a git repository`): outside a repository `git diff` exits
+    129 with `warning: Not a git repository` and its whole usage text, and
+    with `--end-of-options` in the command it exits 1 with `error: Could not
+    access '<ref>'` -- for every ref tried.  All are non-zero with EMPTY
+    stdout, so all refuse.  The control asserts THAT, and that git's own line
+    is carried, not a message text that depends on git's mode (wrong before
+    it was right: this first asserted the warning, measured without
+    `--end-of-options`, and went red on the shipped command).  The ref is
+    HEAD, which resolves anywhere there IS a repository, and the directory is
+    asserted not to be one before `cmd_changed` runs, so this cannot pass for
+    the bad-revision reason."""
+    nongit = tmp_path / "nongit"
+    nongit.mkdir()
+    monkeypatch.chdir(nongit)
+    assert not _is_git_repo(nongit), ("inside a repository: the non-git "
+                                      "control would test nothing")
+    git = subprocess.run(["git", "diff", "--name-only", "-z",
+                          "--end-of-options", "HEAD", "--"],
+                         capture_output=True)
+    assert git.returncode != 0 and git.stdout == b"" and git.stderr, (
+        git.returncode, git.stdout, git.stderr)
+    rc = sr.cmd_changed("HEAD")
+    out = capsys.readouterr().out
+    _assert_refused(out, rc)
+    assert git.stderr.decode().strip() in out, out
+    assert f"exited {git.returncode}" in out, out
+
+
+def test_cmd_changed_refuses_a_ref_git_would_read_as_an_option(tmp_path, monkeypatch, capsys):
+    """The input that defeats a returncode check alone (rule 8), measured on
+    git 2.43.0: `git diff --name-only -z --cached --` never resolves a ref.
+    It exits 0 with EMPTY stdout when nothing is staged, so a fix that only
+    checked the exit status would still print "(none -- this commit does not
+    change the sound)" here; with a sound-model file staged it lists that
+    file -- the index against HEAD, a different question -- under the header
+    "changed against --cached".  `--end-of-options` makes git read the next
+    argument as a revision, and it then refuses.  From the command line this
+    reaches the function as `--changed=--cached` or `--changed=--stat`;
+    argparse itself refuses the space form, `--changed --cached`.  The first
+    asserts keep the adversary real: they check git, not this repository's
+    code, and go red if a git stops treating `--cached` as an option here."""
+    repo = tmp_path / "repo"
+    _plain_repo(repo)
+    monkeypatch.chdir(repo)
+    assert _is_git_repo(repo)
+    plain = subprocess.run(["git", "diff", "--name-only", "-z", "--cached", "--"],
+                           capture_output=True)
+    assert (plain.returncode, plain.stdout) == (0, b""), (
+        plain.returncode, plain.stdout, plain.stderr)
+    rc = sr.cmd_changed("--cached")
+    out = capsys.readouterr().out
+    _assert_refused(out, rc)
+    assert "bad revision" in out and "--cached" in out, out
+
+
+def test_cmd_changed_refusal_survives_a_ref_that_is_not_utf8(tmp_path, monkeypatch, capsys):
+    """A ref that reached argv as a byte that is not UTF-8 is a lone surrogate
+    (`\\udcff` for `\\xff`) and git echoes it raw in `fatal: bad revision`.  A
+    strict decode of that stderr raises at the `print`, which is the traceback
+    #2254 rejected in place of git's message.  The refusal must print, with
+    the byte shown as `\\xff`."""
+    repo = tmp_path / "repo"
+    _plain_repo(repo)
+    monkeypatch.chdir(repo)
+    assert _is_git_repo(repo)
+    rc = sr.cmd_changed("\udcff")
+    out = capsys.readouterr().out
+    _assert_refused(out, rc)
+    assert "bad revision" in out, out
+    assert "\\xff" in out, out
+
+
+def test_cmd_changed_still_reports_a_valid_ref_with_no_sound_change(
+        tmp_path, monkeypatch, capsys):
+    """Positive control: the refusal must not turn a real "nothing changed"
+    into one.  Only `README` differs from the base.  The range form is here
+    because `--end-of-options` must not break a ref git reads as two."""
+    repo = tmp_path / "repo"
+    base = _plain_repo(repo)
+    _write(repo, b"README", CHANGED)
+    monkeypatch.chdir(repo)
+    assert _is_git_repo(repo)
+    for ref in (base, f"{base}..HEAD"):
+        rc = sr.cmd_changed(ref)
+        out = capsys.readouterr().out
+        assert rc == 0, (ref, rc, out)
+        assert "(none --" in out and "no report needed" in out, (ref, out)
+        assert "REFUSED" not in out, (ref, out)
+
+
+def test_cmd_changed_still_lists_a_changed_sound_model_file(tmp_path, monkeypatch, capsys):
+    """Positive control: a changed `model/*.py` is still listed, with the
+    voice it could move."""
+    repo = tmp_path / "repo"
+    base = _plain_repo(repo)
+    _write(repo, b"model/fixed.py", CHANGED)
+    monkeypatch.chdir(repo)
+    assert _is_git_repo(repo)
+    rc = sr.cmd_changed(base)
+    out = capsys.readouterr().out
+    assert rc == 0, (rc, out)
+    assert out.count("model/fixed.py") == 1, out
+    assert "(none --" not in out, out
+    assert "REFUSED" not in out, out
+    assert "LADDER" in out, out
 
 
 # ------------------------------------------- the two `git grep -l` test readers

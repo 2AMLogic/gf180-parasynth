@@ -850,10 +850,33 @@ def cmd_changed(ref):
     not hold today passes every test written against the tree;
     `tools/test_git_path_lists_diff_grep.py` builds one.  A byte that is not
     UTF-8 comes back from `os.fsdecode` as a lone surrogate, which `print`
-    refuses, so it is shown as `\\xNN`."""
-    raw = subprocess.run(["git", "diff", "--name-only", "-z", ref, "--"],
-                         capture_output=True).stdout
-    files = [os.fsdecode(p) for p in raw.split(b"\0") if p]
+    refuses, so it is shown as `\\xNN`.
+
+    A ref git cannot resolve is REFUSED, not reported (#2254).  `git diff`
+    exits non-zero with EMPTY stdout for one, and this function read only
+    stdout, so `--changed nosuchref` printed "(none -- this commit does not
+    change the sound; no report needed)" and returned 0: an unknown rendered
+    in the place where a result belongs.  Now git's stderr is printed, a
+    REFUSED line follows and the exit is 2.  `--end-of-options` is here for
+    the input that defeats a returncode check alone (rule 8): a ref git
+    parses as an OPTION is never resolved and exits 0, so `--changed=--cached`
+    answered "the index against HEAD" and said "(none --" when nothing was
+    staged (measured, git 2.43.0; argparse itself refuses the space form,
+    `--changed --cached`).  With it git reports `fatal: bad revision
+    '--cached'`; outside a repository it reports `error: Could not access
+    '<ref>'`, exit 1, where it said `warning: Not a git repository`, 129,
+    without it.  The controls are in `tools/test_git_path_lists_diff_grep.py`."""
+    r = subprocess.run(["git", "diff", "--name-only", "-z", "--end-of-options", ref, "--"],
+                       capture_output=True)
+    if r.returncode != 0:
+        # As git wrote it; a byte that is not UTF-8 (a ref from a non-UTF-8
+        # argv) is shown as \xNN rather than raised at this print.
+        if r.stderr:
+            print(r.stderr.decode("utf-8", "backslashreplace").rstrip())
+        print(f"REFUSED: `git diff --name-only {ref!r} --` exited {r.returncode}: the "
+              f"changed-file list was not read, so there is no verdict on the sound")
+        return 2
+    files = [os.fsdecode(p) for p in r.stdout.split(b"\0") if p]
     sound = [f for f in files if f.startswith(("model/", "audition/"))
              and f.endswith(".py") and not os.path.basename(f).startswith("test_")]
     print("sound-model files changed against", ref)
