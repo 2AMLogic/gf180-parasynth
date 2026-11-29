@@ -81,9 +81,11 @@ PRECONDITIONS, ASSERTED AT THE POINT OF USE, REFUSED WHEN UNMET:
     two gap figures this module is judged against have drifted from the
     committed record. A conclusion quoted against a number that has since
     moved is the "correct instrument in a wrong state" failure this repository
-    keeps meeting. Every read of it ends REFUSED, never by traceback: the
-    CLI's own (#1789), `record()`'s, and `--json-supply`'s through
-    `envelope_record()` (#2193).
+    keeps meeting. Three of its reads end REFUSED, never by traceback: the
+    CLI's own (#1789), `record()`'s own re-read, and `--json-supply`'s through
+    `envelope_record()` (#2193). `record()`'s re-evaluation block still
+    reaches it unguarded through `properties()` / `envelope_record()` and
+    tracebacks there (#2188).
   * the gate's CLEAN run. `check()` evaluates the committed read before any
     injected defect, and that one call decides whether any control runs at
     all. If it REFUSES, no control was evaluated, so the outcome is neither
