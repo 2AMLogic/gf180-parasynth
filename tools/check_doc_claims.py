@@ -872,16 +872,29 @@ def out_of_scope_claims(scanned: list[pathlib.Path]) -> tuple[list[Claim], str |
 
     Returns REFUSED claims (never OK, never STALE: the point is that these were
     never evaluated) and, separately, a reason the audit itself could not run.
+
+    The listing is the index, not the disk, and that is a precondition of the
+    audit's own (#2263; the #2251 shape, for Markdown). A tracked file that is
+    not on disk -- an `rm` without `git rm`, or a sparse checkout -- or that
+    cannot be read is that second return value, each such file named. Until
+    #2263 both were skipped, so the result read as "the only unchecked markers
+    are in <the files that are left>" with no reason attached, and whether the
+    missing file carried a marker could not be known either way. No tree is
+    exempt: an excluded prefix says which markers are evaluated, not that a
+    partial checkout is the tree being audited.
     """
     tracked, err = tracked_markdown()
     if err:
         return [], err
     inside = {_rel(p) for p in scanned}
     strays: list[Claim] = []
+    missing: list[str] = []
+    unreadable: list[str] = []
     for rel in sorted(tracked):
         path = ROOT / rel
         if not path.is_file():
-            continue                      # tracked but deleted in the worktree
+            missing.append(rel)             # tracked but not on disk
+            continue
         # `_rel` resolves, so a symlink into the scanned set (AGENTS.md ->
         # CLAUDE.md) is recognised as already covered rather than reported as
         # an unchecked second copy.
@@ -889,7 +902,11 @@ def out_of_scope_claims(scanned: list[pathlib.Path]) -> tuple[list[Claim], str |
             continue
         try:
             found = find_claims(path)
-        except (OSError, UnicodeDecodeError):
+        except OSError as exc:
+            unreadable.append(f"{rel} ({type(exc).__name__})")
+            continue
+        except UnicodeDecodeError:
+            unreadable.append(f"{rel} (not UTF-8)")
             continue
         for c in found:
             c.refuse("this file is outside the default document set, so this "
@@ -897,6 +914,15 @@ def out_of_scope_claims(scanned: list[pathlib.Path]) -> tuple[list[Claim], str |
                      "DEFAULT_INCLUDES (or EXCLUDED_PREFIXES) in "
                      "tools/check_doc_claims.py")
             strays.append(c)
+    if missing or unreadable:
+        why = []
+        if missing:
+            why.append("tracked Markdown missing from the worktree (an rm without "
+                       "git rm, or a sparse checkout): " + ", ".join(missing))
+        if unreadable:
+            why.append("tracked Markdown that cannot be read: " + ", ".join(unreadable))
+        return [], ("; ".join(why) + "; a scope audit over the files that are present "
+                     "reads exactly like one over the whole tree")
     return strays, None
 
 
