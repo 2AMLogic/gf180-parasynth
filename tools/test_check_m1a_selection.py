@@ -228,7 +228,7 @@ def test_a_candidate_patch_of_the_wrong_type_is_a_mismatch_not_a_refusal(monkeyp
 # first against the unmodified reader at 8d4adf6e.
 NAN, INF = float("nan"), float("inf")
 H8 = (1, "harmonic_error_db_model_minus_reference", "h8")
-NOT_A_FINITE_NUMBER = "carries a value that is not a finite number: "
+NOT_A_FINITE_NUMBER_BARE = "carries a value that is not a finite number: "
 RECORDS = {"record": ("the M1A board record", "diagnostics.events"),
            "candidate": ("the -4 dB candidate record", "measurements.events")}
 
@@ -327,7 +327,7 @@ def test_the_same_infinity_on_both_sides_is_refused(monkeypatch, tmp_path, capsy
         _set_leaf(events, H8, INF)
     with pytest.raises(sel.mf.Refused) as refused:
         sel.check(record, candidate, baseline, manifest)
-    assert (f"the M1A board record {NOT_A_FINITE_NUMBER}"
+    assert (f"the M1A board record {NOT_A_FINITE_NUMBER_BARE}"
             f"{_leaf('diagnostics.events', H8)} = inf") in str(refused.value)
     code, out = _main_with(monkeypatch, tmp_path, capsys, record, candidate)
     assert code == 2 and out.startswith("REFUSED:")
