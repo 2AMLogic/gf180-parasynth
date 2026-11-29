@@ -131,6 +131,113 @@ ALSO differs, with a `FAIL` line printed beside it. The rest are predicates,
 report lines inside a larger report, or a conditional exit on a variable the
 refusal's path did not set. The scanner lists them by reason on every run.
 
+## #2325: the six prefixed-label sites, traced
+
+The scanner above required the label to LEAD with `REFUSED`, so a site
+printing `<tool>: REFUSED -- ...` was invisible to it until #2272 widened the
+label test (PR #2329). Eight live sites sat in that form on `origin/main @
+edb777a5`: the two `deadline_binding_probe` ones are #2264's (PR #2275) and
+the other six are #2325's. Traced 2026-11-29 against `origin/main @ 32b75b7f`.
+Every "before" below is the red-first run of the test that now pins the site:
+**13 failed, 48 passed** on the unfixed tree, each failure the site's own.
+
+### Four precondition sites: 1 → REFUSED
+
+| site | what reaches it | before | now | measured by |
+|---|---|---|---|---|
+| `fpga/release/glide_boundary.py:245` (`wrapper_capture`) | `uh.preflight` says the plan is not deliverable: the event queue or the wire cannot carry it. Nothing was captured or replayed | 1 (a SystemExit carrying a string) | REFUSED | `fpga/release/test_glide_boundary_refusal_exit.py` -- the real planner and preflight on a 96-event case with dues one frame apart, and `main` as a real process |
+| `fpga/release/probe_247.py:62` (`load_bench`) | no `rtl-sketch/verify_deadline.py` under the root. No bench was imported | 1 (same) | REFUSED | `fpga/release/test_probe_247_refusal_exit.py` -- an empty root, in-process and as a real process |
+| `rtl-sketch/verify_deadline.py:121` (`make_mutant`) | an unknown `--mutant` kind. No simulation exists to run | 1 (same) | REFUSED | `tools/test_verify_deadline.py` -- in-process, and each of `main`'s three call sites as a real process, under `--expect-fail` too |
+| `rtl-sketch/verify_deadline.py:126` (`make_mutant`) | an anchor that no longer occurs exactly once in `voice_dp.v`: a renamed register (0), a line emitted twice (2), an edited predicate (0) | 1 (same) | REFUSED | same -- the real `MUTANTS` table against a doctored copy of the tree |
+
+Every precondition site above now exits `exit_contract.REFUSED` with its label unchanged, and writes nothing on the way out.
+<!-- claim: test=fpga/release/test_glide_boundary_refusal_exit.py::test_the_refusal_reaches_a_real_process_as_the_refused_status -->
+<!-- claim: test=fpga/release/test_glide_boundary_refusal_exit.py::test_a_deliverable_case_is_captured -->
+<!-- claim: test=fpga/release/test_probe_247_refusal_exit.py::test_the_refusal_reaches_a_real_process_as_the_refused_status -->
+<!-- claim: test=fpga/release/test_probe_247_refusal_exit.py::test_the_cli_already_refused_a_root_without_the_bench -->
+<!-- claim: test=tools/test_verify_deadline.py::test_an_unknown_mutant_kind_refuses_with_the_refused_status -->
+<!-- claim: test=tools/test_verify_deadline.py::test_a_mutant_anchor_that_no_longer_occurs_exactly_once_refuses[late-anchor-gone] -->
+<!-- claim: test=tools/test_verify_deadline.py::test_a_mutant_anchor_that_no_longer_occurs_exactly_once_refuses[late-anchor-doubled] -->
+<!-- claim: test=tools/test_verify_deadline.py::test_the_cli_refuses_an_unknown_mutant_before_any_simulation[spi-expect-fail] -->
+
+The undeliverable `glide_boundary` case is synthetic because every committed
+case is FEASIBLE: peak in-flight demand 3 to 45 against a 64-deep queue,
+planned 2026-11-29. A case with 32 retargets one frame apart needs 96, and
+the wire carries one 10-byte event packet per 41.8 frames at 115200 baud, so
+`preflight` refuses it ("event packet 50 cannot be delivered in time").
+`probe_247`'s only in-tree caller, `main`, already returned 2 on a missing
+file through its sha check, so only an importer ever saw that site's exit 1;
+it is held to the same status now. Under `--expect-fail`, `verify_deadline`'s
+exit 1 read as a control that RAN and was not caught, and a stale anchor is
+exactly the case where a negative control stops meaning anything.
+
+### Two measured disagreements: 1 is right, the label was the defect
+
+| site | what reaches it | before | now | measured by |
+|---|---|---|---|---|
+| `tools/regen_m1a_units.py:116` (`main`) | the cached-audio reanalysis RAN and a published number differs: `.metrics.bass level.value: -25.77076 -> -26.02076` when the published figure is perturbed by 0.25 | 1, labelled `REFUSED --` | 1, labelled `FAIL --` | `tools/test_regen_m1a_units.py` |
+| `tools/regen_m1a_units.py:125` (`main`) | the reanalysis RAN and the hash of the WAV it rewrote is not the published one | 1, labelled `REFUSED --` | 1, labelled `FAIL --` | same |
+
+Both gates keep exit `exit_contract.FAIL` and print no `REFUSED`, and the file's one true precondition still exits `exit_contract.REFUSED` with its label.
+<!-- claim: test=tools/test_regen_m1a_units.py::test_a_moved_published_number_is_a_result_labelled_fail -->
+<!-- claim: test=tools/test_regen_m1a_units.py::test_a_reanalysed_audio_hash_that_differs_is_a_result_labelled_fail -->
+<!-- claim: test=tools/test_regen_m1a_units.py::test_a_refused_reanalysis_keeps_the_refused_status_and_label -->
+<!-- claim: grep='^      "error": -1[.]04361,$' in=docs/scorecard/results/M1A.json note="the published bass level's error field (-24.97715 reference against the -26.02076 value the first row's drive perturbs)" -->
+
+Why these are measurements and not preconditions: both sit after `bass.run()`
+returned a record, and each compares that record with the published one --
+numbers against numbers, a hash against a hash. Something was measured and it
+disagreed, which is what `tools/exit_contract.py` reserves 1 for. The
+contrast is the file's own precondition (`:85`): a reanalysis that cannot run
+raises `refusal.Refused`, prints `REFUSED:` and returns 2, and that path is
+pinned beside the two gates. The status was already right on `origin/main`
+(`tools/test_m1a_refusal_boundaries.py` held it at 1); the red-first run of
+the new tests failed on the label line alone.
+
+What was NOT driven: the reanalysis end to end. `load_model_cache` needs the
+cached WAV `docs/scorecard/mono-m1a-miniv3/m1a-model.wav`, which is not
+tracked and was not on the host, so `bass.run` is replaced at its boundary and
+the gates are driven from their input. Perturbing the PUBLISHED hash does not
+reach the second gate -- `load_model_cache` refuses first ("cached model audio
+hash mismatch", exit 2) -- which is why that gate is reachable only when the
+rewritten WAV differs.
+
+### The pins and the gate
+
+PR #2329 pins the six in `EXPECTED` under #2325 (four entries: 1 + 1 + 2 + 2
+sites). It was not on `origin/main` when this was built, so no entry could be
+removed here. #2329's own scanner, run over this tree with #2315's crash
+aliased in-process (`ast.Equal` / `ast.NotEqual` do not exist), reports
+**36 → 30 hits** over 811 files, 48 UNREAD both times, and turns all four
+entries into `note pinned exception no longer present` -- a note, never red.
+They are to be dropped from `EXPECTED` when #2329 lands. The tree's own
+unwidened scanner is blind to all six before and after (28 hits, 30 UNREAD,
+identical), and its `--check` is red on `origin/main @ 32b75b7f` for two
+reasons that are not this issue's: the #2315 crash, and the four unpinned
+leading-form hits #2326 owns.
+
+### The same-class search (#2325's closing search)
+
+Searched for the class over every tracked `.py` file, 2026-11-29:
+
+- **`raise SystemExit(...)` / `sys.exit(...)` carrying a REFUSED string, one-line
+  forms, `fpga/` `rtl-sketch/` `tools/` `model/`**, test files excluded: 26
+  lines. Two are #2264's (PR #2275), four are #2326's, sixteen are the sites
+  #1841 pins, three carry an int (`tools/dsp_dpreg_extract.py:65, :481`
+  `exit_contract.REFUSED`; `tools/mem_peak_load_probe.py:220` the module's own
+  `REFUSED = 2`), and one is the scanner's own docstring. No other instance.
+- **A bare `sys.exit(...)` statement** -- which `scan_source` never reads,
+  because its shape-2 test is on `ast.Raise` only: an AST search over the 811
+  tracked files finds exactly one, `pnr/shuttle/collect-evidence.py:111`,
+  driven for real: `REFUSED: no step under ... yielded metrics`, **exit 1**.
+  The tree's scanner reports 0 hits on a planted `sys.exit("REFUSED: x")` and
+  1 on the planted `raise SystemExit(...)`. Outside #2325 (`pnr/`, and the
+  scan's own blind spot): filed as #2341.
+- **The print shape**: every hit the widened scanner still reports is pinned
+  under #1841 (23), #1786 (1) or #2264 (2), or is #2326's (4). The 48 UNREAD
+  sites are listed by the scan on every run and are out of scope here, as the
+  issue says.
+
 ## Wrong before right
 
 Recorded because each wrong result looked like an answer.
@@ -163,6 +270,20 @@ Recorded because each wrong result looked like an answer.
    11 files"; the scanner's own list is 23 sites in **10** files. Caught
    while checking the PR body's numbers against the scanner, corrected in
    a comment on #1841, and the per-file count is in that comment.
+9. **A new test file passed alone and was uncollectable in the suite** (#2325).
+   `fpga/release/test_glide_boundary.py` has the basename of
+   `model/test_glide_boundary.py`; with no `__init__.py` in either directory
+   pytest imports test modules by basename, so the targeted four-file run
+   passed and the directory-wide collection refused ("import file mismatch").
+   Caught by `tools/pytest_collection_inventory.py` (NO VERDICT: 11446 items
+   collected, 1 error), not by the run that passed. Renamed
+   `test_glide_boundary_refusal_exit.py`, after the family's own naming.
+10. **Six failures that looked like the change's were the venv's** (#2325).
+   `pytest fpga/release/` failed six trial tests after the change; a clean
+   checkout of `32b75b7f` failed the same six. The trial's preflight pins
+   package versions from `spec/trial-environment.json` and the throwaway venv
+   had others. With the pins installed: 188 passed. The five `TestTheRealTree`
+   failures are #2315's `ast.Equal` crash, identical on the clean checkout.
 
 ## The same-class search
 
