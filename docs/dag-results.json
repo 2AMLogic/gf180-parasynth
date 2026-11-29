@@ -52,7 +52,7 @@
   "M3": {
     "detail": "docs/reference-compare-results.json carries no passed/ok/success/green key -- no verdict to read",
     "passed": false,
-    "sha": "58d1a49fd77d86b497adc811e0d9d77d9e17b8a9"
+    "sha": "9ffe5321ed73b468d61d47fdb39e3ccaf8f92983"
   },
   "S1": {
     "detail": "pnr/orfs/evidence/synth_top/joined-d1e5068/verdict.json passed=True",
