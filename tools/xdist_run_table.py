@@ -59,6 +59,9 @@ RSS = re.compile(r"^\[rss\] peak RSS (\d+) MB\s+user ([\d.]+)s\s+sys ([\d.]+)s\s
 MEM = re.compile(r"^\[mem\] peak tree RSS (\d+) MB at ([\d.]+)s\s+samples (\d+)\s+"
                  r"max processes (\d+)\s+wall ([\d.]+)s")
 COUNT = re.compile(r"(\d+) (passed|failed|skipped|xfailed|xpassed|errors?)")
+API_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+A_STAMP = "must be a timestamp as the Actions API writes it (2026-11-28T14:37:08Z)"
+PYTEST_STEP = "every tools/ test"
 
 
 class Refusal(refusal.Refused, Exception):
@@ -201,19 +204,118 @@ def read_jobs(path) -> dict:
 
 
 def _attach_jobs(run: Run, jobs: dict | None) -> None:
+    """The job's wall and its pytest step's wall, off the job's record.
+
+    Every field read here is checked against the shape the Actions API
+    writes, and one of another shape is REFUSED naming the job and the field
+    (#2177). Until then ``_t()`` raised ValueError and AttributeError here and
+    a ``steps`` of another type TypeError: a traceback with exit 1, FAIL's
+    code, where the truth is "could not run". ``main()``'s handler is
+    deliberately not widened to those, because past the record such an
+    exception is a bug of this tool (tools/refusal.py), never a refusal.
+
+    Absent or null is the API's own "not recorded", a job or a step still
+    running: the cell says ``(no jobs record)`` or ``(no step record)``, as
+    for a job the document does not hold. That is not a refusal, because the
+    cell claims no number. What no cell reads is not checked: a job that no
+    run directory names, or anything of a job past a wall it has not
+    recorded."""
     if jobs is None:
         return
-    job = jobs.get(f"tools-{run.label}-r{run.repeat}")
-    if job is None or not job.get("completed_at") or not job.get("started_at"):
+    name = f"tools-{run.label}-r{run.repeat}"
+    job = jobs.get(name)
+    if job is None:
         return
-    run.runner = job.get("runner_name", "")
-    run.conclusion = job.get("conclusion") or ""
-    run.job_wall_min = (_t(job["completed_at"]) - _t(job["started_at"])).total_seconds() / 60
-    steps = [s for s in job.get("steps", [])
-             if str(s.get("name", "")).startswith("every tools/ test")
-             and s.get("started_at") and s.get("completed_at")]
-    if steps:
-        run.step_wall_api_min = (_t(steps[0]["completed_at"]) - _t(steps[0]["started_at"])).total_seconds() / 60
+    if not isinstance(job, dict):
+        raise Refusal(f"{name}: not a JSON object but {_spelt(job)}")
+    done = _api_time(name, "completed_at", job.get("completed_at"))
+    if done is None:
+        return
+    begun = _api_time(name, "started_at", job.get("started_at"))
+    if begun is None:
+        return
+    run.job_wall_min = _minutes(name, begun, done)
+    run.runner = _api_text(name, "runner_name", job.get("runner_name"))
+    run.conclusion = _api_text(name, "conclusion", job.get("conclusion"))
+    run.step_wall_api_min = _step_minutes(name, job.get("steps"))
+
+
+def _spelt(v) -> str:
+    """A JSON value as JSON spells it, for a refusal's message."""
+    if v is None:
+        return "null"
+    if v is True:
+        return "true"
+    if v is False:
+        return "false"
+    return repr(v)
+
+
+def _api_time(where: str, field: str, value) -> dt.datetime | None:
+    """``started_at`` / ``completed_at`` of a job or a step as the Actions API
+    writes it (``2026-11-28T14:37:08Z``; all 540 in the two jobs documents of
+    docs/ci-tools-xdist-measurement-2026-11-28 are), or None when the API has
+    not recorded it. The shape is pinned, not the parse: fromisoformat() alone
+    also takes a bare date, a zoneless time and an offset for the zone. It is
+    still parsed under guard, because the shape admits
+    ``2026-13-45T25:61:61Z``, which is not a date."""
+    if value is None:
+        return None
+    want = f"{where}: {field} {A_STAMP}"
+    if not isinstance(value, str) or not API_TIME.fullmatch(value):
+        raise Refusal(f"{want}, not {_spelt(value)}")
+    try:
+        return _t(value)
+    except ValueError:
+        raise Refusal(f"{want}, not {_spelt(value)}") from None
+
+
+def _api_text(where: str, field: str, value) -> str:
+    """A string field, ``""`` when the API has not recorded it."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise Refusal(f"{where}: {field} must be a string, not {_spelt(value)}")
+    return value
+
+
+def _api_stamp(t: dt.datetime) -> str:
+    """A parsed API timestamp as the API spelt it."""
+    return t.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _minutes(where: str, begun: dt.datetime, done: dt.datetime) -> float:
+    """Minutes from ``started_at`` to ``completed_at``. A span that runs
+    backwards is REFUSED: the input that defeats a guard on shape alone,
+    well-shaped and a number nobody measured."""
+    if done < begun:
+        raise Refusal(f"{where}: completed_at {_api_stamp(done)} is before "
+                      f"started_at {_api_stamp(begun)}")
+    return (done - begun).total_seconds() / 60
+
+
+def _step_minutes(name: str, steps) -> float | None:
+    """The pytest step's wall, off the first step named ``every tools/ test
+    ...`` with both its times recorded; None when there is none. Of the other
+    steps only the name is read, to find that one, so only it is checked."""
+    if steps is None:
+        return None
+    if not isinstance(steps, list):
+        raise Refusal(f"{name}: steps must be an array, not {_spelt(steps)}")
+    for i, step in enumerate(steps):
+        where = f"{name}: steps[{i}]"
+        if not isinstance(step, dict):
+            raise Refusal(f"{where} must be an object, not {_spelt(step)}")
+        if not _api_text(where, "name", step.get("name")).startswith(PYTEST_STEP):
+            continue
+        done = _api_time(where, "completed_at", step.get("completed_at"))
+        if done is None:
+            continue
+        begun = _api_time(where, "started_at", step.get("started_at"))
+        if begun is None:
+            continue
+        return _minutes(where, begun, done)
+    return None
 
 
 @dataclass
