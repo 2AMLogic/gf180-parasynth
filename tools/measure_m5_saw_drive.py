@@ -30,8 +30,11 @@ by > 1 dB, no output rail samples.
 
 Exit status follows `tools/exit_contract.py`: 0 when at least one drive was
 measured, 2 (REFUSED, one `REFUSED:` line on stdout, the report still
-written) when every drive refused, and 2 with no report for a drive
-outside the budget.
+written) when every drive refused, and 2 with no report for a drive outside
+the budget; for one whose calibrated volume does not fit the register or
+whose development note renders at zero or non-finite RMS (#1936); and for
+`--merge` over an incomplete set -- baseline or candidate refused or absent
+(#1804).
 """
 from __future__ import annotations
 
