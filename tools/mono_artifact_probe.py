@@ -419,7 +419,7 @@ def _moved_way(prop, clean, dirty, sign) -> bool:
     return (dirty - clean) * sign > 0
 
 
-def _output_refusal(stage) -> str | None:
+def _output_stage_problem(stage) -> str | None:
     """Why a MEASURED row's output stage cannot feed the control matrix, else
     None. measure_point keeps the row MEASURED while a stage refuses, so the
     stage's own text is returned for a refusal; a stage holding no number
@@ -439,7 +439,7 @@ def controls(engine="r1", note=84, wave="saw") -> dict:
     clean = measure_point(engine, note, patch)
     if clean["verdict"] != "MEASURED":
         raise Refused("clean control baseline did not measure")
-    why = _output_refusal(clean["stages"].get("output"))
+    why = _output_stage_problem(clean["stages"].get("output"))
     if why is not None:
         raise Refused(f"clean control baseline output stage refused: {why}")
     matrix, caught = {}, {}
