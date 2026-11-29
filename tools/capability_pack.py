@@ -394,6 +394,11 @@ def cmd_run(pack: Pack, out: pathlib.Path | None) -> int:
     except rp.Refused as why:
         print(f"REFUSED  {why}")
         return REFUSED
+    except am.InsufficientEvidence as why:
+        # The shipped rig's `render_midi_note` finite-checks and trims its own
+        # record, raising NonFiniteAudio / RenderRefusal HERE, before `measure`.
+        print(f"REFUSED  {pack.name}: the rig would not vouch for its render -- {why}")
+        return REFUSED
     try:
         res = measure(pack, audio)
     except am.InsufficientEvidence as why:

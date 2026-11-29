@@ -490,6 +490,17 @@ class _Rig:
         return self.how(x) if step == self.poison else x
 
 
+class _FaithfulRig(_Rig):
+    """`_Rig` that applies `am.require_finite` where the shipped
+    `render_midi_note` does, at the render boundary: a damaged host buffer is
+    refused INSIDE `osc_tone`, so the exception leaves `render()`, not
+    `measure()`."""
+
+    def osc_tone(self, wave, note, seconds=0.5):
+        return am.require_finite(super().osc_tone(wave, note, seconds),
+                                 f"{wave} {note} host buffer")
+
+
 def _patches(mode):
     """The apparatus substitutions for `mode`, as attributes of `capability_pack`
     to replace: the rig `build_rig` returns, or -- for the control -- one
@@ -502,6 +513,8 @@ def _patches(mode):
         _, note, periods = mode.split("-")
         return {"build_rig": lambda pack: _Rig(f"saw-{note}",
                                                _short(int(note), int(periods)))}
+    if mode == "render-nan":
+        return {"build_rig": lambda pack: _FaithfulRig(*_NON_FINITE["nan"])}
     return {"build_rig": lambda pack: _Rig(*_NON_FINITE[mode])}
 
 
@@ -530,6 +543,8 @@ def _rig_for(mode):
     if mode.startswith("short-"):
         _, note, periods = mode.split("-")
         return _Rig(f"saw-{note}", _short(int(note), int(periods)))
+    if mode == "render-nan":
+        return _FaithfulRig(*_NON_FINITE["nan"])
     return _Rig(*_NON_FINITE[mode])
 
 
@@ -624,3 +639,24 @@ def test_the_process_still_exits_1_with_a_traceback_on_a_plain_AssertionError(tm
     assert "Traceback" in p.stderr and "AssertionError: a bug in the pack" in p.stderr, \
         p.stderr[-400:]
     assert "REFUSED" not in p.stdout, "a bug must not be relabelled a refusal"
+
+
+def test_a_rig_that_refuses_a_non_finite_host_buffer_at_render_is_REFUSED(
+        monkeypatch, capsys, tmp_path):
+    """The shipped path (#1884 review): `render_midi_note` finite-checks inside
+    `osc_tone`, so the refusal is raised from `render()`, one call ABOVE
+    `measure()`, and `rp.Refused` does not cover it. Unguarded, this exits 1
+    with a traceback -- a refusal rendered as FAIL."""
+    _arm(monkeypatch, "render-nan")
+    out = tmp_path / "report.json"
+    assert cp.main(["--run", "--out", str(out)]) == cp.REFUSED
+    stdout = capsys.readouterr().out
+    assert stdout.startswith("REFUSED") and "non-finite" in stdout, stdout
+    assert not out.exists(), "a refused run must not write a report"
+
+
+def test_the_process_exits_REFUSED_when_the_rig_refuses_at_render(tmp_path):
+    p = _process("render-nan", tmp_path)
+    assert p.returncode == cp.REFUSED, (p.returncode, p.stderr[-400:])
+    assert p.stdout.startswith("REFUSED") and "non-finite" in p.stdout, p.stdout[-400:]
+    assert "Traceback" not in p.stderr, p.stderr[-400:]
