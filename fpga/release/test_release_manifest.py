@@ -396,7 +396,7 @@ def test_control_r1_candidate_check_does_not_yet_catch_the_converted_refusal(mon
 
 @pytest.mark.xfail(strict=True, raises=rm.Refused,
                    reason="r1_release.check() and r2_release.check() catch only r1_release.Refused, "
-                          "a SIBLING of release_manifest.Refused: the residue #2292 filed separately")
+                          "a SIBLING of release_manifest.Refused: #2310")
 @pytest.mark.parametrize("module", ["r1_release", "r2_release"])
 def test_control_the_release_checks_do_not_yet_catch_the_converted_refusal(monkeypatch, module):
     mod = __import__(module)
