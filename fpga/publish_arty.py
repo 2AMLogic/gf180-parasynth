@@ -463,9 +463,19 @@ def inspect_reports(directory, design="arty_a7_top"):
             if not 0 <= used <= available:
                 raise ValueError("resource overflow: " + name)
             resources[name] = {"used": used, "available": available}
-        drc = {m[1]: {"severity": m[2].strip(), "count": int(m[3])} for m in re.finditer(
+        drc_rows = list(re.finditer(
             r"^\|\s*([A-Z][A-Z0-9-]+)\s*\|\s*([^|]+)\|[^|]+\|\s*(\d+)\s*\|",
-            texts["drc.rpt"], re.MULTILINE)}
+            texts["drc.rpt"], re.MULTILINE))
+        drc = {}
+        for m in drc_rows:
+            # keyed by rule, so of two rows under one rule only the later would
+            # be read (#2332): an Error row carrying no checks, above the
+            # Warning row, left the count sum and the severity check quiet.
+            if m[1] in drc:
+                n = sum(1 for other in drc_rows if other[1] == m[1])
+                raise ValueError(f"DRC table names rule {m[1]!r} in {n} rows, and the summary "
+                                 "keys them by rule: of two only the later would be read")
+            drc[m[1]] = {"severity": m[2].strip(), "count": int(m[3])}
         total = int(re.search(r"Checks found:\s*(\d+)", texts["drc.rpt"])[1])
         if sum(v["count"] for v in drc.values()) != total:
             raise ValueError("DRC table incomplete")

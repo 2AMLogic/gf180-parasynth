@@ -197,3 +197,49 @@ def test_the_shipped_cli_is_green_on_a_duplicate_free_tree(tmp_path):
     assert "duplicate-metric" not in out
     assert "duplicate metric keys" not in out
     assert ap.RATIO_CLAIM.search(out), "the die ratio is still attributed"
+
+
+# ---- two keys naming one cell class (#2332) ------------------------------------
+TAP = "finish__design__instance__count__class:tap_cell"
+TAP_BARE = "design__instance__count__class:tap_cell"
+
+
+def _with_a_bare_twin(tmp_path):
+    """The archived run, deduplicated, plus the same tap-cell count under the
+    bare name ORFS also writes (it writes some metrics bare and some under a
+    step prefix; the #835 duplicate is of that kind)."""
+    work = _stage(tmp_path, dedup_all=True)
+    f = work / "logs/gf180/synth_top/base/6_report.json"
+    data = json.loads(f.read_text())
+    assert TAP in data and TAP_BARE not in data, "the archived tap-cell key is where the control expects"
+    data[TAP_BARE] = 1
+    f.write_text(json.dumps(data))
+    return work
+
+
+def test_the_shipped_cli_refuses_two_keys_naming_one_cell_class(tmp_path):
+    """`cls`/`cla` keyed the finish metrics' per-class rows by the text after
+    `class:`, blind, so of two keys naming one class only the later was read
+    and the earlier never mentioned. Measured on the unfixed tree: with the
+    bare twin (count 1) after `finish__...tap_cell` (4239) the class table
+    printed `tap_cell | 1` and the CLI exited 0. Now REFUSED (exit 2), the
+    class and its key count named, the rest of the report still printed."""
+    done = _run(_with_a_bare_twin(tmp_path))
+    out = done.stdout + done.stderr
+    assert done.returncode == 2, out[-800:]
+    assert "duplicate-class" in out and "`tap_cell`" in out and "2 keys" in out
+    assert "design__instance__count__class:tap_cell" in out      # both keys are named
+    assert "finish__design__instance__count__class:tap_cell" in out
+    assert ap.RATIO_CLAIM.search(out), "the die ratio is still attributed"
+
+
+def test_the_shipped_cli_is_green_on_the_archived_class_keys(tmp_path):
+    """Disjoint control: on the archived run the eighteen class keys name
+    eighteen classes -- nine of counts, nine of areas -- so by_class refuses
+    none of them, and the tree the duplicate-free control runs on stays at
+    exit 0 (test_the_shipped_cli_is_green_on_a_duplicate_free_tree)."""
+    fin = json.loads(JOINED_6_REPORT.read_text())
+    cls, cls_dups = sm.by_class(fin, "instance__count__class:")
+    cla, cla_dups = sm.by_class(fin, "instance__area__class:")
+    assert (cls_dups, cla_dups) == ([], [])
+    assert len(cls) == len(cla) == 9 and sorted(cls) == sorted(cla)

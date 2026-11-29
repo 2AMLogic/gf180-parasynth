@@ -172,3 +172,36 @@ def test_any_non_pass_or_non_caught_group_contradicts(where, key, state):
     bad[where][key] = {good_state: 9, state: 1}
     found = nfd.confirmation_holds(bad)
     assert found and state in found[0], found
+
+
+# ---- a duration the base and the candidate share (#2332) ----------------------
+def _confirm_stub(monkeypatch):
+    seen = []
+    monkeypatch.setattr(nfd, "confirm",
+                        lambda seconds, measured, groups=None: seen.append(seconds) or {"s": seconds})
+    return seen
+
+
+def test_confirmations_refuse_a_duration_the_base_and_the_candidate_share(monkeypatch):
+    """`confs` keyed the two confirmations by duration, blind, so with the
+    baseline and the candidate at one duration the dict held the candidate's
+    confirmation alone: both ran, one was dropped, and the FINAL line read
+    the baseline's verdict off the candidate's confirmation. Measured on the
+    unfixed tree: two confirmations run, one entry returned. The refusal
+    comes first now, so neither is spent. By construction base is
+    the row at BASELINE and cand the first row off it, so the two cannot
+    share a duration on the committed GRID; the guard is where the build is,
+    so that stays true of the code rather than of the constant."""
+    seen = _confirm_stub(monkeypatch)
+    base, cand = {"seconds": 4.0, "who": "base"}, {"seconds": 4.0, "who": "cand"}
+    with pytest.raises(nfd.Refused, match=r"4\b.*\b2\b"):
+        nfd._confirmations(base, cand, 3)
+    assert seen == [], "refused before either confirmation is run"
+
+
+def test_confirmations_key_each_duration_once(monkeypatch):
+    """Disjoint control: the committed pair, 2.0 s against 4.0 s, builds two
+    confirmations and refuses nothing."""
+    _confirm_stub(monkeypatch)
+    got = nfd._confirmations({"seconds": nfd.BASELINE}, {"seconds": nfd.GRID[1]}, 3)
+    assert got == {2.0: {"s": 2.0}, 4.0: {"s": 4.0}}

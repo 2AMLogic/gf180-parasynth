@@ -353,6 +353,19 @@ def check_invariance(results: list[dict]) -> float:
     return worst
 
 
+def _confirmations(base: dict, cand: dict, groups: int) -> dict:
+    """``{seconds: confirmation}`` for the baseline and the candidate. A
+    duration the two share REFUSES: the table is keyed by it, so of two
+    confirmations at one duration only the candidate's would be read, and the
+    FINAL line would read the baseline's verdict off it (#2332)."""
+    if base["seconds"] == cand["seconds"]:
+        n = sum(1 for r in (base, cand) if r["seconds"] == base["seconds"])
+        raise Refused(f"the baseline and the candidate are both {base['seconds']:g} s -- {n} rows "
+                      "share the duration -- and the confirmations are keyed by it: of two only "
+                      "the later would be read")
+    return {r["seconds"]: confirm(r["seconds"], r, groups=groups) for r in (base, cand)}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--select-groups", type=int, default=SELECT_GROUPS)
@@ -421,8 +434,7 @@ def main(argv=None) -> int:
           f"({cand[CONTROL[0]]['margin']:.3g}x vs {base[CONTROL[0]]['margin']:.3g}x)")
     print(f"\nCONFIRMATION on CONFIRM_BASE ({a.confirm_groups} groups x "
           f"{pd.TRIALS_DEFAULT} trials, all rows), never read by the decision")
-    confs = {r["seconds"]: confirm(r["seconds"], r, groups=a.confirm_groups)
-             for r in (base, cand)}
+    confs = _confirmations(base, cand, a.confirm_groups)
     bads = {s: confirmation_holds(cf) for s, cf in confs.items()}
     for s, cf in confs.items():
         print(f"   -- {s:g} s, {cf['wall_s']:.0f} s")

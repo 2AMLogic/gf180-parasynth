@@ -467,6 +467,8 @@ class Census:
                 + ", ".join(_rel(f) for f in self.unparsed[:5]))
         self.by_stem = rss.stem_map(self.idx)
         self.mods = sorted((Mod(self, i) for i in self.idx.values()), key=lambda m: m.rel)
+        # keyed by ModInfo, by identity (ModInfo defines no __eq__): one
+        # ModInfo per indexed path, so two entries cannot share a key (#2332).
         self._by_info = {m.info: m for m in self.mods}
         for m in self.mods:
             if len(self.by_stem.get(m.name, ())) != 1:
@@ -1053,7 +1055,20 @@ class Census:
     def to_json(self, rev: str = UNKNOWN, origin_main: str = UNKNOWN,
                 behind: int | None = None) -> dict:
         def by_label(items):
-            return sorted(items, key=lambda item: item[0].label)
+            """`items` sorted by label. A label two entries share REFUSES: the
+            tables below key by it, so of two Defs under one label -- the
+            conditional redefinition Python allows -- only the later's row
+            would be written (#2332)."""
+            items = sorted(items, key=lambda item: item[0].label)
+            seen = set()
+            for d, _ in items:
+                if d.label in seen:
+                    n = sum(1 for other, _ in items if other.label == d.label)
+                    raise PreconditionRefused(
+                        f"label {d.label!r} is held by {n} Defs, and the origins tables key by "
+                        "label: of two only the later would be written")
+                seen.add(d.label)
+            return items
 
         return dict(
             tool="estimator_refusal_census", rules=self.rules, rev=rev, origin_main=origin_main,
