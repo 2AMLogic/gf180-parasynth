@@ -45,6 +45,7 @@ turns the controls red rather than green.
 from __future__ import annotations
 
 import codecs
+import errno
 import hashlib
 import locale
 import os
@@ -60,6 +61,23 @@ QUOTE_LIKE = [b'plain.py', b"sub/c d.py", b'a"b.py', b"a\tb.py", b"a\nb.py"]
 CR_LIKE = [b"a\rb.py", b"a\r\nb.py"]
 NON_UTF8 = [b"a\xffb.py"]
 TRACKED = QUOTE_LIKE + CR_LIKE + NON_UTF8
+
+
+def _fs_holds_non_utf8(directory: pathlib.Path) -> bool:
+    """Can `directory`'s filesystem hold a non-UTF-8 filename? ZFS `utf8only=on`
+    (the Loom crew hosts) and APFS (developer laptops) refuse with EILSEQ, which
+    must not turn every control in this file into a setup error."""
+    directory.mkdir(parents=True, exist_ok=True)
+    probe = os.path.join(os.fsencode(directory), NON_UTF8[0])
+    try:
+        with open(probe, "wb"):
+            pass
+    except OSError as e:
+        if e.errno in (errno.EILSEQ, errno.EINVAL):
+            return False
+        raise
+    os.unlink(probe)
+    return True
 
 
 def _git(repo: pathlib.Path, *a: str) -> bytes:
@@ -114,62 +132,77 @@ def _uncommitted_hash(repo: pathlib.Path, untracked: list[bytes]) -> str:
 
 
 @pytest.fixture
-def odd_repo(tmp_path):
-    return _repo(tmp_path / "odd", TRACKED)
+def names(tmp_path):
+    """Every odd name this filesystem can hold. The non-UTF-8 name is dropped
+    (and `test_non_utf8_name_is_exercised` skips visibly) where it cannot."""
+    if _fs_holds_non_utf8(tmp_path / "probe"):
+        return TRACKED
+    return QUOTE_LIKE + CR_LIKE
 
 
 @pytest.fixture
-def odd_untracked(tmp_path):
-    return _repo(tmp_path / "odd", [b"committed.py"], TRACKED)
+def odd_repo(tmp_path, names):
+    return _repo(tmp_path / "odd", names)
 
 
-def test_history_tree_files_returns_exact_names(odd_repo, monkeypatch):
+@pytest.fixture
+def odd_untracked(tmp_path, names):
+    return _repo(tmp_path / "odd", [b"committed.py"], names)
+
+
+def test_non_utf8_name_is_exercised(names):
+    if NON_UTF8[0] not in names:
+        pytest.skip("this filesystem rejects non-UTF-8 filenames (EILSEQ): the \\xff "
+                    "control is NOT exercised here; it runs on ext4/tmpfs/CI")
+
+
+def test_history_tree_files_returns_exact_names(odd_repo, names, monkeypatch):
     import history
     monkeypatch.setattr(history, "ROOT", odd_repo)
-    _assert_exact(history.tree_files("HEAD"), TRACKED)
+    _assert_exact(history.tree_files("HEAD"), names)
 
 
-def test_check_stale_base_tree_paths_returns_exact_names(odd_repo, monkeypatch):
+def test_check_stale_base_tree_paths_returns_exact_names(odd_repo, names, monkeypatch):
     import check_stale_base
     monkeypatch.chdir(odd_repo)
-    _assert_exact(list(check_stale_base.tree_paths("HEAD")), TRACKED)
+    _assert_exact(list(check_stale_base.tree_paths("HEAD")), names)
 
 
-def test_check_refused_base_collect_returns_exact_names(odd_repo):
+def test_check_refused_base_collect_returns_exact_names(odd_repo, names):
     import check_refused_base as cb
     listed = cb._collect(odd_repo, None)
-    _assert_exact([str(p.relative_to(odd_repo)) for p in listed], TRACKED)
+    _assert_exact([str(p.relative_to(odd_repo)) for p in listed], names)
 
 
-def test_check_workflows_tracked_files_returns_exact_names(odd_repo):
+def test_check_workflows_tracked_files_returns_exact_names(odd_repo, names):
     import check_workflows as cw
-    _assert_exact(cw.tracked_files(odd_repo), TRACKED)
+    _assert_exact(cw.tracked_files(odd_repo), names)
 
 
-def test_corpus_path_single_source_tracked_py_returns_exact_names(odd_repo, monkeypatch):
+def test_corpus_path_single_source_tracked_py_returns_exact_names(odd_repo, names, monkeypatch):
     import test_corpus_path_single_source as tcs
     monkeypatch.setattr(tcs, "ROOT", odd_repo)
-    _assert_exact(tcs._tracked_py(), TRACKED)
+    _assert_exact(tcs._tracked_py(), names)
 
 
-def test_refprofile_untracked_names_reach_the_hash_exactly(odd_untracked, monkeypatch):
+def test_refprofile_untracked_names_reach_the_hash_exactly(odd_untracked, names, monkeypatch):
     import refprofile as rp
     monkeypatch.setattr(rp, "ROOT", odd_untracked)
     w = rp.worktree_state()
     assert w["dirty"] is True
-    assert w["untracked_files"] == len(TRACKED)
-    assert w["uncommitted_sha256"] == _uncommitted_hash(odd_untracked, TRACKED)
+    assert w["untracked_files"] == len(names)
+    assert w["uncommitted_sha256"] == _uncommitted_hash(odd_untracked, names)
 
 
-def test_provenance_untracked_names_reach_the_hash_exactly(odd_untracked):
+def test_provenance_untracked_names_reach_the_hash_exactly(odd_untracked, names):
     import provenance
     w = provenance.worktree_state(root=odd_untracked)
     assert w["dirty"] is True
-    assert w["untracked_files"] == len(TRACKED)
-    assert w["uncommitted_sha256"] == _uncommitted_hash(odd_untracked, TRACKED)
+    assert w["untracked_files"] == len(names)
+    assert w["uncommitted_sha256"] == _uncommitted_hash(odd_untracked, names)
 
 
-def test_the_fixture_defeats_a_text_mode_nul_split(odd_repo, tmp_path):
+def test_the_fixture_defeats_a_text_mode_nul_split(odd_repo, names, tmp_path):
     """The controls' own control. `-z` + `text=True` + `split("\\0")` passes a
     quote/newline fixture, so without this test the inputs above could be
     trimmed until that regression went green. CR: rewritten to LF, so
@@ -181,6 +214,8 @@ def test_the_fixture_defeats_a_text_mode_nul_split(odd_repo, tmp_path):
     seen = [os.fsencode(p) for p in r.stdout.split("\0") if p]
     assert b"a\rb.py" not in seen and b"a\r\nb.py" not in seen, seen
     assert seen.count(b"a\nb.py") == 3, seen
+    if NON_UTF8[0] not in names:
+        pytest.skip("filesystem rejects non-UTF-8 names, so the \\xff half is not exercised")
     if codecs.lookup(locale.getpreferredencoding(False)).name != "utf-8":
         pytest.skip("the text pipe is not UTF-8 here, so the \\xff input does not raise")
     with pytest.raises(UnicodeDecodeError):
