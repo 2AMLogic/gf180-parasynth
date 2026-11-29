@@ -9,7 +9,17 @@ No network and no storage: `ssh` is replaced on PATH by a stub whose behaviour
 the test sets, so what is tested is this tool's handling of each remote outcome.
 """
 from __future__ import annotations
-import json, os, pathlib, stat, sys, textwrap
+
+import errno
+import json
+import os
+import pathlib
+import shutil
+import stat
+import subprocess
+import sys
+import textwrap
+
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -66,6 +76,46 @@ def test_no_route_is_refused_not_failed(lib, monkeypatch, tmp_path, capsys):
     assert cached(lib) == []
 
 
+@pytest.mark.parametrize(
+    "non_executable", [False, True], ids=["absent", "non-executable"]
+)
+def test_unavailable_ssh_refuses_the_whole_request(
+    lib, monkeypatch, tmp_path, capsys, non_executable
+):
+    bindir = tmp_path / "transport"
+    bindir.mkdir()
+    monkeypatch.setenv("PATH", str(bindir))
+    if non_executable:
+        ssh = bindir / "ssh"
+        ssh.touch()
+        ssh.chmod(0o644)
+    assert shutil.which("ssh") is None
+
+    assert rf.main([ARCHIVE, MEMBER, "second.wav"]) == 2
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    lines = captured.out.splitlines()
+    assert len(lines) == 1 and lines[0].startswith("REFUSED  ")
+    assert "ssh" in lines[0] and "PATH" in lines[0]
+    assert not (lib / "cache").exists()
+
+
+def test_ssh_discovery_accepts_an_executable_with_an_invalid_format(
+    lib, monkeypatch, tmp_path
+):
+    """The mode bits pass the guard even when the OS cannot launch the file."""
+    bindir = tmp_path / "bin"
+    ssh = bindir / "ssh"
+    ssh.write_bytes(b"invalid executable\n")
+    monkeypatch.setenv("PATH", str(bindir))
+    assert shutil.which("ssh") == str(ssh)
+
+    rf.preconditions(ARCHIVE, [MEMBER])
+    with pytest.raises(OSError) as error:
+        subprocess.run(["ssh"], check=True)
+    assert error.value.errno == errno.ENOEXEC
+
+
 @pytest.mark.parametrize("archive,member", [
     ("not_in_catalog.zip", MEMBER),
     ("../../etc/passwd", MEMBER),
@@ -76,6 +126,41 @@ def test_bad_request_is_refused(lib, tmp_path, archive, member):
     assert rf.main([archive, member]) == rf.REFUSED
     assert not (tmp_path / "ssh.log").exists()
     assert cached(lib) == []
+
+
+# --- a member whose destination is another member's temporary path (#1697) ------
+#
+# `fetch_one()` writes `<member>.part` and renames it onto `<member>`, so a
+# member named `a/b.part` beside `a/b` made the second one's temporary file
+# the first one's finished file. Asked `a/b.part` first, that member was
+# FETCHED, then truncated, renamed away, and the second was FETCHED too: exit
+# 0, `2 fetched, 0 failed`, one file on disk. A false green, so REFUSED.
+
+def _landed(lib: pathlib.Path) -> list[str]:
+    return sorted(p.relative_to(lib / "cache" / "noindex").as_posix() for p in cached(lib))
+
+
+@pytest.mark.parametrize("asked", [["a/b.part", "a/b"], ["a/b", "a/b.part"]],
+                         ids=["part-first", "part-last"])
+def test_a_member_named_like_anothers_part_file_is_refused(lib, tmp_path, monkeypatch, capsys, asked):
+    """START RED (#1697): against 69ce038d both orders exited 0; the first left
+    only `a/b` on disk. Refused before any ssh, in either order, naming the pair."""
+    monkeypatch.setenv("STUB_BYTES", "8")
+    assert rf.main(["noindex.zip", *asked]) == rf.REFUSED
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1 and lines[0].startswith("REFUSED  "), lines
+    assert "'a/b.part'" in lines[0] and "'a/b'" in lines[0], lines[0]
+    assert not (tmp_path / "ssh.log").exists(), "REFUSED must not have tried the network"
+    assert cached(lib) == []
+
+
+def test_members_that_merely_end_in_part_are_fetched(lib, monkeypatch, capsys):
+    """The guard's over-refusal input (rule 8): `a/c.part` is nobody's
+    temporary path. Refusing by suffix alone would fail this."""
+    monkeypatch.setenv("STUB_BYTES", "8")
+    assert rf.main(["noindex.zip", "a/b", "a/c.part"]) == rf.FETCHED
+    assert capsys.readouterr().out.splitlines()[-1] == "2 fetched, 0 failed"
+    assert _landed(lib) == ["a/b", "a/c.part"]
 
 
 # --- the false-green cases ---------------------------------------------------
@@ -138,6 +223,57 @@ def test_pack_without_an_index_says_size_is_unchecked(lib, monkeypatch, capsys):
     monkeypatch.setenv("STUB_BYTES", "10")
     assert rf.main(["noindex.zip", "x/y.wav"]) == rf.FETCHED
     assert "sizes will NOT be checked" in capsys.readouterr().out
+
+
+# --- a member that cannot be landed (#1684) ------------------------------------
+#
+# Not a false green: the process exited 1. The shape was wrong. `fetch_one()`
+# promises "the reason it failed", and an `OSError` from its `mkdir`, its
+# `part.open` or its `replace` escaped `main()` instead, so the tally never
+# printed.
+
+@pytest.mark.parametrize(("asked", "stuck", "says"), [
+    (["a", "a/b.wav"], "a/b.wav", "FileExistsError"),
+    (["a/b.wav", "a"], "a", "IsADirectoryError"),
+], ids=["mkdir-onto-a-file", "rename-onto-a-directory"])
+def test_a_member_that_cannot_land_is_its_own_fail_and_the_run_finishes(
+        lib, monkeypatch, capsys, asked, stuck, says):
+    """START RED (#1684): against a3186508 both orders escaped `main()` as the
+    exception in `says`. The stub answers every member, so what stands in the
+    way is the name alone: `a` on disk is a file when `a/b.wav` wants it as a
+    directory, and a directory when `a` wants it as a file."""
+    monkeypatch.setenv("STUB_BYTES", "8")
+    assert rf.main(["noindex.zip", *asked]) == rf.FAIL
+    lines = capsys.readouterr().out.splitlines()
+    i = lines.index(f"FAIL     {stuck}")
+    assert says in lines[i + 1], lines
+    assert lines[-1] == "1 fetched, 1 failed"
+    good = [m for m in asked if m != stuck]
+    assert [ln.split("  (")[0] for ln in lines if ln.startswith("FETCHED")] == \
+        [f"FETCHED  refaudio/cache/noindex/{m}" for m in good]
+    assert sorted(p.relative_to(lib / "cache" / "noindex").as_posix() for p in cached(lib)) == sorted(good)
+    assert {p.stat().st_size for p in cached(lib)} == {8}
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0,
+                    reason="root writes into a read-only directory, so nothing refuses")
+def test_a_read_only_cache_directory_is_the_members_fail_at_part_open(lib, tmp_path, monkeypatch, capsys):
+    """START RED (#1684): against a3186508 this escaped `main()` as
+    `PermissionError`. `mkdir` succeeds because the directory is there; it is
+    `part.open` that is refused, before any ssh, and nothing is created."""
+    monkeypatch.setenv("STUB_BYTES", "8")
+    pack = lib / "cache" / "noindex"
+    pack.mkdir(parents=True)
+    pack.chmod(0o500)
+    try:
+        assert rf.main(["noindex.zip", "x.wav"]) == rf.FAIL
+    finally:
+        pack.chmod(0o700)
+    lines = capsys.readouterr().out.splitlines()
+    assert "PermissionError" in lines[lines.index("FAIL     x.wav") + 1]
+    assert lines[-1] == "0 fetched, 1 failed"
+    assert cached(lib) == []
+    assert not (tmp_path / "ssh.log").exists()
 
 
 # --- the index the sizes are checked against ----------------------------------

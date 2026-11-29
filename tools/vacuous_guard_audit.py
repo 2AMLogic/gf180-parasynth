@@ -82,11 +82,21 @@ BOUNDARIES = (
      "the filter-figure record must carry every curve it is read from"),
     ("tools/cymbal_band_balance.py", "filter_record", ("len(hz)", "5"), "#431",
      "a curve with too few points answers nothing about a peak or pass band"),
+    ("tools/cymbal_band_balance.py", "filter_record", ("_first_non_finite",), "#1837",
+     ("a NaN ordinate reads as a NaN peak and abs(nan - want) > tol is False, so "
+      "the cross-check against the pinned constants cannot see it")),
     ("tools/cymbal_band_balance.py", "vca_drive_record", ("vca_term_db",), "#431",
      "vca-drive.json is read and schema-checked, not merely required to exist"),
     ("tools/cymbal_band_balance.py", "preconditions", ("content_checked",), "#431",
      "filter-figure and vca-drive are answered by reading the artifact, "
      "not by path.exists()"),
+    ("tools/cymbal_band_balance.py", "figure_tone_term", ("is_finite_number",), "#1928",
+     "the figure route's bound comes from extrapolation_bound, which no record "
+     "loader guards, and a NaN returned as a level is False in every comparison"),
+    ("tools/cymbal_band_balance.py", "properties", ("is_finite_number",), "#1928",
+     "rule-bind takes max() over the gaps and the bounds, and max() drops a "
+     "NaN that is not its first argument, so the property passed on an "
+     "understated widest bound"),
 )
 
 #: What a refusal looks like in this repository.

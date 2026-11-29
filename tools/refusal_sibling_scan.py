@@ -68,7 +68,36 @@ WHAT THIS SCAN RESOLVES that the #1160 one-off dotted-call grep could not:
     at the raise and at the handler alike. So the name shadows the module's
     own `Refused` inside that def and leaves every sibling def reading the
     module's. It never sets `<mod>.Refused`: a function-local name is not a
-    module attribute.
+    module attribute;
+  * an `async def` callee is a callee (#1718): `funcs` registered
+    `ast.FunctionDef` alone, so a call to an `async def` resolved to no def,
+    read as raising nothing and was ABSENT from the census -- not
+    misclassified, the same optimistic direction #1573 found for
+    function-level imports. It is registered now and its raises are read
+    like any def's; a try in an `async def main()` is the CLI boundary like
+    one in `main()`. Whether the guards around such a call can catch what
+    it raises is decided by where Python raises it, and the call only
+    CREATES the coroutine: `await callee.load(p)` raises in the try body it
+    is written in, while `coro = callee.load(p)` in a try with `await coro`
+    after it raises past the try, though the Call node sits in its body. So
+    a call to an `async def` is credited by the tries around it and by the
+    CLI boundary only when it is written `await <call>`; a bare call reads
+    `candidate-escape` with no guard and every origin uncovered.
+  * a SUBCLASS of the module's family, raised under its own name, is a raise
+    of that family (#1956): the raise was keyed on the NAME `Refused`, so a
+    def whose raises were all of a local `class Unbindable(Refused)` read as
+    raising nothing and its callers left the census -- the optimistic
+    direction again. #1843's `f1_level_capture.load_capture` raised only
+    such subclasses and its one caller, guarded at the CLI boundary, vanished
+    (397 -> 396 sites). A class defined at module level with a family name
+    for a base, or an earlier such class, is a family subclass to any depth
+    and resolves to the origin its root family name has: the module's own,
+    or the lender's through a re-export when the family is borrowed. Bases
+    are read as of the class statement, as Python reads them, so a family
+    name rebound by a LATER import does not reach a class defined before
+    it; an import that rebinds the subclass's own name afterwards does --
+    the name is then no longer the class -- and a def's own import of that
+    name binds it there and only there, as for any name.
 
 WHAT IT CANNOT TELL YOU, and why the per-site list is an inventory, not a
 verdict. A dotted call is not necessarily a raising call on the CLI's input
@@ -80,6 +109,15 @@ is decided by tracing the caller with a known-answer input, as #1160 and
   * only raises written in the CALLED DEF's own subtree are collected; a
     refusal raised one frame deeper (the def calls a helper that raises)
     is invisible unless the helper is the credited def;
+  * a family subclass is found by its base NAMES, at module level. Not
+    resolved: a dotted base (`class Sub(x.Refused)`), which on this tree is
+    the shape of a family kept under another name (`class
+    Refusal(refusal.Refused)`, whose raise and handlers the census cannot
+    see at all: #2011); a class defined inside a function; a base reached
+    through an assignment alias; and a subclass raised under ANOTHER
+    module's name (`from x import Unbindable`, `x.Unbindable(...)`), which
+    is neither the callee's family name nor a class of the callee's
+    (#2015). Each leaves the raise unread;
   * bindings are per scope, not per statement: within a module or within a
     function the LAST import of a name in SOURCE order wins for that whole
     scope, so a call written above a later rebinding of its head is read
@@ -89,19 +127,40 @@ is decided by tracing the caller with a known-answer input, as #1160 and
     an import in a class body, and a name used in a decorator (evaluated in
     the enclosing scope) -- each contrived or a runtime error;
   * handlers are found around the CALL SITE, plus ONE level above: the
-    module's CLI boundary (`main()` / the `__main__` dispatch), which is
-    where #1160/#1162's repairs live. Guards in intermediate library
-    frames are not modelled, and neither is a guard in the def that CALLS a
-    local helper -- a call written inside a nested def is lexically outside
-    its caller's try -- so `candidate-escape` means "unguarded here and no
-    base guard at the boundary", never "escapes at the exit". That last
-    shape is the one site `rtl-sketch/` adds to the census, and it is
-    ACCEPTED rather than repaired (#1577): `verify_synth_top.drum_solo_report`
-    calls its nested `_render` inside a try whose handler is
-    `except rc.Refused`, the callee's own class. The acceptance is observed,
-    not read -- `tools/test_refusal_sibling_scan.py` runs the shipped
-    function with a refusing callee (caught, returned in the report's
-    `refused` list) and with a sibling class (escapes);
+    module's CLI boundary -- `main()`, the `__main__` dispatch, and (from
+    #1641) a module-level function the DISPATCH calls by bare name, the
+    `_cli()` wrapper hh_probe5's repair #1611 first wrote and this census
+    read as no guard at all. That is where #1160/#1162's repairs live. The
+    wrapper is followed ONE level, on the way in only: a call from the
+    wrapper itself, from a def nested in the dispatch, or from an except
+    handler or finally clause reaches nothing. A function `main()` calls is
+    not followed -- main fans out to siblings, and a sibling's try guards
+    its own branch alone. The credit is by PRESENCE, not by path: a handler
+    anywhere in a boundary frame covers every uncovered site in the module,
+    whether or not the site's own path runs through it (#1656). Guards in
+    intermediate library frames are not modelled, and neither is a guard in
+    the def that CALLS a local helper -- a call written inside a nested def
+    is lexically outside its caller's try -- so `candidate-escape` means
+    "unguarded here and no base guard at the boundary", never "escapes at the
+    exit". That last shape is the one site `rtl-sketch/` adds to the census,
+    and it is ACCEPTED rather than repaired (#1577):
+    `verify_synth_top.drum_solo_report` calls its nested `_render` inside a
+    try whose handler is `except rc.Refused`, the callee's own class. The
+    acceptance is observed, not read -- `tools/test_refusal_sibling_scan.py`
+    runs the shipped function with a refusing callee (caught, returned in the
+    report's `refused` list) and with a sibling class (escapes);
+  * that await rule is conservative where only the await could tell: a bare
+    call to an `async def` whose coroutine is awaited INSIDE the try that
+    created it reads `candidate-escape`, though Python catches it there,
+    and so does one awaited under a guard further up the call chain. Which
+    variable holds the coroutine, and where it is awaited, is not in the AST
+    at the Call node; the same goes for the driver forms,
+    `asyncio.run(callee.load(p))` and `asyncio.gather(callee.load(p))` inside
+    a try, which surface the refusal there yet read `candidate-escape`. The
+    price is a row to triage, never a false covered.
+    An `async def` that yields is read as a coroutine function: its refusal
+    surfaces at the `async for` that drives it, which the rule does not
+    model;
   * test files are excluded: they are not CLI callers and their
     `pytest.raises` sites are deliberate;
   * only `SCAN_ROOTS` is scanned: `tools`, `model`, `pnr`, `fpga`,
@@ -167,9 +226,11 @@ def tracked_files() -> list[pathlib.Path]:
 
 
 def _bind(stmt: ast.stmt, imports: dict[str, str],
-          from_imports: dict[str, tuple[str, str]]) -> None:
+          from_imports: dict[str, tuple[str, str]]) -> list[str]:
     """Record ONE import statement's names in the given bindings, the way a
-    rebinding does: the last import of a name in a scope wins there."""
+    rebinding does: the last import of a name in a scope wins there. Returns
+    the local names it bound (a relative from-import binds none here)."""
+    bound: list[str] = []
     if isinstance(stmt, ast.Import):
         for a in stmt.names:
             stem = a.name.split(".")[0]
@@ -178,6 +239,7 @@ def _bind(stmt: ast.stmt, imports: dict[str, str],
             # from-import of it: the last binding wins across BOTH forms
             from_imports.pop(nm, None)
             imports[nm] = stem
+            bound.append(nm)
     elif isinstance(stmt, ast.ImportFrom) and stmt.module and stmt.level == 0:
         stem = stmt.module.split(".")[0]
         for a in stmt.names:
@@ -186,6 +248,8 @@ def _bind(stmt: ast.stmt, imports: dict[str, str],
             # the ORIGINAL name is kept (`from x import f as g`):
             # a `g()` call resolves to f's def, not to a missing g
             from_imports[nm] = (stem, a.name)
+            bound.append(nm)
+    return bound
 
 
 class _Bindings:
@@ -203,9 +267,11 @@ class ModInfo:
         self.tree = ast.parse(path.read_text(), filename=str(path))
         self.imports: dict[str, str] = {}                  # local name -> module stem
         self.from_imports: dict[str, tuple[str, str]] = {}  # local name -> (stem, original name)
-        self.funcs: dict[str, ast.FunctionDef] = {}
+        self.funcs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
         self.refused_origin: str | None = None   # stem whose class our Refused is
         self.refused_names: dict[str, str] = {}  # family name -> stem it last resolved to
+        # module-level class -> the lender stems of the family it subclasses
+        self.family_subclasses: dict[str, frozenset[str]] = {}
         self.has_local_family = False            # a local `class Refused` def (maybe shadowed)
         self.has_family = False                  # a family name bound anywhere: module level or a def
         self.parents: dict[ast.AST, ast.AST] = {}          # child -> parent, for the scope walk
@@ -253,6 +319,28 @@ class ModInfo:
                 return ent[0] if ent[1] == FAMILY_NAME else None
         return self.refused_names.get(name)
 
+    def family_subclasses_at(self, name: str, at: ast.AST | None = None) -> frozenset[str]:
+        """The lender stems a module-level class `name` subclasses the family
+        through, where `at` sits; empty when `name` is no such class there.
+        Function scopes are read first, innermost first, as `family_name_at`
+        does: a def's own import of the name binds it there and only there
+        (#1956)."""
+        for b in self._enclosing_scopes(at):
+            if name in b.imports or name in b.from_imports:
+                return frozenset()
+        return self.family_subclasses.get(name, frozenset())
+
+    def _family_through(self, base: ast.expr) -> set[str]:
+        """The lender stems a class BASE puts the class being defined in the
+        family of: a family name's lender, or an earlier local subclass's
+        own. Called while the module's bindings are those of the class
+        statement, which is when Python reads a base (#1956)."""
+        txt = ast.unparse(base)
+        fam = self.family_name_at(txt, base)
+        if fam is not None:
+            return {fam}
+        return set(self.family_subclasses.get(txt, ()))
+
     def _enclosing_scopes(self, at: ast.AST | None):
         """The bindings of the function scopes `at` sits in, innermost
         first: a nested def reads its enclosing def's imports, and a
@@ -275,7 +363,9 @@ class ModInfo:
     def _read_bindings(self) -> None:
         for node in self.tree.body:
             if isinstance(node, (ast.Import, ast.ImportFrom)):
-                _bind(node, self.imports, self.from_imports)
+                # the name is an import's now, whatever class it named before
+                for nm in _bind(node, self.imports, self.from_imports):
+                    self.family_subclasses.pop(nm, None)
                 if isinstance(node, ast.Import):
                     for a in node.names:
                         self.refused_names.pop(a.asname or a.name.split(".")[0], None)
@@ -293,10 +383,21 @@ class ModInfo:
                             if nm == FAMILY_NAME:
                                 self.refused_origin = stem
                             self.refused_names[nm] = stem
-            elif isinstance(node, ast.ClassDef) and node.name == FAMILY_NAME:
-                self.refused_origin = self.path.stem      # a local class
-                self.refused_names[FAMILY_NAME] = self.path.stem
-                self.has_local_family = True
+            elif isinstance(node, ast.ClassDef):
+                # a local subclass of the family (#1956): read while the
+                # bindings are those of THIS statement, as Python reads the
+                # bases, so only names bound above and classes defined above
+                # are reachable -- which is the fixpoint, in source order
+                fams: set[str] = set()
+                for base in node.bases:
+                    fams |= self._family_through(base)
+                self.family_subclasses.pop(node.name, None)
+                if fams:
+                    self.family_subclasses[node.name] = frozenset(fams)
+                if node.name == FAMILY_NAME:
+                    self.refused_origin = self.path.stem      # a local class
+                    self.refused_names[FAMILY_NAME] = self.path.stem
+                    self.has_local_family = True
             elif isinstance(node, ast.Assign):
                 for t in node.targets:
                     if (isinstance(t, ast.Name) and t.id == FAMILY_NAME
@@ -309,7 +410,7 @@ class ModInfo:
         for node in ast.walk(self.tree):
             for ch in ast.iter_child_nodes(node):
                 self.parents[ch] = node
-            if isinstance(node, ast.FunctionDef):
+            if isinstance(node, FUNCTION_NODES):
                 self.funcs.setdefault(node.name, node)
         scoped: dict[ast.AST, list[ast.stmt]] = {}
         for node in ast.walk(self.tree):
@@ -373,10 +474,12 @@ def origin_of(by_stem: dict[str, list[ModInfo]], stem: str,
 
 def raise_origins(mod: ModInfo, fname: str,
                   by_stem: dict[str, list[ModInfo]] | None = None) -> set[str]:
-    """The family origins the named def of `mod` raises itself. Given
-    `by_stem`, a re-exported class resolves to the module that DEFINES it, as
-    `handler_origins` resolves the guard side: both sides must name one class
-    by one origin or a re-export reads as two."""
+    """The family origins the named def of `mod` raises itself: through a
+    family name, or through a module-local subclass of the family raised
+    under its own name (#1956). Given `by_stem`, a re-exported class resolves
+    to the module that DEFINES it, as `handler_origins` resolves the guard
+    side: both sides must name one class by one origin or a re-export reads
+    as two."""
     def defining(stem: str) -> str:
         return (origin_of(by_stem, stem) if by_stem is not None else None) or stem
 
@@ -391,8 +494,13 @@ def raise_origins(mod: ModInfo, fname: str,
                 exc = exc.func
             txt = ast.unparse(exc)
             fam = mod.family_name_at(txt, node)
+            subs = mod.family_subclasses_at(txt, node) if fam is None else ()
             if fam is not None:
                 out.add(defining(fam))
+            elif subs:
+                # a class DEFINED in this module is the definer of what
+                # derives from it, whatever its family name is bound to by now
+                out.update(s if s == mod.path.stem else defining(s) for s in subs)
             elif "." in txt:
                 head = txt.split(".")[0]
                 stem = mod.resolve_head(head, node) or head
@@ -472,25 +580,65 @@ def handler_origins(mod: ModInfo, by_stem: dict[str, list[ModInfo]],
     return origins, shape
 
 
+def _is_main_guard(node: ast.AST) -> bool:
+    """`if __name__ == ...`: the `__main__` dispatch block."""
+    return (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
+            and getattr(node.test.left, "id", "") == "__name__")
+
+
+def _entry_calls(guard: ast.If) -> set[str]:
+    """The names the `__main__` dispatch calls by bare name on its way into
+    the program. Its statements and conditions are read; NOT a def of its own
+    (runs only if something calls IT: one level only), an except handler or
+    a finally clause (cleanup after the work, not entry into it)."""
+    own_frames = SCOPE_NODES + (ast.Lambda,)
+    out: set[str] = set()
+    todo: list[ast.AST] = [guard.test, *guard.body, *guard.orelse]
+    while todo:
+        n = todo.pop()
+        if isinstance(n, own_frames):
+            continue
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
+            out.add(n.func.id)
+        if isinstance(n, ast.Try):
+            todo.extend(n.body)
+            todo.extend(n.orelse)
+        else:
+            todo.extend(ast.iter_child_nodes(n))
+    return out
+
+
 def cli_boundary_guards(mod: ModInfo, by_stem: dict[str, list[ModInfo]]) -> list[tuple[set[str], str]]:
     """The refusal handlers at the module's CLI boundary -- try statements
-    that sit directly in a `main()` def or in the `if __name__ == "__main__"`
-    dispatch, where #1160/#1162's repairs live. Returns (origins, shape) per
+    that sit directly in a `main()` def, `def` or `async def` (#1718), or in the
+    `if __name__ == "__main__"` dispatch, where #1160/#1162's repairs live, or
+    directly in a module-level function the DISPATCH calls by bare name: the
+    `_cli()` wrapper hh_probe5's repair first used and this census read as no
+    guard at all (#1641). One level only, and from the dispatch only -- a
+    function `main()` calls is a sibling of main's other callees, and its try
+    guards its own branch alone (#1656 has the tree that showed it). Returns
+    (origins, shape) per
     handler: `except refusal.Refused` covers every origin; an exact/alias
-    handler covers only its own origin (measure_partial_balance's
-    `except Refused` with `Refused = pc.Refused` is exact, not local-only)."""
+    handler covers only its own origin (measure_partial_balance's `except
+    Refused` with `Refused = pc.Refused` is exact, not local-only)."""
     parents: dict[ast.AST, ast.AST] = {}
     for node in ast.walk(mod.tree):
         for ch in ast.iter_child_nodes(node):
             parents[ch] = node
+    wrappers: set[str] = set()
+    for node in ast.walk(mod.tree):
+        if _is_main_guard(node):
+            wrappers |= _entry_calls(node)
 
     def in_boundary(tr: ast.Try) -> bool:
         cur = parents.get(tr)
-        if isinstance(cur, ast.FunctionDef) and cur.name == "main":
+        if isinstance(cur, FUNCTION_NODES) and cur.name == "main":
             return True
-        while cur is not None:                # the __main__ dispatch block
-            if (isinstance(cur, ast.If) and isinstance(cur.test, ast.Compare)
-                    and getattr(cur.test.left, "id", "") == "__name__"):
+        if (isinstance(cur, FUNCTION_NODES) and cur.name in wrappers
+                and parents.get(cur) is mod.tree):
+            return True                   # a `_cli()` wrapper, called by name
+        while cur is not None:            # the __main__ dispatch block
+            if _is_main_guard(cur):
                 return True
             cur = parents.get(cur)
         return False
@@ -500,6 +648,22 @@ def cli_boundary_guards(mod: ModInfo, by_stem: dict[str, list[ModInfo]]) -> list
         if isinstance(node, ast.Try) and in_boundary(node):
             out.extend(handler_origins(mod, by_stem, h) for h in node.handlers)
     return out
+
+
+def refusal_runs_at_call(mod: ModInfo, call: ast.Call, callees: list[ModInfo],
+                         fname: str) -> bool:
+    """Whether a refusal raised through this call would surface where the
+    Call node stands, so that the tries around it -- and the CLI boundary --
+    can catch it from there. False for one shape only (#1718): a bare call
+    to an `async def` CREATES a coroutine and runs none of the callee's code;
+    the refusal is raised wherever the coroutine is awaited, which no walk
+    up from the Call node can see. Only `await <call>` runs the callee where
+    the call is written. Among same-stem candidates one `async def` decides:
+    which module the import binds is not decidable, and the reading that
+    cannot report a false covered is the one taken."""
+    if isinstance(mod.parents.get(call), ast.Await):
+        return True
+    return not any(isinstance(c.funcs.get(fname), ast.AsyncFunctionDef) for c in callees)
 
 
 def _rel_label(path: pathlib.Path) -> str:
@@ -539,6 +703,9 @@ def scan(files: list[pathlib.Path], idx: dict[str, ModInfo]) -> list[dict]:
             cands = by_stem.get(callee_stem, [])
             if not cands:
                 continue                      # callee outside the tracked tree
+            # (#1718) a bare call to an `async def` is credited by no guard
+            # at all: its refusal is raised where the coroutine is awaited
+            runs_here = refusal_runs_at_call(mod, node, cands, fname or "")
             if len(cands) > 1:
                 # stem collision: which module the import binds is not
                 # decidable from the AST, so name the candidates instead of
@@ -552,7 +719,7 @@ def scan(files: list[pathlib.Path], idx: dict[str, ModInfo]) -> list[dict]:
                            for c in cands):
                     continue
                 ashapes = []
-                for tr in enclosing_try_parents(mod.tree, node):
+                for tr in (enclosing_try_parents(mod.tree, node) if runs_here else []):
                     for h in tr.handlers:
                         _, shape = handler_origins(mod, by_stem, h)
                         if shape in ("base", "broad"):
@@ -575,7 +742,7 @@ def scan(files: list[pathlib.Path], idx: dict[str, ModInfo]) -> list[dict]:
             if not origins:
                 continue                      # this function raises no refusal
             covered, shapes = set(), []
-            for tr in enclosing_try_parents(mod.tree, node):
+            for tr in (enclosing_try_parents(mod.tree, node) if runs_here else []):
                 for h in tr.handlers:
                     ho, shape = handler_origins(mod, by_stem, h)
                     if shape in ("base", "broad"):
@@ -585,9 +752,10 @@ def scan(files: list[pathlib.Path], idx: dict[str, ModInfo]) -> list[dict]:
                         covered |= ho & origins
                         shapes.append(shape)
             uncovered = origins - covered
-            bshapes = {shape for _, shape in boundary}
+            bguards = boundary if runs_here else []
+            bshapes = {shape for _, shape in bguards}
             borigins: set[str] = set()
-            for ho, shape in boundary:
+            for ho, shape in bguards:
                 if shape == "base":
                     borigins |= origins
                 elif shape != "broad" and shape != "other":
