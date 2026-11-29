@@ -128,6 +128,7 @@ def trial_cli(repo):
         "run_all.py",
         "exit_contract.py",
         "trial_env.py",
+        "refusal.py",            # trial.py imports it: RegistryError is on refusal.Refused (#2311)
     ):
         shutil.copy(HERE / name, tools)
 
