@@ -366,6 +366,22 @@ class TestTheTwoShapesTheWindowMissed:
         """)
         assert [x["line"] for x in h] == [5, 8]
 
+    def test_an_equality_test_on_a_refusal_int_is_evaluated_both_ways(self):
+        """The `==` / `!=` branch of `_eval`.  It once named `ast.Equal` /
+        `ast.NotEqual` (the node classes are `ast.Eq` / `ast.NotEq`), which
+        raised AttributeError on the first single-operator comparison."""
+        eq = """
+            def main():
+                code = 2
+                print("REFUSED: x")
+                if code == 2:
+                    return 2
+                return 1
+        """
+        ne = eq.replace("code == 2", "code != 2")
+        assert hits(eq) == []
+        assert [x["status"] for x in hits(ne)] == [1]
+
     def test_the_same_conditional_expression_reading_2_for_the_flag_is_not_a_hit(self):
         assert hits("""
             def main(ok):

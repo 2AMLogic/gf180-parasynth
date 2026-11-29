@@ -264,13 +264,13 @@ def _eval(test, env: _Env):
             return None
         return all(vals) if isinstance(test.op, ast.And) else any(vals)
     if isinstance(test, ast.Compare) and len(test.ops) == 1 and len(test.comparators) == 1 \
-            and isinstance(test.ops[0], (ast.Equal, ast.NotEqual, ast.Is, ast.IsNot)):
+            and isinstance(test.ops[0], (ast.Eq, ast.NotEq, ast.Is, ast.IsNot)):
         left = _int_of(test.left, env)
         right = _int_of(test.comparators[0], env)
         if left is None or right is None:
             return None
         same = left == right
-        return same if isinstance(test.ops[0], (ast.Equal, ast.Is)) else (not same)
+        return same if isinstance(test.ops[0], (ast.Eq, ast.Is)) else (not same)
     return None
 
 
