@@ -52,6 +52,7 @@ sys.path[:0] = [str(ROOT / "rtl-sketch"), str(ROOT / "model"), str(ROOT / "fpga"
 import verify_voice as vv  # noqa: E402
 import voice_fx as vf  # noqa: E402
 import qualified_domain as qd  # noqa: E402
+import exit_contract  # noqa: E402
 
 SR = vf.SR
 PRESET_DRIVES = None   # filled lazily: {drive of default, m5a-saw, m5a-pulse}
@@ -144,6 +145,17 @@ def domain_scenarios() -> list:
                 S.append(("domain", f"{preset}: res {res}, cutoff {cut} Hz, vol 0.9, notes {notes}, glide, "
                                     f"retrigger, release", regs, sorted(w, key=lambda x: x[0]), n))
     return S
+
+
+def refused_out_of_domain(exc: qd.Rejected) -> int:
+    """domain_scenarios()'s CLI boundary (#2309). It raises qd.Rejected -- a
+    ValueError, outside refusal.Refused, which no `except Refused` sees -- and
+    before #2309 that left main() as a traceback, exit 1: FAIL's code for a
+    precondition that was not met. Nothing has been simulated when it is
+    raised, so this is REFUSED, said once, and nothing is written."""
+    print(f"verify_voice_scoped: REFUSED -- outside the qualified release domain: {exc}",
+          file=sys.stderr)
+    return exit_contract.REFUSED
 
 
 def _preset_drives():
@@ -282,8 +294,11 @@ def main(argv=None) -> int:
             ap.error("--expect-first requires --expect-fail")
         parse_expect_first(a.expect_first)          # refuse a malformed spec before simulating
     if a.recon_audit:
-        scns = {"extremes0": lambda: extremes_only(0), "domain": domain_scenarios,
-                "full": lambda: list(vv.scenarios("full"))}[a.recon_audit]()
+        try:
+            scns = {"extremes0": lambda: extremes_only(0), "domain": domain_scenarios,
+                    "full": lambda: list(vv.scenarios("full"))}[a.recon_audit]()
+        except qd.Rejected as exc:
+            return refused_out_of_domain(exc)
         res = recon_audit(scns, a.osc2x, a.filter2x, a.pulse2x)
         for r in res["scenarios"]:
             if r["samples_outside_17bit"] or a.recon_audit != "full":
@@ -300,7 +315,10 @@ def main(argv=None) -> int:
         if a.json:
             a.json.write_text(json.dumps(res, indent=1) + "\n")
         return 0
-    scns = domain_scenarios() if a.domain else extremes_only(a.extremes_index)
+    try:
+        scns = domain_scenarios() if a.domain else extremes_only(a.extremes_index)
+    except qd.Rejected as exc:
+        return refused_out_of_domain(exc)
     hr = headroom(scns, a.osc2x, a.filter2x, a.pulse2x)
     print("headroom (model):", json.dumps(hr["worst"]))
     if a.headroom_only:
