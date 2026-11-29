@@ -97,9 +97,11 @@ def _activity_reason(level: float, ac_level: float) -> str | None:
     of. Both must clear SILENT_DBFS, the one activity floor (-90 dBFS, well
     above a 16-bit LSB's -101): an offset alone clears the first and leaves
     the second empty, and scored as a note with no unwanted energy (#2202)."""
-    if level < SILENT_DBFS:
+    # Negated: every IEEE comparison with NaN is False (#134), so `level < floor`
+    # would let a NaN level through as active (see measure_pulse2x_headroom).
+    if not level >= SILENT_DBFS:
         return f"silent: {level:.1f} dBFS < activity floor {SILENT_DBFS} dBFS"
-    if ac_level < SILENT_DBFS:
+    if not ac_level >= SILENT_DBFS:
         return (f"no AC energy: {ac_level:.1f} dBFS after mean removal < activity floor "
                 f"{SILENT_DBFS} dBFS (level {level:.1f} dBFS is offset)")
     return None
@@ -176,7 +178,7 @@ def split_spectrum(x, sr: float, f0: float, *, band_hz: float | None = None,
     residual = ~(intended | supra | image | dc)
     p_int = float(pw[intended].sum())
     int_level = _dbfs(p_int)
-    if int_level < SILENT_DBFS:
+    if not int_level >= SILENT_DBFS:     # negated for NaN (#134)
         raise Refused(f"no harmonic energy: intended {int_level:.1f} dBFS < activity floor "
                       f"{SILENT_DBFS} dBFS (AC {ac_level:.1f} dBFS after mean removal)")
     p_img = float(pw[image].sum())

@@ -259,3 +259,15 @@ def test_stuck_dc_row_is_no_measurement_to_its_readers():
         p.require_measured(row, "output", ("unwanted_dbfs",), "where")
     line = p._sweep_refusal_line([row])
     assert line.startswith("REFUSED: 1 of 1 rows holds no output number") and "no AC energy" in line
+
+
+def test_non_finite_output_is_refused_at_the_activity_gate(monkeypatch):
+    """#134 class: `nan < floor` is False, so a NaN output level used to pass
+    the activity gate (ok=True) and write junk before a later stage refused."""
+    monkeypatch.setattr(p, "_apply_output_injection",
+                        lambda inject, x, f0: np.full_like(x, np.nan))
+    row = p.measure_point("r1", 84, p.held_patch(**STUCK_DC))
+    assert row["verdict"] == "FAIL-ACTIVITY"
+    assert row["activity"]["ok"] is False and row["stages"] == {}
+    assert p._activity_reason(float("nan"), 0.0) is not None
+    assert p._activity_reason(0.0, float("nan")) is not None
