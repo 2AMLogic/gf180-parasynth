@@ -4553,7 +4553,18 @@ def main(argv=None) -> int:
             sel = [c for c in sel if c["family"] == a.family]
         return cmd_list(sel)
 
-    by_id = {c["case_id"]: c for c in all_cases}
+    by_id = {}
+    for c in all_cases:
+        # keyed by case id, so of two rows of one id only the later would be
+        # selected and run, the earlier never seen (#2222). cases.csv is read
+        # by a bare csv.DictReader: no validator sits ahead of this.
+        if c["case_id"] in by_id:
+            n = sum(1 for other in all_cases if other["case_id"] == c["case_id"])
+            print(f"REFUSED: cases.csv holds case {c['case_id']!r} {n} times, and the runner "
+                  "selects a case by id: of two rows only the later would be run",
+                  file=sys.stderr)
+            return 2
+        by_id[c["case_id"]] = c
     chosen: list[dict] = []
     for cid in a.cases:
         if cid not in by_id:

@@ -1028,6 +1028,35 @@ def test_the_envelope_netlist_is_the_one_on_the_scan():
     assert vd.ENV_BAND["low"]["supply"] != vd.ENV_BAND["low"]["reservoir"]
 
 
+def test_env_resistor_designators_are_unique_in_every_configuration():
+    """#2222 (b). Four reads key `env_resistors()` by its designator `r[3]` -- the
+    clip divider, the loads, the short-band modes and the spans -- so a repeated
+    designator would keep the last row and never put the other into the divider.
+    The list is the module constant `ENV_RES` through `config()`, which moves
+    values only, plus the two names `env_resistors()` appends; the module
+    asserts at import that the designators are unique and disjoint from those.
+    This pins that for every defect, both VR2 readings and three wiper
+    positions."""
+    for defect in (None, *vd.DEFECTS):
+        for series in (True, False):
+            cfg = vd.config(defect)
+            cfg["env"]["pot_series"] = series
+            for vr2 in (0.0, 0.5, 1.0):
+                names = [r[3] for r in vd.env_resistors(cfg, vr2)]
+                assert len(names) == len(set(names)), (defect, series, vr2, names)
+
+
+def test_the_designator_precondition_refuses_a_repeat_and_an_appended_name():
+    """The import-time assertion's own adversaries (verification-rules rule 8):
+    a designator the read holds twice, and one named like an element
+    `env_resistors()` appends -- each of which the unfixed table would key to
+    the last row alone."""
+    assert vd._unique_designators(vd.ENV_RES)
+    assert not vd._unique_designators((*vd.ENV_RES, vd.ENV_RES[0]))
+    for name in ("VR2", "VR2-open"):
+        assert not vd._unique_designators((*vd.ENV_RES, ("V", "0", 1.0, name))), name
+
+
 def test_the_envelope_crops_are_on_the_same_page_as_the_rest_of_the_read():
     for name in ("env-q19", "env-q20"):
         assert name in vd.SN_CROPS

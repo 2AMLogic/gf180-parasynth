@@ -391,6 +391,25 @@ ENV_RES = (
     ("G", "W", 33e3, "R105"),
     ("W", "Y", 22e3, "R104"),
 )
+
+
+def _unique_designators(res) -> bool:
+    """Whether every row of `res` can be read by its designator `r[3]`: the
+    designators are distinct, and none is named like an element
+    `env_resistors()` appends (VR2 in both readings; VR2-open in the parallel
+    reading, where R93 is taken out first and so may appear here)."""
+    names = [r[3] for r in res]
+    return len(names) == len(set(names)) and not {"VR2", "VR2-open"} & set(names)
+
+
+# Four reads key `env_resistors()` by designator -- the clip divider, the loads,
+# the short-band modes and the spans -- and a dict keyed blind keeps the LAST
+# of a repeated designator and never the other (#2222). The list is this
+# constant through `config()`, which moves values only, so the precondition is
+# asserted here, where a repeat would be introduced.
+assert _unique_designators(ENV_RES), \
+    "ENV_RES repeats a designator, or names one env_resistors() appends"
+
 ENV_POT = {"node": "V", "ohm": 2.0e6, "designator": "VR2", "taper": "B",
            "wiper_strapped_to": "pin 3"}
 ENV_CAP = {

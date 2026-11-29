@@ -23,8 +23,14 @@ def test_stored_audio_reproduces_without_rendering(monkeypatch):
     assert "historical" in result["evidence_basis"]
 
 
-@pytest.mark.parametrize("mutation", ["timing", "history", "missing-row", "audio-hash", "invalid", "source-hash"])
+@pytest.mark.parametrize("mutation", ["timing", "history", "missing-row", "repeated-row",
+                                      "audio-hash", "invalid", "source-hash"])
 def test_changed_evidence_refuses(tmp_path, mutation):
+    """Each mutation must stop `verify()` with its own assertion. `repeated-row`
+    (#2222): one (wave, condition) twice and another gone, so the ROW COUNT
+    still matches -- the input that would get past a count-only guard to the
+    per-wave table `verify()` keys by condition; the set of pairs is what
+    refuses it, before that table is built."""
     record = copy.deepcopy(json.loads(REPORT.read_text()))
     for row in record["rows"]:
         audio = Path(row["audio"]).name
@@ -35,6 +41,8 @@ def test_changed_evidence_refuses(tmp_path, mutation):
         record["history_effect_ms"][0]["model_attack_ms"] += 1
     elif mutation == "missing-row":
         record["rows"].pop()
+    elif mutation == "repeated-row":
+        record["rows"][1] = copy.deepcopy(record["rows"][0])
     elif mutation == "audio-hash":
         record["rows"][0]["sha256"] = "0" * 64
     elif mutation == "invalid":
