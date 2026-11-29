@@ -12,6 +12,7 @@ line must say so (REFUSED), never print a blank cell that reads as zero.
 from __future__ import annotations
 import json
 import pathlib
+import subprocess
 import sys
 
 import pytest
@@ -129,6 +130,284 @@ def test_the_jobs_api_record_supplies_whole_job_minutes_per_name(tmp_path):
     assert by["n2"].step_wall_api_min == pytest.approx(24 + 25 / 60)  # 14:37:40 -> 15:02:05
     assert by["n1"].job_wall_min == pytest.approx(73 + 32 / 60)
     assert by["n1"].step_wall_api_min is None                   # no step record: said so
+
+
+DROPPED = object()
+N2 = "tools-n2-r1"
+A_STAMP = "must be a timestamp as the Actions API writes it (2026-11-28T14:37:08Z)"
+NOT_A_STRING = ((5, "5"), (True, "true"), (["x"], "['x']"))
+
+
+def not_a_stamp(true: str) -> tuple:
+    """(a value, how a refusal spells it) for values that are not a timestamp
+    as the Actions API writes ``true``: not a string; falsy; or a string
+    fromisoformat() takes that the API never wrote -- the bare date, the
+    zoneless time, the basic format, an offset for the zone, a fraction --
+    and one of the right shape that is not a date."""
+    date, clock = true[:10], true[11:19]
+    zoneless = f"{date}T{clock}"
+    other = (date, zoneless, f"{date.replace('-', '')}T{clock.replace(':', '')}",
+             f"{zoneless}+00:00", f"{zoneless}.0Z")
+    return (("soon", "'soon'"), ("yesterday", "'yesterday'"), (5, "5"), ("", "''"), (0, "0"),
+            (False, "false"), (True, "true"), ([], "[]"), ({}, "{}"),
+            *((v, repr(v)) for v in other), ("2026-13-45T25:61:61Z", "'2026-13-45T25:61:61Z'"))
+
+
+def n2_jobs(**fields) -> dict:
+    """JOBS with the n2 job's fields replaced; ``DROPPED`` drops a field."""
+    doc = json.loads(json.dumps(JOBS))
+    for k, v in fields.items():
+        if v is DROPPED:
+            del doc["jobs"][0][k]
+        else:
+            doc["jobs"][0][k] = v
+    return doc
+
+
+def pytest_step(**fields) -> list:
+    """The n2 job's ``steps``: its one step, the pytest step, with the fields
+    replaced; ``DROPPED`` drops a field."""
+    step = dict(JOBS["jobs"][0]["steps"][0])
+    for k, v in fields.items():
+        if v is DROPPED:
+            del step[k]
+        else:
+            step[k] = v
+    return [step]
+
+
+def refused_jobs() -> list:
+    """(label, jobs document, the refusal after ``tools-n2-r1: ``) for every
+    field ``_attach_jobs`` reads, each with values the Actions API does not
+    write. This list is the issue's same-shape search, one entry per shape.
+
+    Through the CLI on ``a6f8dd74``: a stamp raised ValueError ('soon'),
+    AttributeError (5, True, a list, a dict) or TypeError (a naive value
+    against the zoned other end); ``""``, ``0`` and ``False`` passed
+    ``not job.get('completed_at')`` as "no record", and a bare date at both
+    ends read as a wall of 0.0; a stamp in another spelling read as the
+    right number. A ``steps`` that is not a list raised TypeError, one
+    holding something that is not an object AttributeError; a step name that
+    is not a string became "(no step record)". ``runner_name`` and
+    ``conclusion`` of another type, and a span that runs backwards, were read
+    without a word (the runner column printed ``5``, the wall was negative).
+    ``null`` is not in this list: it is the API's own "not recorded", pinned
+    below."""
+    n2, step = JOBS["jobs"][0], JOBS["jobs"][0]["steps"][0]
+    m = [(f"{f}={v!r}", n2_jobs(**{f: v}), f"{f} {A_STAMP}, not {s}")
+         for f in ("completed_at", "started_at") for v, s in not_a_stamp(n2[f])]
+    m += [("both ends a bare date", n2_jobs(completed_at="2026-11-28", started_at="2026-11-28"),
+           f"completed_at {A_STAMP}, not '2026-11-28'")]
+    m += [(f"steps={v!r}", n2_jobs(steps=v), f"steps must be an array, not {s}")
+          for v, s in ((5, "5"), ("abc", "'abc'"), ({"a": 1}, "{'a': 1}"), (True, "true"))]
+    m += [(f"steps[0]={v!r}", n2_jobs(steps=[v]), f"steps[0] must be an object, not {s}")
+          for v, s in ((5, "5"), ("Set up job", "'Set up job'"), (["x"], "['x']"))]
+    m += [(f"steps[0].name={v!r}", n2_jobs(steps=pytest_step(name=v)),
+           f"steps[0]: name must be a string, not {s}") for v, s in NOT_A_STRING]
+    m += [(f"steps[0].{f}={v!r}", n2_jobs(steps=pytest_step(**{f: v})),
+           f"steps[0]: {f} {A_STAMP}, not {s}")
+          for f in ("completed_at", "started_at") for v, s in not_a_stamp(step[f])]
+    m += [(f"{f}={v!r}", n2_jobs(**{f: v}), f"{f} must be a string, not {s}")
+          for f in ("runner_name", "conclusion") for v, s in NOT_A_STRING]
+    m += [("completed_at before started_at", n2_jobs(completed_at="2026-11-28T14:37:07Z"),
+           "completed_at 2026-11-28T14:37:07Z is before started_at 2026-11-28T14:37:08Z"),
+          ("step completed_at before started_at",
+           n2_jobs(steps=pytest_step(completed_at="2026-11-28T14:37:39Z")),
+           "steps[0]: completed_at 2026-11-28T14:37:39Z is before started_at 2026-11-28T14:37:40Z")]
+    return m
+
+
+REFUSED_JOBS = refused_jobs()
+
+
+@pytest.mark.parametrize("label, doc, named", REFUSED_JOBS, ids=[r[0] for r in REFUSED_JOBS])
+def test_a_jobs_record_of_the_wrong_shape_is_refused_naming_the_job_and_the_field(
+        tmp_path, capsys, label, doc, named):
+    """Through main(), as a shell calls it: REFUSED (2) with the job and the
+    field named, never another exception (exit 1), never a table holding a
+    cell the mutation made up. The exact message is the proof that the refusal
+    came from reading the mutated field, not from somewhere else on the way."""
+    d = write_run(tmp_path, "n2", 1)
+    jobs = tmp_path / "jobs.json"
+    jobs.write_text(json.dumps(doc))
+    assert xt.main([str(jobs), str(d)]) == 2, label
+    out, err = capsys.readouterr()
+    assert err == f"REFUSED: {N2}: {named}\n", label
+    assert out == "", label
+
+
+ISSUE_ROWS = [
+    ("completed_at='soon'", n2_jobs(completed_at="soon"), "ValueError",
+     f"completed_at {A_STAMP}, not 'soon'"),
+    ("completed_at=5", n2_jobs(completed_at=5), "AttributeError",
+     f"completed_at {A_STAMP}, not 5"),
+    ("started_at='yesterday'", n2_jobs(started_at="yesterday"), "ValueError",
+     f"started_at {A_STAMP}, not 'yesterday'"),
+    ("steps=5", n2_jobs(steps=5), "TypeError", "steps must be an array, not 5"),
+    ("steps[0].started_at='soon'", n2_jobs(steps=pytest_step(started_at="soon")), "ValueError",
+     f"steps[0]: started_at {A_STAMP}, not 'soon'"),
+    ("steps[0].completed_at=5", n2_jobs(steps=pytest_step(completed_at=5)), "AttributeError",
+     f"steps[0]: completed_at {A_STAMP}, not 5"),
+    ("runner_name=5", n2_jobs(runner_name=5), "read silently: the runner column printed 5",
+     "runner_name must be a string, not 5"),
+    ("completed_at=''", n2_jobs(completed_at=""),
+     "read silently: '(no jobs record)'", f"completed_at {A_STAMP}, not ''"),
+]
+
+
+@pytest.mark.parametrize("label, doc, was, named", ISSUE_ROWS,
+                         ids=[f"{r[0]} ({r[2]})" for r in ISSUE_ROWS])
+def test_the_shipped_cli_exits_2_without_a_traceback_for_each_row_of_the_issue(
+        tmp_path, label, doc, was, named):
+    """What a shell sees for the rows of #2177, each with what it left on
+    ``a6f8dd74``: an exception on a traceback, or a table that answered. The
+    test above drives main(); this drives ``python tools/xdist_run_table.py
+    jobs.json run-dir`` and reads the exit status and stderr, which is where
+    the traceback was."""
+    d = write_run(tmp_path, "n2", 1)
+    jobs = tmp_path / "jobs.json"
+    jobs.write_text(json.dumps(doc))
+    r = subprocess.run([sys.executable, str(pathlib.Path(xt.__file__)), str(jobs), str(d)],
+                       capture_output=True, text=True)
+    assert r.returncode == 2, f"on a6f8dd74: {was}\n" + r.stdout + r.stderr
+    assert "Traceback" not in r.stderr, r.stderr
+    assert f"REFUSED: {N2}: {named}" in r.stderr, r.stderr
+    assert r.stdout == "", r.stdout
+
+
+def test_a_job_that_is_not_an_object_is_refused(tmp_path):
+    """Not reachable through a file, where read_jobs() keys the jobs by name,
+    but build_table() also takes a dict a caller built, as derive.py merges
+    two files into one."""
+    d = write_run(tmp_path, "n2", 1)
+    with pytest.raises(xt.Refusal) as e:
+        xt.build_table([d], {N2: 5})
+    assert str(e.value) == f"{N2}: not a JSON object but 5"
+
+
+@pytest.mark.parametrize("fields", [{"completed_at": DROPPED}, {"completed_at": None},
+                                    {"started_at": DROPPED}, {"started_at": None}],
+    ids=["completed-absent", "completed-null", "started-absent", "started-null"])
+def test_a_wall_the_api_has_not_recorded_is_no_jobs_record(tmp_path, capsys, fields):
+    """Pinned: the decision #2177 left open. An absent or null started_at /
+    completed_at is the API's own spelling of "not recorded" -- a job still
+    running -- and prints ``(no jobs record)`` exactly as a job the document
+    does not hold: exit 0, no number, the cell saying so in words, the other
+    rows kept. It is not a refusal, because the row claims nothing."""
+    d = write_run(tmp_path, "n2", 1)
+    jobs = tmp_path / "jobs.json"
+    jobs.write_text(json.dumps(n2_jobs(**fields)))
+    run = xt.build_table([d], jobs).runs[0]
+    assert run.job_wall_min is None and run.runner == "" and run.conclusion == ""
+    assert xt.main([str(jobs), str(d)]) == 0
+    assert "(no jobs record)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("steps", [[], None, DROPPED, pytest_step(completed_at=None),
+                                   pytest_step(started_at=None), pytest_step(completed_at=DROPPED)],
+    ids=["empty", "null", "absent", "step-completed-null", "step-started-null",
+         "step-completed-absent"])
+def test_a_pytest_step_wall_the_api_has_not_recorded_is_no_step_record(tmp_path, steps):
+    """The same decision one level down: the job's wall is still read, and the
+    step's cell says ``(no step record)``."""
+    d = write_run(tmp_path, "n2", 1)
+    jobs = tmp_path / "jobs.json"
+    jobs.write_text(json.dumps(n2_jobs(steps=steps)))
+    run = xt.build_table([d], jobs).runs[0]
+    assert run.job_wall_min == pytest.approx(25 + 11 / 60)
+    assert run.step_wall_api_min is None and "(no step record)" in xt.Table([run]).render()
+
+
+def test_a_runner_or_conclusion_the_api_has_not_recorded_is_blank_not_the_word_none(tmp_path):
+    """``job.get("runner_name", "")`` gave None for an explicit null, and the
+    runner column printed ``None`` as if it were a runner's name."""
+    d = write_run(tmp_path, "n2", 1)
+    jobs = tmp_path / "jobs.json"
+    jobs.write_text(json.dumps(n2_jobs(runner_name=None, conclusion=None)))
+    run = xt.build_table([d], jobs).runs[0]
+    assert run.runner == "" and run.conclusion == ""
+    assert run.job_wall_min == pytest.approx(25 + 11 / 60)
+    assert "| n2 | 1 |  | 25.2 |" in xt.Table([run]).render()
+
+
+def test_what_no_cell_reads_is_not_checked(tmp_path, capsys):
+    """Checked where it is read, not where it is parsed. Of a step that is not
+    the pytest step only the name is read; of a job whose wall the API has not
+    recorded nothing more is read; of a job no run directory names nothing at
+    all. None of them reaches a cell, so none of them is checked -- and the
+    refusal names the job that was read."""
+    d, d1 = write_run(tmp_path, "n2", 1), write_run(tmp_path, "n1", 1)
+    jobs = tmp_path / "jobs.json"
+    jobs.write_text(json.dumps(n2_jobs(steps=[{"name": "Set up job", "started_at": "soon",
+                                                "completed_at": 5}] + pytest_step())))
+    assert xt.build_table([d], jobs).runs[0].step_wall_api_min == pytest.approx(24 + 25 / 60)
+    jobs.write_text(json.dumps(n2_jobs(completed_at=None, started_at="yesterday", runner_name=5)))
+    assert xt.build_table([d], jobs).runs[0].job_wall_min is None
+    doc = json.loads(json.dumps(JOBS))
+    doc["jobs"][1]["completed_at"] = "soon"
+    jobs.write_text(json.dumps(doc))
+    assert xt.main([str(jobs), str(d)]) == 0
+    assert "| n2 | 1 |" in capsys.readouterr().out
+    assert xt.main([str(jobs), str(d), str(d1)]) == 2
+    assert f"REFUSED: tools-n1-r1: completed_at {A_STAMP}, not 'soon'" in capsys.readouterr().err
+
+
+def test_the_shipped_cli_still_renders_a_well_formed_jobs_record(tmp_path):
+    """The control for the guard: the document the API's shape was written
+    from, one of its jobs a failure -- a finding, well-formed -- still reaches
+    the table with exit 0 and the minutes from before the guard."""
+    d, d1 = write_run(tmp_path, "n2", 1), write_run(tmp_path, "n1", 1)
+    jobs = tmp_path / "jobs.json"
+    doc = json.loads(json.dumps(JOBS))
+    doc["jobs"][1]["conclusion"] = "failure"
+    jobs.write_text(json.dumps(doc))
+    r = subprocess.run([sys.executable, str(pathlib.Path(xt.__file__)), str(jobs), str(d), str(d1)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "| n2 | 1 | GitHub Actions 1000679031 | 25.2 | 24.4 |" in r.stdout, r.stdout
+    assert "| n1 | 1 | GitHub Actions 1000679035 | 73.5 | (no step record) |" in r.stdout, r.stdout
+    assert "REFUSED" not in r.stderr, r.stderr
+
+
+def test_every_job_the_actions_api_wrote_on_the_hosted_runs_passes_the_shape_guard(tmp_path):
+    """The guard's external referent: not this file's idea of a jobs document
+    but the two the Actions API wrote for the hosted runs of #1947
+    (docs/ci-tools-xdist-measurement-2026-11-28.md), read the way derive.py
+    reads them: two files merged into one dict. Every one of their 540
+    timestamps parses with the API's own format string, which is the shape the
+    guard pins, and every wall is what that parse gives, so the guard is
+    neither too strict for the only real records there are nor reading them
+    its own way. Too strict, and it would refuse the table the document
+    quotes."""
+    import datetime as dt
+
+    def minutes(started: str, completed: str) -> float:
+        def parse(s: str) -> dt.datetime:
+            return dt.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ")
+        return (parse(completed) - parse(started)).total_seconds() / 60
+
+    hosted = (pathlib.Path(__file__).resolve().parent.parent / "docs"
+              / "ci-tools-xdist-measurement-2026-11-28")
+    jobs, dirs, stamps, walls, step_walls = {}, [], [], {}, {}
+    for f in ("jobs-xdist.json", "jobs-shards.json"):
+        (tmp_path / f).write_bytes((hosted / f).read_bytes())
+        jobs.update(xt.read_jobs(tmp_path / f))
+        for job in json.loads((hosted / f).read_text())["jobs"]:
+            label, repeat = job["name"][6:].rsplit("-r", 1)
+            dirs.append(write_run(tmp_path, label, int(repeat)))
+            walls[job["name"]] = minutes(job["started_at"], job["completed_at"])
+            step = next(s for s in job["steps"] if s["name"].startswith("every tools/ test"))
+            step_walls[job["name"]] = minutes(step["started_at"], step["completed_at"])
+            stamps += [s[k] for s in job["steps"] for k in ("started_at", "completed_at")]
+    stamps += [j[k] for j in jobs.values() for k in ("started_at", "completed_at")]
+    assert len(jobs) == 18 and len(stamps) == 540 and all(len(s) == 20 for s in stamps)
+    runs = xt.build_table(dirs, jobs).runs
+    assert len(runs) == 18
+    for r in runs:
+        name = f"tools-{r.label}-r{r.repeat}"
+        assert r.job_wall_min == pytest.approx(walls[name]), name
+        assert r.step_wall_api_min == pytest.approx(step_walls[name]), name
+        assert r.runner == jobs[name]["runner_name"] and r.conclusion == jobs[name]["conclusion"]
 
 
 def test_a_run_with_no_jobs_record_keeps_a_blank_that_says_blank(tmp_path):
