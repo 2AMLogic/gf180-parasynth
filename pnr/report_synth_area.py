@@ -659,7 +659,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="skip the clean synthesis an injected run compares against")
     args = ap.parse_args(argv)
 
-    if args.top:
+    if args.top == "":
+        ap.error("--top needs a module name: an empty string is not a module")
+    if args.top is not None:
         fixture = Fixture(top=args.top, sources=tuple(args.src), data=tuple(args.data),
                           params={k: int(v) for k, v in
                                   (p.split("=", 1) for p in args.param)},

@@ -1144,3 +1144,68 @@ def test_an_all_refused_output_floor_exits_2_not_0(monkeypatch):
                         lambda v, c, probe=R.REAL_FLOOR: _frow(v) if v == "RS"
                         else dict(voice=v, status="REFUSED", reason="r"))
     assert R.main(["--output-floor", "--voices", "RS,HT"]) == 0
+
+
+# ---- #2274: an empty value is dispatched, not read as "flag omitted" --------
+# `main()` dispatched --floor-summary, --refresh-endings and --voices on bare
+# truthiness, so the empty value argparse accepts (`--floor-summary ""`,
+# `--voices=`) skipped its handler and fell through to the default exit 0 --
+# and an empty --voices filter silently meant EVERY voice. Evidence is which
+# function was called, never the exit code.
+
+def test_an_empty_report_path_reaches_its_handler_not_the_default_exit_0(monkeypatch, capsys):
+    summary_calls, refresh_calls = [], []
+    real_summary, real_refresh = R.floor_summary_cli, R.refresh_endings
+    sentinel = 7  # an exit code no real path of main() produces
+
+    monkeypatch.setattr(R, "floor_summary_cli", lambda p: summary_calls.append(p) or sentinel)
+    monkeypatch.setattr(R, "refresh_endings", lambda p: refresh_calls.append(p) or sentinel)
+
+    for argv in (["--floor-summary", ""], ["--floor-summary="]):
+        summary_calls.clear()
+        refresh_calls.clear()
+        assert R.main(argv) == sentinel, f"{argv}: fell through to the default exit 0"
+        assert summary_calls == [""], f"{argv}: never reached floor_summary_cli"
+        assert refresh_calls == []
+    for argv in (["--refresh-endings", ""], ["--refresh-endings="]):
+        summary_calls.clear()
+        refresh_calls.clear()
+        assert R.main(argv) == sentinel, f"{argv}: fell through to the default exit 0"
+        assert refresh_calls == [""], f"{argv}: never reached refresh_endings"
+        assert summary_calls == []
+
+    # the real handlers' own answer to an empty path is exit 2, so the dispatch
+    # lands on a REFUSED rather than an accident
+    capsys.readouterr()
+    assert real_summary("") == 2
+    assert "FLOOR SUMMARY REFUSED" in capsys.readouterr().out
+    assert real_refresh("") == 2
+    assert "REFUSED" in capsys.readouterr().out
+
+
+def test_an_empty_voices_filter_is_refused_not_read_as_every_voice(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(R, "screen",
+                        lambda cond, voices, rows_out: calls.append(("screen", voices)) or [])
+    monkeypatch.setattr(R, "output_floor_screen",
+                        lambda cond, voices, rows_out: calls.append(("floor", voices)) or [{"status": "PASS"}])
+    monkeypatch.setattr(R, "detail", lambda cond, voices: calls.append(("detail", voices)))
+    monkeypatch.setattr(R, "all_refused", lambda rows: False)
+
+    for argv in (["--screen", "--voices", ""], ["--screen", "--voices="],
+                 ["--output-floor", "--voices", ""], ["--detail", "--voices", ""]):
+        calls.clear()
+        capsys.readouterr()
+        assert R.main(argv) == 2, f"{argv}: {calls or 'fell through'} instead of refusing"
+        assert calls == [], f"{argv}: ran the default voice set instead of refusing"
+        assert "REFUSED" in capsys.readouterr().out, argv
+
+    # a real filter still reaches the screens with its voices, and omitting it
+    # still means the declared default set
+    calls.clear()
+    assert R.main(["--screen", "--output-floor", "--detail", "--voices", "RS,HT"]) == 0
+    assert calls == [("screen", ("RS", "HT")), ("floor", ("RS", "HT")), ("detail", ("RS", "HT"))]
+    calls.clear()
+    assert R.main(["--screen", "--output-floor", "--detail"]) == 0
+    assert calls == [("screen", R.SCREEN_VOICES), ("floor", R.SCREEN_VOICES),
+                     ("detail", R.SUBJECTS + R.CONTROLS)]

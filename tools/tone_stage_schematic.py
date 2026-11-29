@@ -1462,7 +1462,7 @@ def main(argv=None) -> int:
                          "values were read off")
     a = ap.parse_args(argv)
 
-    if a.verify_source:
+    if a.verify_source is not None:
         try:
             info = verify_source(a.verify_source)
         except SourceUnavailable as exc:
