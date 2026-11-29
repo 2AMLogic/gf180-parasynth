@@ -975,8 +975,11 @@ def sites_main(gate: bool, ref: str | None, root: pathlib.Path = ROOT) -> int:
 #   * at least one argument is not a literal, because a literal cannot be a NaN;
 #   * it sits in a function under AGGREGATE_ROOTS whose name matches
 #     AGGREGATE_NAME -- `vacuous_guard_audit.VERDICT_NAME`, widened as the
-#     filing widened it -- or that is registered in AGGREGATE_REGISTRY. A nested
-#     def is visited as its own function, never as part of the enclosing one.
+#     filing widened it -- or that is registered in AGGREGATE_REGISTRY. The
+#     function's body is walked whole, nested defs and lambdas included: a
+#     NaN-blind `max()` inside a nested def is still one, so it is a site of
+#     the nearest gated function -- the enclosing one, unless the nested def
+#     is gated on its own name and is visited as itself (#2354, `_site_nodes`).
 #
 # THE FILED COUNT, REPRODUCED, AND THE DIFFERENCE. #2014 filed 48 sites in 16
 # files, 28 of them in 8 files with no finiteness call anywhere, from a walk
@@ -1077,6 +1080,32 @@ class Aggregate(NamedTuple):
         return f"{self.func}: {self.text}"
 
 
+def _gated_on_its_own(path: str, fn, registered: set) -> bool:
+    """Named for a verdict or a property, or registered: the two kinds whose
+    sites are in scope. A function that only refuses is not one of them."""
+    return bool(AGGREGATE_NAME.search(fn.node.name)) or (path, fn.qual) in registered
+
+
+def _site_nodes(fn, gated: set):
+    """Every node in the function's body, nested defs and lambdas included,
+    except a nested def that is gated on its own: that one is skipped here and
+    visited as itself, so its calls are its own and one call is one site.
+
+    Not `vacuous_guard_audit._own_nodes`, which stops at a nested def. That is
+    right for the vacuous-guard question it was written for (#1957) and wrong
+    for this one: a NaN-blind `max()` in a nested def is still a NaN-blind
+    `max()`, and inherited through the shared function walk the stop silently
+    dropped every one of them from this audit (#2354). `gated` is the `id()` of
+    every function node in the file `_gated_on_its_own` is true of."""
+    stack = list(fn.body)
+    while stack:
+        n = stack.pop()
+        if id(n) in gated:
+            continue
+        yield n
+        stack.extend(ast.iter_child_nodes(n))
+
+
 def aggregate_sites(sources: dict[str, str],
                     roots: tuple = AGGREGATE_ROOTS) -> tuple[list[Aggregate], list[str]]:
     """Every builtin max() / min() with a non-literal argument in a function
@@ -1096,17 +1125,17 @@ def aggregate_sites(sources: dict[str, str],
             unparsed.append(f"{path} ({type(exc).__name__})")
             continue
         is_test, in_probes = is_test_path(path), path.startswith("tools/probes/")
-        for fn in vga._functions(tree):
-            if AGGREGATE_NAME.search(fn.node.name):
-                named = "name"
-            elif (path, fn.qual) in registered:
-                named = "registered"
+        fns = list(vga._functions(tree))
+        gated = {id(f.node) for f in fns if _gated_on_its_own(path, f, registered)}
+        for fn in fns:
+            if _gated_on_its_own(path, fn, registered):
+                named = "name" if AGGREGATE_NAME.search(fn.node.name) else "registered"
             elif any(vga._is_refusal_stmt(n) or isinstance(n, ast.Raise)
                      for n in vga._own_nodes(fn.node)):
                 named = "refuses"
             else:
                 continue
-            for n in vga._own_nodes(fn.node):
+            for n in _site_nodes(fn.node, gated):
                 if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
                         and n.func.id in AGGREGATES):
                     continue
@@ -1115,7 +1144,7 @@ def aggregate_sites(sources: dict[str, str],
                 sites.append((path, n.lineno, n.col_offset, Aggregate(
                     path, n.lineno, n.func.id, fn.qual, _call_text(src, n),
                     _filed_population(n.args[0]), named, is_test, in_probes)))
-    # `_own_nodes` empties a stack, so a function's calls come out backwards;
+    # `_site_nodes` empties a stack, so a function's calls come out jumbled;
     # the report reads in source order.
     sites.sort(key=lambda t: t[:3])
     return [site for _path, _line, _col, site in sites], unparsed
@@ -1153,6 +1182,20 @@ def aggregate_sites(sources: dict[str, str],
 #: guess that its `targets()` guard closes `cymbal_vca_clip.verdict`'s four; it
 #: does not, because those populations are `sweep()`'s rows. They are
 #: unreachable for a different reason, and the entry says which.
+#:
+#: 124 sites, 107 keys, on origin/main @ b6aebf06 with #2354, 2026-11-29:
+#:   12 REACHABLE, 10 keys     as above
+#:   51 UNREACHABLE, 45 keys   the 39 above and `cymbal_vca_clip.verdict`'s
+#:                             `miss(r)`, six calls inside a nested def
+#:   61 UNDETERMINED, 52 keys  the 61 the table had before #1957 narrowed the
+#:                             walk the audit shared: four `mono_artifact_probe
+#:                             .summarize` sites came back, two keys
+#: WRONG BEFORE RIGHT, at the walk rather than a key (#2354): the site walk was
+#: `vacuous_guard_audit._own_nodes`, inherited through the shared function
+#: walk, and #1957 narrowed it to stop at a nested def -- right for the
+#: vacuous-guard question, and here it un-audited every `max()` / `min()`
+#: inside one without either file changing: two entries went STALE on main and
+#: six sites had never been triaged. `_site_nodes` is this audit's own.
 AGGREGATE_VERDICTS: dict[tuple, tuple] = {
     # --- REACHABLE, repaired here: a reader refuses before anything aggregates
     ('tools/cymbal_band_balance.py', 'min', 'rebalance', 'min(ceiling[b] / want[b] for b in BANDS)'):
@@ -1370,6 +1413,42 @@ AGGREGATE_VERDICTS: dict[tuple, tuple] = {
         _v(UNREACHABLE,
            ("the same rows, and a NaN key would only pick another 'closest' row for the refusal's "
             "text, which is written when no row is in the box.")),
+    # --- `miss(r)` itself, the nested def that key is computed in: in scope
+    # since #2354 gave this audit its own site walk. Six calls, two populations,
+    # and what any of them moves is the `closest_row` the entry above names.
+    ('tools/cymbal_vca_clip.py', 'max', 'verdict', 'max(0.0, rho_lo - r["rho_M_-10"])'):
+        _v(UNREACHABLE,
+           ("`miss(r)`'s rho distance below the box. Second position: a NaN `rho_M_-10` would be "
+            "dropped and this row's rho distance would read 0.0. It cannot be one -- `rho_M_-10` is "
+            "`read()`'s copy of `lt.measure`'s `round(times_ms / ref, 4)` of two crossing times of "
+            "a finite sample index, or None when either is missing (cymbal_low_tail.py:360-361), "
+            "and `got` keeps only the non-None (L1150) -- and a false 0.0 would only change which "
+            "row the refusal's text names as closest (L1186).")),
+    ('tools/cymbal_vca_clip.py', 'max', 'verdict', 'max(0.0, r["rho_M_-10"] - rho_hi)'):
+        _v(UNREACHABLE,
+           "the rho distance above the box: same operand, same rows, same reach as the entry above."),
+    ('tools/cymbal_vca_clip.py', 'max', 'verdict', 'max(0.0, e_lo - r[f"M_re_{REF}"])'):
+        _v(UNREACHABLE,
+           ("`miss(r)`'s energy distance below the box. Second position: a NaN `M_re_Ln` would be "
+            "dropped and this row's energy distance would read 0.0. It cannot be one -- `M_re_Ln` is "
+            "`read()`'s `10 * math.log10` of a ratio of two band energies (L542), which raises on a "
+            "zero energy, of a render `run_case.prepare` refuses unless finite (render, L532; "
+            "run_case.py:1479) -- and a false 0.0 would only change the refusal's closest row.")),
+    ('tools/cymbal_vca_clip.py', 'max', 'verdict', 'max(0.0, r[f"M_re_{REF}"] - e_hi)'):
+        _v(UNREACHABLE,
+           ("the energy distance above the box: same operand, same rows, same reach as the entry "
+            "above.")),
+    ('tools/cymbal_vca_clip.py', 'max', 'verdict', 'max(rho_hi - rho_lo, 1e-9)'):
+        _v(UNREACHABLE,
+           ("the rho distance's normaliser. `rho_lo` / `rho_hi` are `RHO_M_808_RANGE`, a module "
+            "literal (L336) that `targets()` copies (L1052) and `main()` passes back (L1257), so "
+            "the first argument is a finite constant. First position besides: a NaN would be "
+            "returned, not dropped, every row's `miss` would read NaN and `min` would keep the "
+            "first row -- still only the refusal's closest row.")),
+    ('tools/cymbal_vca_clip.py', 'max', 'verdict', 'max(e_hi - e_lo, 1e-9)'):
+        _v(UNREACHABLE,
+           ("the energy distance's normaliser: `M_RE_LN_808_RANGE`, the same kind of module literal "
+            "(L337); same as the entry above.")),
     ('tools/cymbal_vca_drive.py', 'max', 'envelope_properties', 'max(per_duty[str(d)]["short"] for d in ENV_DUTY)'):
         _v(UNDETERMINED,
            ("computed in process: the short band's per-duty peaks of the `min(worst, d)` entry "
