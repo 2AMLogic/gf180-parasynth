@@ -482,7 +482,10 @@ def test_the_committed_aggregate_table_is_complete_fresh_and_its_controls_exist(
     assert unparsed == []
     assert sites, "the search found nothing; it is not running"
     assert nga.aggregate_gaps(sites) == []
-    assert {v[0] for v in nga.AGGREGATE_VERDICTS.values()} == set(nga.VERDICTS)
+    # every verdict is one of the three words; since #2086 settled the 61, the third is
+    # not in use, and a UNDETERMINED entry coming back is a site whose injection was undone
+    used = {v[0] for v in nga.AGGREGATE_VERDICTS.values()}
+    assert used <= set(nga.VERDICTS) and used == {nga.REACHABLE, nga.UNREACHABLE}
     # the name filter's blind spot is a number on every run, never hidden
     assert any(s.named == "refuses" for s in sites)
     # a REACHABLE verdict either cites a control or says where its repair is
@@ -569,7 +572,7 @@ def test_the_aggregate_report_names_its_tree_the_filed_subtotal_and_what_it_does
     assert len(marked) == sum(1 for s in live if nga.AGGREGATE_VERDICTS[s.key][2])
     unmarked = [l for l in out.splitlines() if " REACHABLE  " in l]
     assert len(unmarked) == sum(1 for s in live if not nga.AGGREGATE_VERDICTS[s.key][2])
-    assert len(marked) + len(unmarked) == len(live) == 13
+    assert len(marked) + len(unmarked) == len(live) == 71      # 13 at #2014 + the 58 #2086 settled
 
 
 # ---------------------------------------------------------------------------
