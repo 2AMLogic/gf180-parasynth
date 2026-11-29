@@ -89,10 +89,13 @@ def test_a_subscript_of_a_call_is_in_the_census_like_any_subscript(tmp_path):
     assert [k for k in _sites(root)] == [("tools/x.py", "k.split()[0]")]
 
 
-def test_a_file_that_does_not_parse_refuses_rather_than_being_skipped(tmp_path):
+def test_a_file_that_does_not_parse_refuses_rather_than_being_skipped(tmp_path, capsys):
     root = _tree(tmp_path, {"tools/x.py": "def f(:\n"})
-    with pytest.raises(SystemExit, match=r"REFUSED: .*tools/x.py does not parse"):
+    with pytest.raises(SystemExit) as exc:
         dbc.census(root)
+    # exit 2 is the declared REFUSED status; 1 would read as a measured FAIL
+    assert exc.value.code == 2
+    assert "REFUSED:" in capsys.readouterr().err
 
 
 # ---- the gate -----------------------------------------------------------------

@@ -4,7 +4,7 @@ from data, and what has been decided about each (#2332; the probe #2243 ran
 to close #2237, committed here so the count is reproducible).
 
     dict_build_census.py --list             every site, its disposition, its lines
-    dict_build_census.py --check            REFUSE (exit 1) on a site nobody has
+    dict_build_census.py --check            REFUSE (exit 2) on a site nobody has
                                             disposed of, or a disposition whose
                                             site has moved or multiplied
     dict_build_census.py --write FILE       the listing, for the committed record
@@ -43,6 +43,8 @@ from __future__ import annotations
 import ast
 import pathlib
 import sys
+
+from exit_contract import REFUSED  # 2: the declared refusal status
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ROOTS = "tools fpga model pnr docs rtl-sketch spec audition".split()
@@ -196,7 +198,8 @@ def census(root: pathlib.Path = ROOT, wide: bool = False):
         try:
             tree = ast.parse(p.read_text(encoding="utf-8"), filename=str(p))
         except (SyntaxError, UnicodeDecodeError) as exc:
-            raise SystemExit(f"REFUSED: {p} does not parse: {exc}")
+            print(f"REFUSED: {p} does not parse: {exc}", file=sys.stderr)
+            raise SystemExit(REFUSED)
         rel = p.relative_to(root).as_posix()
         for node in ast.walk(tree):
             if not isinstance(node, ast.DictComp):
@@ -268,7 +271,7 @@ def main(argv=None) -> int:
             print(p)
         if problems:
             print(f"REFUSED: {len(problems)} dict-build disposition problem(s) (see above)")
-            return 1
+            return REFUSED
         print(f"OK: every census site is disposed of ({len(DISPOSITIONS)} entries)")
         return 0
     if "--write" in argv:
