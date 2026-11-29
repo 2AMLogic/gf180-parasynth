@@ -18,8 +18,9 @@ Exit status follows `tools/exit_contract.py`: 0 when the devices ran, 2
 (REFUSED, one `REFUSED:` line on stderr) when a precondition was not met for a
 device -- no plugin host, a rig that refuses, a render that is not audio. The
 line names the devices already written, because that output is partial. A
-stage that cannot answer is NOT a refusal: it stays a `not_answerable` report
-row on the exit-0 path.
+stage that cannot answer is NOT a precondition refusal: it stays a
+`not_answerable` report row, and the run exits 0 unless EVERY requested stage
+did so (the all-stages-refused status below, #1857).
 
 What this does NOT claim, and the label goes on every result: agreeing with
 these three means "consistent with high-quality emulations", not "sounds like
@@ -803,6 +804,7 @@ def main(argv=None) -> int:
     # name them because that output is partial; the directory cannot be listed
     # to find them, since `--out` is reused between runs.
     written = []
+    # Every (device, stage, rows) asked, for the answered-or-refused status (#1857).
     asked = []
     try:
         for name in devices:
@@ -844,11 +846,11 @@ def main(argv=None) -> int:
             finally:
                 del dev
             asked.extend((name, k, v) for k, v in out.items())
-            if out:
-                written.append(name)
             for k, v in out.items():
                 with open(os.path.join(a.out, f"{k}-{name}.json"), "w") as f:
                     json.dump(v, f, indent=1, default=str)
+            if out:
+                written.append(name)
             with open(cache_path, "w") as f:
                 json.dump(cache, f, indent=1)
     except ImportError as exc:

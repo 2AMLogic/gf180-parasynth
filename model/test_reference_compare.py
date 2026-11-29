@@ -518,8 +518,9 @@ def test_a_mixed_run_with_one_acquired_curve_still_passes(monkeypatch, tmp_path,
     assert rcmp._answered(rows)
     assert not rcmp._answered(rows[:1])
 
+
 # =============================================================================
-# 4. a device that did not answer must not take the run down (#1936)
+# 5. a device that did not answer must not take the run down (#1936)
 # =============================================================================
 # Three shapes #1857's closing search left in this file, each reproduced by
 # RUNNING on that PR's head (d8e97813, 2026-11-28) before a line was changed:
@@ -738,7 +739,10 @@ def test_under_stage_all_a_deaf_rig_leaves_a_directory_the_report_can_read(monke
     # `drive` are written and no section prints them
     assert len(_named(out, "ours-1tanh", "NOT ANSWERABLE")) == 3, out
     assert _ran_to_its_end(out), out
-# 3. THE ENTRY POINT REFUSES (exit 2) INSTEAD OF CRASHING (exit 1)
+
+
+# =============================================================================
+# 4. THE ENTRY POINT REFUSES (exit 2) INSTEAD OF CRASHING (exit 1)
 #
 # Issue #2028. `build()` is called outside `guard`, and `guard` catches
 # `NotImplementedError` only, so on a host without the plugin host every
@@ -919,20 +923,19 @@ class _LadderWithoutAnInput(rr.OurLadder):
     tone_gain_db = rr.DivaRig.tone_gain_db
 
 
-def test_a_stage_that_cannot_answer_is_still_a_report_row_and_the_run_says_nothing_answered(
+def test_a_stage_that_cannot_answer_is_still_a_report_row_and_a_refusal_when_none_did(
         tmp_path, capsys, monkeypatch):
     """`guard`'s contract, UNCHANGED by the refusal handlers: a stage that
-    raises NotImplementedError leaves a `not_answerable` row on disk and the
-    run goes on -- it is not widened into a traceback or a stderr refusal
-    (that is #1936 B2's scope, not this fix). What the run's STATUS says is
-    #1857's contract, merged with this pin: when every requested stage of
-    every device was unanswerable, nothing was measured, so the status is
-    REFUSED (2) with `stages_exit`'s one line on stdout, not 0. This rig
-    answers no stage of `--stage response`, so it is that case; the
-    exit-0-with-a-row case is a run where some other stage answered."""
+    raises NotImplementedError leaves a `not_answerable` row and the run goes
+    on -- it is not a stderr refusal, and widening `guard` to the refusal
+    types is #1936 B2's scope. What #1857 adds is the STATUS: here every
+    requested stage of the only device was not answerable, so nothing was
+    measured and the run exits REFUSED (2) on a `REFUSED:` line on STDOUT,
+    after the files are written. A run where any stage answered stays 0
+    (`test_a_mixed_run_with_one_acquired_curve_still_passes`)."""
     monkeypatch.setattr(rr, "OurLadder", _LadderWithoutAnInput)
     status, err = _run(["--stage", "response", "--devices", "ours"], tmp_path, capsys)
-    assert status == REFUSED and err == [], (status, err)
+    assert status == 2 and err == [], (status, err)
     assert _device_files(tmp_path) == ["peak-ours.json", "response-ours.json"], \
         _device_files(tmp_path)
     why = "Diva has no audio input; use noise_render"
