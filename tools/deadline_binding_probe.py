@@ -54,10 +54,11 @@ from concurrent.futures import ProcessPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-sys.path.insert(0, os.path.join(ROOT, "rtl-sketch"))
+sys.path[:0] = [HERE, os.path.join(ROOT, "rtl-sketch")]
 
 import verify_deadline as vd  # noqa: E402
 import exit_contract  # noqa: E402
+from exit_contract import REFUSED  # noqa: E402  -- 2: the declared refusal status
 
 RECORD = "prod-stress-saw-l2"
 TRACE = os.path.join(ROOT, "docs", "deadline", "traces", RECORD)
@@ -98,7 +99,8 @@ def perturb(cmds, name):
             assert c[2] == vd.SEC_V and vd.stm.A_INC <= c[3] < vd.stm.A_INC + 3
             c[4] = min(c[4] * 4, 0xFFFFFF)
         return [tuple(c) for c in out], True
-    raise SystemExit(f"deadline_binding_probe: REFUSED -- unknown probe {name!r}")
+    print(f"deadline_binding_probe: REFUSED -- unknown probe {name!r}", file=sys.stderr, flush=True)
+    raise SystemExit(REFUSED)
 
 
 #: the control: the one perturbation the schedule MUST move on, which is what
@@ -145,7 +147,8 @@ def base_rows():
     finally:
         os.remove(tmp.name)
     if problems:
-        raise SystemExit(f"deadline_binding_probe: REFUSED -- committed schedule: {problems[0]}")
+        print(f"deadline_binding_probe: REFUSED -- committed schedule: {problems[0]}", file=sys.stderr, flush=True)
+        raise SystemExit(REFUSED)
     return rows
 
 
