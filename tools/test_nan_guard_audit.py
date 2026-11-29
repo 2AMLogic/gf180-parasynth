@@ -67,6 +67,13 @@ PROBE = '''if abs(a - b) > tol:
 KEY_A = ("tools/tool.py", "A", "if abs(a - b) > tol:")
 KEY_B = ("tools/tool.py", "B", "if x > X_BOUND:")
 NOWHERE = pathlib.Path("/nonexistent-root-for-triage-gaps")
+#: Verdict words outside the vocabulary that a gate must report, never
+#: subscript: the issue's typo, the right word in the wrong case, an empty
+#: string, a non-string, and one Python cannot hash. `in by_verdict` raises
+#: TypeError on the last; `in VERDICTS`, the predicate triage_gaps already
+#: uses for BAD-VERDICT, does not (#2363).
+BAD_WORDS = ("ok", "Reachable", "", None, ["REACHABLE"])
+BAD_WHY = "a verdict word outside the vocabulary"
 
 def _line(text: str, needle: str) -> int:
     assert text.count(needle) == 1, needle
@@ -246,6 +253,32 @@ def test_a_verdict_word_outside_the_vocabulary_is_a_gap(monkeypatch):
         "'UNDETERMINED')): ('tools/tool.py', 'A', 'if abs(a - b) > tol:')",
         "BAD-VERDICT 'ok' (not one of ('REACHABLE', 'UNREACHABLE', 'UNDETERMINED')): "
         "('tools/tool.py', 'B', 'if x > X_BOUND:')"]
+
+def test_the_site_gate_names_a_verdict_word_outside_the_vocabulary_instead_of_crashing(
+        tmp_path, monkeypatch, capsys):
+    """CONTROL (#2363). A SITE_VERDICTS entry whose word is not one of VERDICTS
+    makes `--sites --check` print the BAD-VERDICT gap triage_gaps already knows
+    how to name, and return 1; it does not traceback. The count above the
+    report subscripted `by_verdict` with that word, so the gate died with
+    `KeyError: 'ok'` before it reached the gap. The word is left out of the
+    verdict counts and the listing still shows it beside its site; without
+    `--check` the report lists it and returns 0, as it does an untriaged site."""
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "tool.py").write_text(TOOL)
+    good = {KEY_A: nga._v(nga.UNREACHABLE, "integer"), KEY_B: nga._v(nga.UNREACHABLE, "integer")}
+    monkeypatch.setattr(nga, "SITE_VERDICTS", good)
+    assert nga.sites_main(True, None, root=tmp_path) == 0     # triaged: the word is the only gap
+    for word in BAD_WORDS:
+        monkeypatch.setattr(nga, "SITE_VERDICTS", {**good, KEY_A: (word, BAD_WHY, None)})
+        assert nga.sites_main(True, None, root=tmp_path) == 1, word
+        out = capsys.readouterr().out
+        assert f"GAP      BAD-VERDICT {word!r} (not one of {nga.VERDICTS}): {KEY_A}\n" in out, word
+        assert "1 gap(s) against tools/nan_guard_audit.py::SITE_VERDICTS" in out
+        assert "  verdicts: 0 REACHABLE, 1 UNREACHABLE, 0 UNDETERMINED   table: 2 entries" in out
+        assert f"tools/tool.py:{L_A} [A] {word}  {BAD_WHY}\n" in out
+    assert nga.sites_main(False, None, root=tmp_path) == 0
+    out = capsys.readouterr().out
+    assert "GAP " not in out and f"tools/tool.py:{L_A} [A] {BAD_WORDS[-1]}  {BAD_WHY}\n" in out
 
 def test_a_verdict_cannot_rest_on_a_line_that_no_longer_exists(monkeypatch):
     """The other half of freshness: an entry for a site that is gone is a gap
@@ -518,6 +551,31 @@ def test_a_max_or_min_added_with_no_verdict_is_a_gap_that_names_the_call(monkeyp
     assert "STALE" not in text
 
 
+def test_the_aggregate_gate_names_a_verdict_word_outside_the_vocabulary_instead_of_crashing(
+        tmp_path, monkeypatch, capsys):
+    """CONTROL (#2363). The same word in AGGREGATE_VERDICTS, on the identical
+    line of aggregates_main: `--aggregates --check` died with `KeyError: 'ok'`
+    in its count, before the BAD-VERDICT gap it already knew how to print.
+    Every call of the fixture has a verdict here, so the word is the only gap."""
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "agg.py").write_text(AGG_TOOL)
+    good = {s.key: nga._v(nga.UNREACHABLE, "integer")
+            for s in nga.aggregate_sites({"tools/agg.py": AGG_TOOL})[0] if s.in_scope}
+    assert len(good) == 10 and KEY_MEASURE in good
+    monkeypatch.setattr(nga, "AGGREGATE_VERDICTS", good)
+    assert nga.aggregates_main(True, None, root=tmp_path) == 0
+    for word in BAD_WORDS:
+        monkeypatch.setattr(nga, "AGGREGATE_VERDICTS",
+                            {**good, KEY_MEASURE: (word, BAD_WHY, None)})
+        assert nga.aggregates_main(True, None, root=tmp_path) == 1, word
+        out = capsys.readouterr().out
+        assert (f"GAP      BAD-VERDICT {word!r} (not one of {nga.VERDICTS}): {KEY_MEASURE}\n"
+                in out), word
+        assert "1 gap(s) against tools/nan_guard_audit.py::AGGREGATE_VERDICTS" in out
+        assert "  verdicts: 0 REACHABLE, 9 UNREACHABLE, 0 UNDETERMINED   table: 10 entries" in out
+        assert f"tools/agg.py:{L_MEASURE} [max] level_report: {word}  {BAD_WHY}\n" in out
+
+
 def test_an_edited_call_loses_its_verdict_and_is_asked_for_again(monkeypatch):
     """CONTROL. A floor edit changes the key, and so does the same call under
     another function name: the old verdict no longer applies and the call must
@@ -570,3 +628,26 @@ def test_the_aggregate_report_names_its_tree_the_filed_subtotal_and_what_it_does
     unmarked = [l for l in out.splitlines() if " REACHABLE  " in l]
     assert len(unmarked) == sum(1 for s in live if not nga.AGGREGATE_VERDICTS[s.key][2])
     assert len(marked) + len(unmarked) == len(live) == 12
+
+
+# ---------------------------------------------------------------------------
+# Both gates through main(): the exit code and stderr a shell sees
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("flag, name", [("--sites", "SITE_VERDICTS"),
+                                        ("--aggregates", "AGGREGATE_VERDICTS")])
+def test_the_cli_gate_exits_one_on_a_bad_word_and_prints_no_traceback(flag, name):
+    """CONTROL (#2363), through `main()` on this tree with one committed
+    entry's word replaced. The exit code alone cannot tell this gate's refusal
+    from its crash -- Python exits 1 on an uncaught KeyError too -- so what is
+    asserted is that stderr carries no traceback and stdout carries the
+    BAD-VERDICT gap, beside whatever else the table has outstanding."""
+    key = next(iter(getattr(nga, name)))
+    code = (f"import sys, nan_guard_audit as nga\n"
+            f"nga.{name} = {{**nga.{name}, {key!r}: ('ok', {BAD_WHY!r}, None)}}\n"
+            f"sys.exit(nga.main([{flag!r}, '--check']))\n")
+    p = subprocess.run([sys.executable, "-c", code], cwd=pathlib.Path(nga.__file__).parent,
+                       capture_output=True, text=True)
+    assert "Traceback" not in p.stderr, p.stderr[-600:]
+    assert p.returncode == 1, p.stdout[-600:]
+    assert f"GAP      BAD-VERDICT 'ok' (not one of {nga.VERDICTS}): {key}\n" in p.stdout
