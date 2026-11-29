@@ -38,7 +38,14 @@ The #2093 section plants a RELATIVE from-import shadowing the family name or
 a subclass of it, which bound nothing: the callee is RUN as a member of a real
 package so the import resolves, each row is held to the interpreter's verdict,
 and each part of the fix is reverted in memory. A second blind spot is pinned
-as such: the module's `.Refused` attribute after the rebind.
+as such: the module's `.Refused` attribute after the rebind. The #2220 section
+plants three of the four same-shape gaps that pin's closing search filed: a
+`.Refused` an import rebound and left reading as the local class, an absolute
+alias of another name onto the family name, and an import inside a
+module-level block (the fourth, a dotted raise dropped by the pre-filter, is
+#1667's). Each is held to the interpreter, the weaker fix each could have had
+is reverted in memory, the blind spot #2093 pinned is inverted, and the one
+of them that is live on this tree is pinned to its file.
 """
 from __future__ import annotations
 
@@ -3010,7 +3017,8 @@ def test_with_the_rebinding_reverted_a_shadowed_subclass_name_is_counted_again(t
     under it: a site invented for a raise Python cannot catch as a refusal."""
     mut = _scanner_with(
         "                for nm in bound:\n"
-        "                    self.family_subclasses.pop(nm, None)",
+        "                    self.family_subclasses.pop(nm, None)\n"
+        "                    self.refused_names.pop(nm, None)",
         "                pass")
     files = _local_tree(tmp_path, {"foreign": FOREIGN_CLASS,
                                    "subclass_callee": SHADOWED_SUBCLASS_CALLEE,
@@ -3289,25 +3297,26 @@ def test_a_subclass_derived_before_the_relative_rebind_keeps_its_row(tmp_path, m
         ["refusal"], "candidate-escape"), plain
 
 
-def test_the_modules_refused_attribute_still_reads_as_its_own_after_the_rebind(
+def test_the_modules_refused_attribute_is_unknown_after_the_rebind(
         tmp_path, monkeypatch):
-    """A stated blind spot, pinned. The fix unbinds the NAME; `refused_origin`
-    -- what `<mod>.Refused` is to a handler -- still names the local class
-    after `from . import Refused` rebound the attribute. So a subclass derived
-    from the local class before the rebind reads `covered(exact)` under
-    `except <mod>.Refused`, which at runtime is the package's class and lets
-    the refusal out. The same stale origin is reachable through `import x as
-    Refused`, where the module was skipped as family-less until `has_family`
-    read its subclass -- so the site was ABSENT, not covered. It is filed on
-    its own, not absorbed here."""
+    """#2093's stated blind spot, inverted by #2220. The fix unbinds the NAME;
+    `refused_origin` -- what `<mod>.Refused` is to a handler -- kept naming
+    the local class after `from . import Refused` rebound the attribute, so a
+    subclass derived from the local class before the rebind read
+    `covered(exact)` under `except <mod>.Refused`, which at runtime is the
+    package's class and lets the refusal out. The attribute reads UNKNOWN
+    now: the handler is no family guard, and the row is the escape the
+    interpreter reports. The `import x as Refused` route to the same stale
+    origin is in the #2220 section below."""
     files, idx = _local_tree(tmp_path, {
         "late_sub": RELATIVE_LATE_SUBCLASS_CALLEE,
         "caller_rel_attr": RELATIVE_CALLER_EXACT.format(callee="late_sub")})
     _relative_pkg(tmp_path)
     assert _relative_verdict(monkeypatch, tmp_path, "late_sub", "caller_rel_attr") == "escaped"
     got = _sites_for(files, idx, "caller_rel_attr")
-    assert [(s["origins"], s["classification"], s["guard"]) for s in got] == [
-        (["late_sub"], "covered(exact)", "exact")], got
+    assert [(s["origins"], s["classification"], s["guard"], s["uncovered"]) for s in got] == [
+        (["late_sub"], "candidate-escape", "none", ["late_sub"])], got
+    assert idx[str(tmp_path / "late_sub.py")].refused_origin is rss.UNKNOWN
 
 
 # the shapes the issue's test plan named, read through `ModInfo` alone: the
@@ -3447,6 +3456,20 @@ def test_a_relative_import_of_unrelated_names_leaves_the_family_bindings_alone(t
     assert len(plain) == 1 and plain[0]["origins"] == ["unrel"], plain
 
 
+# a BORROWED family name, shadowed by a relative import: the stale entry, should
+# it stand, resolves to the LENDER -- where a stale own-class entry reads UNKNOWN (#2220)
+RELATIVE_BORROWED_FAMILY_CALLEE = '''
+from mod_a import Refused                       # borrowed: the name is mod_a's class
+from . import Refused                           # the relative import rebinds it, to a module this scan cannot name
+
+RAISED = []
+
+def load_capture(p):
+    RAISED.append(p)
+    raise Refused(f"cannot bind {p}")          # the def's ONLY raise: of the name as rebound
+'''
+
+
 def _mutant_rows(mut, files) -> dict[str, tuple[list[str], str]]:
     """A mutant scanner's rows for the `caller_rel_*` files, by caller stem:
     (origins, classification) each, so a control's red is read as the row
@@ -3477,18 +3500,26 @@ def test_with_the_relative_binding_reverted_both_shadowed_names_are_counted_agai
 def test_with_the_family_name_unbind_reverted_the_shadowed_family_name_is_counted_again(tmp_path):
     """Mutant 2 of 4: a relative import still unbinds a subclass's name but
     no longer the family NAME's. `raise Refused(...)` after `from . import
-    Refused` is this module's own class again to the census -- the `fam_mod`
-    control red under it -- while the `sub_mod` one stays green, so the two
-    unbinds are shown to be two."""
+    Refused` is a family class again to the census -- the `fam_mod` control's
+    shape red under it -- while the `sub_mod` one stays green, so the two
+    unbinds are shown to be two. Since #2220 one loop unbinds both for every
+    import form, so the mutant drops the family-name line from it whole; and
+    since #2220 a stale entry naming the module's OWN class reads UNKNOWN
+    through the rebound `.Refused`, so the stale name is shown on one that
+    was BORROWED first, whose lender the entry still resolves to."""
     mut = _scanner_with(
-        "                if isinstance(node, ast.ImportFrom) and node.level >= 1:",
-        "                if False:")
+        "                    self.family_subclasses.pop(nm, None)\n"
+        "                    self.refused_names.pop(nm, None)",
+        "                    self.family_subclasses.pop(nm, None)")
     files = _local_tree(tmp_path, {
-        "fam_mod": RELATIVE_FAMILY_CALLEE, "sub_mod": RELATIVE_SUBCLASS_CALLEE,
-        "caller_rel_base": RELATIVE_CALLER_BASE.format(callee="fam_mod"),
+        "fam_borrowed": RELATIVE_BORROWED_FAMILY_CALLEE, "sub_mod": RELATIVE_SUBCLASS_CALLEE,
+        "caller_rel_base": RELATIVE_CALLER_BASE.format(callee="fam_borrowed"),
         "caller_rel_exact": RELATIVE_CALLER_EXACT.format(callee="sub_mod")})[0]
-    got = _mutant_rows(mut, files)
-    assert got == {"caller_rel_base": (["fam_mod"], "covered(base)")}, got
+    assert _mutant_rows(mut, files) == {
+        "caller_rel_base": (["mod_a"], "covered(base)")}, _mutant_rows(mut, files)
+    idx = rss.build_index(files)
+    assert idx[str(tmp_path / "fam_borrowed.py")].refused_names == {}      # shipped: unbound
+    assert [s for s in rss.scan(files, idx) if "caller_rel_" in s["site"]] == []
 
 
 def test_with_the_scope_checks_reverted_a_defs_relative_import_leaks_the_module_binding(tmp_path):
@@ -3528,3 +3559,521 @@ def test_with_the_prefilter_terms_reverted_the_module_is_skipped_as_family_less(
     idx = mut.build_index(files)
     assert idx[str(tmp_path / "late_sub.py")].has_family is False
     assert [s for s in mut.scan(files, idx) if "caller_rel_" in s["site"]] == []
+
+
+# ---------------------------------------------------------------------------
+# #2220 controls: four same-shape gaps from the #2093 closing search
+# ---------------------------------------------------------------------------
+# The class #2093 closed -- an import rebinds a name and a family entry for it
+# keeps standing -- in four more shapes, each a false covered or a false absent
+# row. (1) `refused_origin`, what `<mod>.Refused` is to a handler, kept naming
+# the local class after `from . import Refused` or `import x as Refused`; None
+# is no fix, since a handler falls back to the stem for None, so the origin is
+# tri-state and UNKNOWN reads `other`. (2) An ABSOLUTE from-import of ANOTHER
+# name onto the family name (`from foreign import Other as Refused`) popped
+# nothing at module level, so the name went on reading as the local class.
+# (3) An import written inside a module-level block (`if __package__:` ...
+# `else:`) bound nothing in either walk. The issue's (4), a module with no
+# family of its own raising the base by its dotted name, is #1667's gap: its
+# fix removes the pre-filter instead of widening it, so it is not duplicated
+# here. Each control plants the issue's shape and holds the census to the
+# interpreter; the weaker fix each gap could have had is reverted in memory
+# to show which control goes red without the real one.
+
+FOREIGN_MODULE = '''
+class Other(Exception):                          # of no family: what an `as Refused` borrows
+    pass
+'''
+
+# the issue's `import x as Refused` route: the attribute is a module's now
+IMPORT_AS_FAMILY_CALLEE = '''
+import refusal
+
+class Refused(refusal.Refused, Exception):    # the module's own family, at first
+    pass
+
+class Unbindable(Refused):                    # derives from THAT class, for good
+    pass
+
+import foreign as Refused                     # the NAME and the attribute are a module's now
+
+RAISED = []
+
+def load_capture(p):
+    RAISED.append(p)
+    raise Unbindable(f"cannot bind {p}")
+'''
+
+# the issue's shape 2: an ABSOLUTE from-import of ANOTHER name onto the family name
+ABSOLUTE_ALIAS_CALLEE = '''
+import refusal
+
+class Refused(refusal.Refused, Exception):    # the module's own family, at first
+    pass
+
+from foreign import Other as Refused           # ABSOLUTE: the name is foreign's class now, of no family
+
+RAISED = []
+
+def load_capture(p):                          # the issue's `go`, under the shared callers' name
+    RAISED.append(p)
+    raise Refused(f"cannot bind {p}")         # the def's ONLY raise: of the name as rebound
+'''
+
+# the same alias after a subclass derived from the local class: the raise is the family's, the attribute is not
+ABSOLUTE_ALIAS_LATE_SUBCLASS_CALLEE = '''
+import refusal
+
+class Refused(refusal.Refused, Exception):    # the module's own family, at first
+    pass
+
+class Unbindable(Refused):                    # derives from THAT class, for good
+    pass
+
+from foreign import Other as Refused           # the attribute is foreign's class now, not Unbindable's base
+
+RAISED = []
+
+def load_capture(p):
+    RAISED.append(p)
+    raise Unbindable(f"cannot bind {p}")
+'''
+
+# a caller naming the rebound `.Refused` otherwise than by the module: borrowed, or through a re-export
+BORROWED_REBOUND_CALLER = '''
+import {callee}
+from {callee} import Refused                   # borrowed after the rebind: the package's class
+
+def go(p):
+    try:
+        return {callee}.load_capture(p)
+    except Refused as e:                       # no family class under this name
+        print("REFUSED", e)
+'''
+
+REBOUND_REEXPORTER = '''
+from {callee} import Refused                   # a re-export of a name the lender's import rebound
+'''
+
+REEXPORTED_REBOUND_CALLER = '''
+import {callee}
+import relay
+
+def go(p):
+    try:
+        return {callee}.load_capture(p)
+    except relay.Refused as e:                 # the re-export carries UNKNOWN, not the lender's stem
+        print("REFUSED", e)
+'''
+
+# an absolute alias of another name onto ANOTHER name: the family is untouched (rule 8's other input)
+ALIAS_ONTO_ANOTHER_NAME = '''
+import refusal
+
+class Refused(refusal.Refused, Exception): pass
+
+from foreign import Other as R                 # another name onto another: `Refused` is not bound
+
+def go(p): raise Refused(p)
+'''
+
+# a family name BORROWED, then aliased to another name: the stale entry, should it
+# stand, resolves to the lender -- where a stale own-class entry reads UNKNOWN (#2220)
+BORROWED_THEN_ALIASED_CALLEE = '''
+from mod_a import Refused                       # borrowed first: the name is mod_a's class
+from foreign import Other as Refused            # then aliased: the name is foreign's class, of no family
+
+RAISED = []
+
+def load_capture(p):
+    RAISED.append(p)
+    raise Refused(f"cannot bind {p}")
+'''
+
+
+@pytest.mark.parametrize("callee,body,python", [
+    pytest.param("as_mod", IMPORT_AS_FAMILY_CALLEE, "left-as-TypeError",
+                 id="import-x-as-Refused"),
+    pytest.param("alias_late", ABSOLUTE_ALIAS_LATE_SUBCLASS_CALLEE, "escaped",
+                 id="absolute-alias-after-a-subclass"),
+])
+def test_an_except_on_the_modules_refused_after_an_import_rebound_it_is_no_guard(
+        tmp_path, monkeypatch, callee, body, python):
+    """Gap 1 by its second door, red first. `class Unbindable(Refused)`
+    derives from the local class for good; the import after it rebinds the
+    NAME `Refused`, and with it the module's `.Refused`. `refused_origin` kept
+    naming the local class, so `except <mod>.Refused` read `covered(exact)`
+    while the interpreter lets the refusal out: through `import x as
+    Refused` the attribute is a MODULE, which Python will not catch with at
+    all (the refusal leaves as that TypeError); through the absolute alias it
+    is foreign's class, which Unbindable does not derive from. The attribute
+    reads UNKNOWN now and the handler is no guard."""
+    files, idx = _local_tree(tmp_path, {"foreign": FOREIGN_MODULE, callee: body,
+                                        "caller_2220": RELATIVE_CALLER_EXACT.format(callee=callee)})
+    _relative_pkg(tmp_path)
+    assert _relative_verdict(monkeypatch, tmp_path, callee, "caller_2220") == python, callee
+    got = _sites_for(files, idx, "caller_2220")
+    assert [(s["origins"], s["classification"], s["guard"], s["uncovered"]) for s in got] == [
+        ([callee], "candidate-escape", "none", [callee])], (callee, got)
+    assert idx[str(tmp_path / f"{callee}.py")].refused_origin is rss.UNKNOWN, callee
+
+
+@pytest.mark.parametrize("caller", [
+    pytest.param(RELATIVE_CALLER_EXACT, id="except-mod.Refused"),
+    pytest.param(BORROWED_REBOUND_CALLER, id="borrowed-then-except-Refused"),
+    pytest.param(REEXPORTED_REBOUND_CALLER, id="through-a-re-export"),
+])
+def test_a_handler_naming_the_rebound_refused_is_no_guard_however_it_is_spelled(
+        tmp_path, monkeypatch, caller):
+    """Gap 1's defeating input for the one-line fix: the name reaches the
+    handler by BORROWING it, and by a re-export of it, not only as
+    `<mod>.Refused`. Each read `covered(exact)` against the stale origin --
+    the borrower through `family_name_at`, the re-exporter through
+    `origin_of`'s recursion, where a fix that read the sentinel off the
+    module named alone would stop -- and the interpreter lets the refusal out
+    of all three, since what each imported is the package's class."""
+    files, idx = _local_tree(tmp_path, {
+        "late_sub": RELATIVE_LATE_SUBCLASS_CALLEE,
+        "relay": REBOUND_REEXPORTER.format(callee="late_sub"),
+        "caller_2220": caller.format(callee="late_sub")})
+    _relative_pkg(tmp_path)
+    assert _relative_verdict(monkeypatch, tmp_path, "late_sub", "caller_2220") == "escaped"
+    got = _sites_for(files, idx, "caller_2220")
+    assert [(s["origins"], s["classification"], s["guard"], s["uncovered"]) for s in got] == [
+        (["late_sub"], "candidate-escape", "none", ["late_sub"])], got
+    by_stem = rss.stem_map(idx)
+    assert (rss.origin_of(by_stem, "late_sub"), rss.origin_of(by_stem, "relay"),
+            rss.origin_of(by_stem, "not_indexed")) == (rss.UNKNOWN, rss.UNKNOWN, None)
+
+
+def test_an_absolute_alias_of_another_name_onto_the_family_name_unbinds_it(
+        tmp_path, monkeypatch):
+    """Gap 2, red first. `from foreign import Other as Refused` is absolute
+    and its original name is not `Refused`, so `_read_bindings` popped
+    nothing: `refused_names` still said the name was this module's class, and
+    `raise Refused(...)` -- foreign's `Other`, no refusal -- read as an origin
+    of this module's, a `candidate-escape` row for the unguarded caller and
+    `covered(base)` for the base guard. The name is unbound now and the raise
+    is no origin; the interpreter confirms that what leaves is not a refusal."""
+    files, idx = _local_tree(tmp_path, {
+        "foreign": FOREIGN_MODULE, "alias_mod": ABSOLUTE_ALIAS_CALLEE,
+        "caller_2220_u": RELATIVE_CALLER_UNGUARDED.format(callee="alias_mod"),
+        "caller_2220_b": RELATIVE_CALLER_BASE.format(callee="alias_mod")})
+    info = idx[str(tmp_path / "alias_mod.py")]
+    assert info.refused_names == {}, vars(info)
+    assert rss.raise_origins(info, "load_capture") == set()
+    assert _relative_verdict(monkeypatch, tmp_path, "alias_mod", "caller_2220_u") == "left-as-Other"
+    assert _sites_for(files, idx, "caller_2220_u") == []
+    assert _sites_for(files, idx, "caller_2220_b") == []
+    assert info.refused_origin is rss.UNKNOWN
+
+
+def test_an_absolute_alias_onto_another_name_leaves_the_family_alone(tmp_path):
+    """Rule 8's other input for gap 2: the fix must not unbind on the import
+    FORM alone. `from foreign import Other as R` binds no family name; the
+    module's `Refused` stays its own class and its raise stays an origin."""
+    p = tmp_path / "shape.py"
+    p.write_text(ALIAS_ONTO_ANOTHER_NAME)
+    mod = rss.ModInfo(p)
+    assert (mod.refused_names, mod.refused_origin, rss.raise_origins(mod, "go")) == (
+        {"Refused": "shape"}, "shape", {"shape"}), vars(mod)
+
+
+def _caller_verdict(monkeypatch, tmp_path: pathlib.Path, caller: str, fn: str = "go",
+                    mods: tuple[str, ...] = ("mod_a", "mod_b")) -> str:
+    """What the INTERPRETER does with a planted caller whose callees need no
+    package to import: each planted stem in `mods` is imported under its own
+    stem first, then the caller is, and `fn` is run. 'caught' when it
+    returned, 'escaped' when a refusal left it, 'left-as-<class>' when
+    something that is no refusal left it."""
+    import refusal                            # noqa: E402  (tools/ is on sys.path above)
+    monkeypatch.syspath_prepend(tmp_path)
+    for stem in mods:
+        if (tmp_path / f"{stem}.py").exists():
+            _import(monkeypatch, tmp_path / f"{stem}.py")
+    mod = _import(monkeypatch, tmp_path / f"{caller}.py")
+    try:
+        getattr(mod, fn)("x")
+    except refusal.Refused:
+        return "escaped"
+    except Exception as e:                    # noqa: BLE001  reported, never swallowed
+        return f"left-as-{type(e).__name__}"
+    return "caught"
+
+
+def _rows_of(m, files, *callers: str) -> dict[str, list[tuple[list[str], str, str]]]:
+    """A scanner's rows for the named caller files, (origins, classification,
+    guard) each, by caller stem -- a control's red read as the row the weaker
+    reader produced."""
+    idx = m.build_index(files)
+    return {c: [(s["origins"], s["classification"], s["guard"])
+                for s in m.scan(files, idx)
+                if s["site"].split("/")[-1].startswith(f"{c}.py:")] for c in callers}
+
+
+# the real tree's shape (`tools/probes/tpd592_drift_report.py`), with a raising callee behind it
+BLOCK_IF_ELSE_CALLER = '''
+FLAG = True
+
+if FLAG:                                       # a module-level block: an import here binds the module's name
+    import mod_a as rc
+else:
+    raise SystemExit(2)
+
+def go(p):
+    return rc.load(p)                          # unguarded
+'''
+
+BLOCK_TRY_IMPORT_CALLER = '''
+import mod_a
+
+try:
+    import mod_b as rc                         # a `try: import` guard: the module's `rc` all the same
+except ImportError:
+    raise SystemExit(2)
+
+def go(p):
+    try:
+        return rc.measure(p)
+    except mod_a.Refused as e:                 # a SIBLING's class: does not cover
+        print("REFUSED", e)
+'''
+
+# an import inside a SCOPE inside a module-level block: that scope's own, or nobody's
+BLOCK_DEF_IMPORT = '''
+FLAG = True
+
+if FLAG:
+    def wrapped(p):
+        import mod_a as rc                     # a def's own
+        return rc.load(p)
+'''
+
+BLOCK_CLASS_IMPORT = '''
+FLAG = True
+
+if FLAG:
+    class Holder:
+        import mod_a as rc                     # a class body's: nobody's, a stated blind spot
+'''
+
+BLOCK_CALLEE_A = '''
+import refusal
+
+class Refused(refusal.Refused, Exception): pass
+
+def measure(x):
+    raise Refused("a")
+'''
+
+BLOCK_CALLEE_B = BLOCK_CALLEE_A.replace('"a"', '"b"')
+
+# the input that defeats gap 3's fix: the same name bound in two branches
+BLOCK_BOTH_BRANCHES_CALLER = '''
+FLAG = True                                   # the branch that RUNS raises blk_a's class
+
+if FLAG:
+    import blk_a as rc
+else:
+    import blk_b as rc                         # the LAST binding in source order is the one the census reads
+
+import blk_b
+
+def go(p):
+    try:
+        return rc.measure(p)
+    except blk_b.Refused as e:                 # covers blk_b's class; the raise is blk_a's
+        print("REFUSED", e)
+'''
+
+
+@pytest.mark.parametrize("caller,stem,python,row", [
+    pytest.param(BLOCK_IF_ELSE_CALLER, "mod_a", "escaped",
+                 ("candidate-escape", "none", ["mod_a"]), id="if-else-unguarded"),
+    pytest.param(BLOCK_TRY_IMPORT_CALLER, "mod_b", "escaped",
+                 ("candidate-escape", "exact", ["mod_b"]), id="try-import-under-a-sibling-guard"),
+])
+def test_an_import_inside_a_module_level_block_binds_the_module(
+        tmp_path, monkeypatch, caller, stem, python, row):
+    """Gap 3, red first. Both walks read imports off `tree.body` and out of
+    function scopes alone, so one written inside a module-level `if`/`else`
+    or `try` bound nothing: the call made through it resolved to no stem and
+    the site was ABSENT -- here a refusal the interpreter lets out of an
+    unguarded caller, and one under a sibling's guard, the shape #1162 was
+    filed for. The import binds the module's name now, as one inside a
+    function binds that function's whatever block it sits in (#1573)."""
+    files, idx = _local_tree(tmp_path, {"caller_2220": caller})
+    assert idx[str(tmp_path / "caller_2220.py")].resolve_head("rc") == stem, stem
+    assert _caller_verdict(monkeypatch, tmp_path, "caller_2220") == python
+    got = _sites_for(files, idx, "caller_2220")
+    assert [(s["callee"], s["classification"], s["guard"], s["uncovered"]) for s in got] == [
+        (f"{stem}." + ("load" if stem == "mod_a" else "measure"), *row)], got
+
+
+def test_an_import_inside_a_scope_inside_a_module_level_block_stays_that_scopes(tmp_path):
+    """Rule 8's other input for gap 3: the walk must stop at a scope. An
+    import in a def inside a module-level `if` is that def's own, and one in
+    a class body is nobody's (a stated blind spot) -- neither is the
+    module's."""
+    p = tmp_path / "shape.py"
+    p.write_text(BLOCK_DEF_IMPORT)
+    mod = rss.ModInfo(p)
+    assert mod.resolve_head("rc") is None, vars(mod)
+    call = _call_in(mod, "rc", "load")
+    assert mod.resolve_head("rc", call) == "mod_a"
+    p.write_text(BLOCK_CLASS_IMPORT)
+    assert rss.ModInfo(p).resolve_head("rc") is None
+
+
+def test_a_name_imported_in_both_branches_is_read_through_the_later_one_whichever_ran(
+        tmp_path, monkeypatch):
+    """The input that DEFEATS gap 3's fix, pinned as a stated blind spot
+    rather than fixed: `rc` is bound in both branches of a module-level
+    `if`, and the census reads the later binding, whichever branch ran. So
+    `except blk_b.Refused` reads `covered(exact)` over a call that, on the
+    branch that runs, raises blk_a's class and escapes. Which branch runs is
+    not in the AST; the reading is the per-scope last-binding rule the
+    docstring states for every import, inside a function as at module level."""
+    files, idx = _local_tree(tmp_path, {
+        "blk_a": BLOCK_CALLEE_A, "blk_b": BLOCK_CALLEE_B,
+        "caller_2220": BLOCK_BOTH_BRANCHES_CALLER})
+    assert idx[str(tmp_path / "caller_2220.py")].resolve_head("rc") == "blk_b"
+    assert _caller_verdict(monkeypatch, tmp_path, "caller_2220", mods=("blk_a", "blk_b")) == "escaped"
+    got = _sites_for(files, idx, "caller_2220")
+    assert [(s["origins"], s["classification"], s["guard"]) for s in got] == [
+        (["blk_b"], "covered(exact)", "exact")], got
+
+
+def test_with_the_block_walk_reverted_a_module_level_import_binds_nothing_again(tmp_path):
+    """Gap 3's fix reverted: the module's statements back to `tree.body`
+    alone. Both block callers' sites are absent again."""
+    mut = _scanner_with("        todo: list[ast.AST] = list(self.tree.body)\n",
+                        "        return list(self.tree.body)\n        todo: list[ast.AST] = []\n")
+    files = _local_tree(tmp_path, {"caller_2220a": BLOCK_IF_ELSE_CALLER,
+                                   "caller_2220b": BLOCK_TRY_IMPORT_CALLER})[0]
+    assert _rows_of(mut, files, "caller_2220a", "caller_2220b") == {"caller_2220a": [], "caller_2220b": []}
+
+
+def test_with_the_scope_prune_reverted_a_defs_and_a_classs_import_leak_to_the_module(tmp_path):
+    """Gap 3's defeating input for its weaker fix: a walk that does not stop
+    at a scope. An import in a def, and one in a class body, inside a
+    module-level block become the module's bindings -- the rule-8 control red
+    under it."""
+    mut = _scanner_with("            if isinstance(n, SCOPE_NODES):\n                continue",
+                        "            if False:\n                continue")
+    for body in (BLOCK_DEF_IMPORT, BLOCK_CLASS_IMPORT):
+        p = tmp_path / "shape.py"
+        p.write_text(body)
+        assert mut.ModInfo(p).resolve_head("rc") == "mod_a", body.splitlines()[4]
+
+
+def test_with_the_absolute_unbind_reverted_the_aliased_family_name_is_counted_again(tmp_path):
+    """Gap 2's fix reverted: plain and relative imports unbind the family
+    name, an absolute one does not -- the pre-#2220 reader. On the issue's
+    snippet the stale entry is back and `raise_origins` names this module's
+    class again, exactly as the issue measured it (with no `by_stem`, where
+    #2220's UNKNOWN origin is what would otherwise unread the stale name).
+    A census row needs a lender the stale entry resolves to, so the row is
+    shown on a name BORROWED before it was aliased: both callers get their
+    false rows back."""
+    mut = _scanner_with("                    self.refused_names.pop(nm, None)",
+                        "                    if isinstance(node, ast.Import) or node.level >= 1:\n"
+                        "                        self.refused_names.pop(nm, None)")
+    files = _local_tree(tmp_path, {
+        "foreign": FOREIGN_MODULE, "alias_mod": ABSOLUTE_ALIAS_CALLEE,
+        "borrowed_alias": BORROWED_THEN_ALIASED_CALLEE,
+        "caller_2220_u": RELATIVE_CALLER_UNGUARDED.format(callee="borrowed_alias"),
+        "caller_2220_b": RELATIVE_CALLER_BASE.format(callee="borrowed_alias")})[0]
+    info = mut.build_index(files)[str(tmp_path / "alias_mod.py")]
+    assert info.refused_names == {"Refused": "alias_mod"}, vars(info)
+    assert mut.raise_origins(info, "load_capture") == {"alias_mod"}
+    assert _rows_of(mut, files, "caller_2220_u", "caller_2220_b") == {
+        "caller_2220_u": [(["mod_a"], "candidate-escape", "none")],
+        "caller_2220_b": [(["mod_a"], "covered(base)", "base")]}
+    idx = rss.build_index(files)                                   # shipped: unbound, unread
+    assert idx[str(tmp_path / "borrowed_alias.py")].refused_names == {}
+    assert [s for s in rss.scan(files, idx) if "caller_2220" in s["site"]] == []
+
+
+def _rebound_tree(tmp_path: pathlib.Path) -> list[pathlib.Path]:
+    """Every spelling of a handler over a rebound `.Refused`, each beside the
+    callee whose raise it stands over: `caller_a` is the issue's `import x as
+    Refused`, the rest the relative rebind #2093 planted."""
+    return _local_tree(tmp_path, {
+        "foreign": FOREIGN_MODULE, "as_mod": IMPORT_AS_FAMILY_CALLEE,
+        "alias_late": ABSOLUTE_ALIAS_LATE_SUBCLASS_CALLEE,
+        "late_sub": RELATIVE_LATE_SUBCLASS_CALLEE,
+        "relay": REBOUND_REEXPORTER.format(callee="late_sub"),
+        "caller_a": RELATIVE_CALLER_EXACT.format(callee="as_mod"),
+        "caller_b": RELATIVE_CALLER_EXACT.format(callee="alias_late"),
+        "caller_c": RELATIVE_CALLER_EXACT.format(callee="late_sub"),
+        "caller_d": BORROWED_REBOUND_CALLER.format(callee="late_sub"),
+        "caller_e": REEXPORTED_REBOUND_CALLER.format(callee="late_sub")})[0]
+
+
+def test_with_the_origin_set_to_none_the_rebound_attribute_covers_again(tmp_path):
+    """Gap 1's one-line fix, the one the issue rejected: `refused_origin =
+    None`. `origin_of` returns None, which a handler reads as "module not
+    indexed" and falls back to its stem for, so every `except <mod>.Refused`
+    over a rebound attribute reads the local class again -- the three
+    dotted spellings red as the false covered the issue measured. The
+    borrower and the re-exporter keep no origin under None and read
+    `candidate-escape` by accident of an empty handler origin, not by design."""
+    mut = _scanner_with("                    self.refused_origin = UNKNOWN",
+                        "                    self.refused_origin = None")
+    files = _rebound_tree(tmp_path)
+    got = _rows_of(mut, files, "caller_a", "caller_b", "caller_c", "caller_d", "caller_e")
+    assert got == {
+        "caller_a": [(["as_mod"], "covered(exact)", "exact")],
+        "caller_b": [(["alias_late"], "covered(exact)", "exact")],
+        "caller_c": [(["late_sub"], "covered(exact)", "exact")],
+        "caller_d": [(["late_sub"], "candidate-escape", "exact")],
+        "caller_e": [(["late_sub"], "candidate-escape", "exact")]}, got
+
+
+def test_with_the_sentinel_not_carried_the_direct_module_covers_again(tmp_path):
+    """Gap 1's defeating input for a fix that reads the sentinel off the
+    module the handler names alone: without `ro is UNKNOWN`, `origin_of`
+    looks the sentinel up as a stem, finds nothing, and returns None -- the
+    stem fallback again, for the direct module. The re-exporter under this
+    mutant reads `candidate-escape` by accident of the relay's own stem, not
+    by design; that the sentinel is CARRIED is asserted on `origin_of` in
+    the control above."""
+    mut = _scanner_with("    if ro is UNKNOWN or ro == stem or ro is None:",
+                        "    if ro == stem or ro is None:")
+    files = _rebound_tree(tmp_path)
+    assert _rows_of(mut, files, "caller_c", "caller_e") == {
+        "caller_c": [(["late_sub"], "covered(exact)", "exact")],
+        "caller_e": [(["late_sub"], "candidate-escape", "exact")]}
+    assert mut.origin_of(mut.stem_map(mut.build_index(files)), "late_sub") is None
+
+
+def test_with_the_handlers_unknown_check_reverted_it_reads_exact_over_the_sentinel(tmp_path):
+    """Both handler branches with their UNKNOWN check reverted, each alone:
+    the sentinel reaches the handler's origins and the shape is `exact` -- the
+    local class again, as a value no stem names. Shipped, each is `other`."""
+    files, idx = _local_tree(tmp_path, {"late_sub": RELATIVE_LATE_SUBCLASS_CALLEE,
+                                        "caller_d": BORROWED_REBOUND_CALLER.format(callee="late_sub"),
+                                        "caller_c": RELATIVE_CALLER_EXACT.format(callee="late_sub")})
+    by_stem = rss.stem_map(idx)
+    for old, caller in (("                o = origin_of(by_stem, stem)\n                if o is UNKNOWN:", "caller_c"),
+                        ("                o = origin_of(by_stem, fam)\n                if o is UNKNOWN:", "caller_d")):
+        mut = _scanner_with(old, old.replace("if o is UNKNOWN:", "if False:"))
+        midx = mut.build_index(files)
+        mmod = midx[str(tmp_path / f"{caller}.py")]
+        h = next(n for n in ast.walk(mmod.tree) if isinstance(n, ast.ExceptHandler))
+        assert mut.handler_origins(mmod, mut.stem_map(midx), h) == ({mut.UNKNOWN}, "exact"), caller
+        smod = idx[str(tmp_path / f"{caller}.py")]
+        assert rss.handler_origins(smod, by_stem, next(n for n in ast.walk(smod.tree)
+                                                        if isinstance(n, ast.ExceptHandler))) == (set(), "other"), caller
+
+
+def test_the_trees_own_block_import_is_read(tmp_path):
+    """The one gap here that is live on this tree, pinned to its file:
+    `tools/probes/tpd592_drift_report.py` writes both its imports inside
+    `if __package__:` / `else:`; the later, absolute one is the last binding
+    and the census resolves the names by it. The callee has no family, so
+    this adds no row -- the census is 431 files / 401 rows before and after."""
+    drift = rss.ModInfo(ROOT / "tools" / "probes" / "tpd592_drift_report.py")
+    assert (drift.from_import("diff"), drift.from_import("field_diff")) == (
+        ("tpd592_rerun_compare", "diff"), ("tpd592_rerun_compare", "field_diff")), vars(drift)
