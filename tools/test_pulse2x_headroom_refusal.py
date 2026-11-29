@@ -155,6 +155,157 @@ The pre-saturation `RuntimeError` in `decimator_run` ("recorded pre-saturation
 samples do not produce the output") is an execution error, not a precondition,
 and has a stays-green control here like the ValueError one: exit 1 with its
 traceback.
+
+#1908, A CANDIDATE TRACED AND REFUTED (2026-11-28, origin/main @ e2d1bae7): the
+#1782 census listed this tool because `phrases()` calls `mono_m5a_score.measure`
+under `refusal.Refused` alone while `measure` reaches
+`audio_measure.harmonic_signature` unguarded -- per event, and inside
+`_stage_diagnostics` on the oscillator / mixer / ladder / output stage taps --
+and `InsufficientEvidence` is an `AssertionError`, not a `Refused`. Injected,
+the escape is real and is at exactly that site: an `InsufficientEvidence`
+raised at `score.measure`, and a silent oscillator tap beside a live output,
+both leave as exit 1 with the `audio_measure.InsufficientEvidence` traceback
+(`_stage_diagnostics` <- `harmonic_signature`, "harmonic_signature: silent").
+Through the real CLI it is UNREACHABLE, so the tool is unchanged -- the outcome
+the issue names. 21 command lines were run against the unmodified file
+(tools/probes/pulse2x_headroom_insufficient_evidence_trace.py): zero, the
+smallest non-zero Q15 gain, negative, large, int64-overflowing and non-finite
+`--gains`; both scopes; zero, tiny, negative, large and non-finite
+`--pulse-drive-comp`. None raised either class. What stopped each, read off
+the runs:
+
+  anything that     the chain is serial with ONE mixed source and no noise
+  silences the      (`_voice_patch`: mix (1, 0, 0) -> mixer weights [32768, 0,
+  output            0, 0]; noise 0.0), and `candidate()` applies one gain to
+                    every oscillator of a segment, so a zero gain silences the
+                    oscillator, the mixer, the ladder and the output together
+                    (--gains 0.0 and 1e-9, both Q15 0). A zero, tiny or
+                    negative --pulse-drive-comp silences only the ladder, whose
+                    gain register is 0 (measured: `patch_regs(...)["gain"]` is 0
+                    at each; a negative drive clamps to 0), and the output with
+                    it, while the oscillator and mixer stay live. Either way
+                    `refine_f0` on the OUTPUT slice refuses first
+                    (`mono_m5a_score.py`, `pitch refused:`), before
+                    `_stage_diagnostics` reads a tap, and `Refused` is what the
+                    handler catches: exit 2, "pulse MIDI 84 pitch refused:
+                    silent". Under --scope all the saw segment comes first and
+                    the same gate refuses "saw MIDI 84 pitch refused: silent".
+  a tiny signal     --gains 2e-5 (Q15 1) is NOT silence -- every stage tap is
+  with no pitch     live -- and `refine_f0` -> `dominant_frequency` refuses
+                    "no prominent line in the band": exit 2. The gate is a
+                    pitch estimator, not only a silence check.
+  an inverted or    --gains -0.85 / -1.0 / 2.0 / 100.0 and --pulse-drive-comp
+  overdriven one    1e6: every stage tap measures, exit 0.
+  a non-finite or   --gains nan / inf / 1e15 and --pulse-drive-comp nan / inf
+  overflowing       exit 1 with ValueError / OverflowError out of
+  float             `int(round(...))` in `q15()` and `LadderFx.regs_unclamped`:
+                    an execution error of another class. Recorded; not a
+                    refusal, and not this candidate. `-inf` is not an accepted
+                    input at all: argparse reads it as a flag and exits 2 with
+                    a usage error -- the same status as REFUSED, with no
+                    REFUSED line.
+
+Two routes are closed by construction rather than by a gate. `NonFiniteAudio`
+needs a non-finite sample, and every array `measure` hands an estimator is an
+integer render divided by 32768 (`render_mono_fx` returns int16; the stage
+taps are int64). `harmonic_signature`'s `.require` on the fundamental needs
+fewer than 12 periods in the window, and the frozen M5A / M5B grids hold at
+least 209 (M5B saw MIDI 72, gate 0.6 s) -- a property of the manifest that no
+CLI input moves. `harmonic_signature: no fundamental` needs `f0=None`, and
+both call sites pass `f0=`.
+
+WRONG, THEN RIGHT, in the instruments that produced the above (kept where
+the numbers are read). The trace probe's first outcome parser matched
+exception names ending in `Error` / `Exception` and so could not read
+`audio_measure.InsufficientEvidence` -- the one class it exists to find --
+and reported the injected control as "no traceback parsed"; that control is
+what showed the probe blind, which is what a control is for. Its second draft
+counted `-inf` among the exit-2 rows. And the one-note control below first
+asserted that the four taps are silent TOGETHER or live together: its drive
+rows refuted that -- oscillator and mixer live, ladder and output silent --
+so the gate it pins is the output's silence beside any silent tap, not the
+taps' agreement. Three wrong instruments, each caught by a control or an
+explicit expectation rather than by reading.
+
+WHAT THE #1908 CONTROLS PIN, so the refutation does not outlive its evidence:
+
+  the escape,     an `InsufficientEvidence` at `score.measure`, and the silent
+  injected        oscillator tap beside a live output, still exit 1 with the
+                  traceback and no REFUSED line: the candidate's start-red,
+                  kept committed. Both are TRUE on this tree and are the reason
+                  the gates below carry the weight. Should the handler ever be
+                  widened to `audio_measure.InsufficientEvidence` (as #1976
+                  does for the sibling `measure_mono_pulse_2x`), these two flip
+                  to exit 2 deliberately, in that diff.
+  the gate, on    inside the candidate context `phrases()` itself builds -- its
+  a one-note      own `voice_factory`, `candidate()` and `pulse_drive()` -- no
+  render          accepted (gain, scope, drive) input leaves a stage tap silent
+                  beside a LIVE output; which taps each input silences is
+                  pinned with it. A short render, because the question is
+                  about the stage arrays, not the phrase.
+  the gate, on    the real CLI: --gains 2e-5 is REFUSED by name, exit 2, no
+  the real CLI    report, after the baseline scored. The silenced-gain control
+                  above (#1613) already pins the silent route. About 45 s.
+
+NOT CLAIMED: that those 21 command lines are the whole input space. The
+structural controls carry the claim -- the serial chain, the one mixed source,
+the integer render -- and they assert on the model as it is; a noise source or
+a per-oscillator gain in the pulse patch would leave a silent tap beside a
+live output and redden them before any CLI run.
+
+#2042, THE FOURTH DEFECT, AS MEASURED ON main @ 616b8d63 (2026-11-28): the
+boundary caught refusals, but a number argparse accepts and the engine cannot
+represent was never refused, because `q15` and `LadderFx.regs_unclamped` are
+conversion helpers, not validators. `--gains nan|inf` exited 1 with
+`ValueError` / `OverflowError` from `q15`; `--gains 1e15` exited 1 with numpy's
+`OverflowError` inside `_render_2x`, in `mix` and `phrases` after the baseline
+had scored; `--gains 1e14` was worse -- its Q15 word fits int64, `_render_2x`
+wrapped silently, and every mode exited 0 with a report; `probe --gains 0.80
+nan` measured all 32 points (it reads `gains[0]` alone); and `phrases --gains
+0.85 --pulse-drive-comp <bad>` scored both baselines and exited 0 with the
+multiplier never applied (0.85 is BASE_Q15, so there is no candidate). `main()`
+now calls `_refuse_unrepresentable` before the dispatch.
+
+THE KNOWN ANSWERS, from IEEE arithmetic and the model's own taps:
+
+  not a float64   `g * 32768` is inf for the finite 1e308, before `round`:
+                  a `math.isfinite(g)` guard alone is defeated by it.
+  the int64 bound after `hi * gain >> 15` (|hi| <= 2**15) a sample is at most
+                  |gain|, and the 31-tap convolve sums to `sum(|taps|)` =
+                  53980 times that: |gain| <= (2**63 - 1) // 53980 =
+                  170,866,469,745,364. Tight: 5.214e9 passes, 5.3e9 wraps.
+                  1e14's word, 3.2768e18, is under 2**63 and over the bound:
+                  an int64-fit guard alone is defeated by it, silently.
+  the drive bound `int(round(drive * 0.13 / 0.05 * 65536))` overflows float64
+                  above drive 1.055e303; the preset's 0.75 scales the flag.
+
+WHAT THESE CONTROLS ASSERT, each pinning the message and `BASELINE_LINE not in
+stdout`: 30 non-finite-gain rows and 20 int64 rows across all five modes; 5
+`--pulse-drive-comp` rows at `--gains 0.85`; two rule-8 controls proving, in
+process, that each obvious guard is defeated (the real `_render_2x` returns a
+rail-pinned render for 1e14; the real `regs_unclamped` raises on the preset's
+drive x 1e308); the premise the drive guard rests on (the preset's drive is
+within its reference of 1.0, read from the real preset); and the stays-green
+side -- the gains and multipliers the trace measured pass the guard, and
+through the real `main()` they reach every mode's entry function as parsed.
+
+RED FIRST, on 616b8d63 with the tool unmodified: 56 of the 64 controls fail.
+30 non-finite rows: 29 at exit 1 with the `q15` traceback, `probe --gains 0.80
+nan` at exit 0 (which `main()` reaches only after writing the report). 10
+`1e15` rows: exit 1, in `mix` / `phrases` after "mix gain None:" / the M5A
+baseline line had printed. 10 `1e14` rows: exit 0. 5 drive rows: exit 0.
+`documented_accepted_numbers`: AttributeError, no guard yet. The other 8 pass,
+as they must on any tree (the two rule-8 controls, the premise, and the five
+valid-numbers rows). The ten `1e15` rows were re-pinned after the red run (the
+value's repr); pre-fix they fail at the exit-code assertion, before the
+message is read.
+
+WRONG THEN RIGHT, three times, all in this file's own constants and all caught
+by its controls before the fix was relied on: `q15(1e14)` was written
+3276800000000000 for 3276800000000000000 and the rail-pinned render bounded
+`<= 32767` where `sat16` reaches -32768 (both by the rule-8 control, run green
+on the pre-fix tree), and `repr(1e15)` was written `1e+15` for
+`1000000000000000.0` (by the message pin).
 """
 from __future__ import annotations
 
@@ -512,3 +663,331 @@ def test_unfloored_level_equals_the_retired_floored_expression_on_real_renders(m
     assert len(rows) == 12, "2 gains x 2 presets x 3 notes must each reach the level check"
     assert all(new == old for _, new, old in rows), rows
     assert min(old for _, _, old in rows) > mp.SILENT_DBFS + 30, rows
+
+
+# ---------------------------------------------------------------------------
+# #1908: an estimator InsufficientEvidence beside the Refused-only handler.
+# UNREACHABLE through the CLI (module docstring); these pin the injected escape
+# and the gates that make it so. `measure_pulse2x_headroom.py` is unchanged.
+# ---------------------------------------------------------------------------
+IE_CLASS = "audio_measure.InsufficientEvidence"
+#: Q15 1: the smallest candidate gain that is not digital silence
+SMALLEST_NONZERO_GAIN = "2e-5"
+NO_FUNDAMENTAL_REASON = ("pulse MIDI 84 pitch refused: no fundamental near 1046.5 Hz "
+                         "(no prominent line in the band)")
+#: Q15 of 0.84, a candidate gain that measures on its own
+NEUTRAL_GAIN_Q15 = 27525
+#: the four stage arrays `_stage_diagnostics` reads
+ALL_TAPS = {"oscillator", "mixer", "ladder", "output"}
+LADDER_AND_OUTPUT = {"ladder", "output"}
+#: (Q15 gain, scope, drive multiplier, the stage taps that are silent) -- the
+#: boundary values of every accepted input class the trace ran. A gain silences
+#: the oscillators and so everything after them; a zero/tiny/negative drive
+#: leaves the oscillator and mixer LIVE and silences the ladder (gain register
+#: 0) and with it the output.
+STAGE_TAP_CASES = [
+    pytest.param(0, "rect", None, ALL_TAPS, id="gain 0 silences the rectangles"),
+    pytest.param(0, "all", None, ALL_TAPS, id="gain 0 under scope all"),
+    pytest.param(1, "rect", None, set(), id="the smallest non-zero gain is not silence"),
+    pytest.param(-27853, "rect", None, set(), id="inverted"),
+    pytest.param(65536, "rect", None, set(), id="2x, at the rail"),
+    pytest.param(NEUTRAL_GAIN_Q15, "rect", 0.0, LADDER_AND_OUTPUT, id="drive 0"),
+    pytest.param(NEUTRAL_GAIN_Q15, "rect", 1e-9, LADDER_AND_OUTPUT, id="drive 1e-9"),
+    pytest.param(NEUTRAL_GAIN_Q15, "rect", -1.0, LADDER_AND_OUTPUT, id="negative drive"),
+    pytest.param(NEUTRAL_GAIN_Q15, "rect", 1e6, set(), id="drive 1e6"),
+]
+
+
+def _stage_taps_silent(gain_q15: int, scope: str, drive_comp) -> tuple[dict, dict]:
+    """Per stage tap (`oscillator`, `mixer`, `ladder`, `output`): digitally
+    silent over the window `measure` analyses? -- for one held M5A pulse note
+    (MIDI 84, gate 0.6 s) rendered inside the candidate context `phrases()`
+    itself builds.
+
+    `score.measure` is replaced by a recorder and the real `phrases()` loop is
+    run, so its own `voice_factory`, `candidate()` and `pulse_drive()` are the
+    active contexts and nothing about the voice is restated here. The baseline
+    call answers an empty score, which is all `phrases()` reads of it; the
+    first candidate's taps are kept and the loop is stopped there. Returns
+    (baseline taps, candidate taps)."""
+    import measure_pulse2x_headroom as mph
+    import mono_m5a_score as score
+
+    # the base patch only: `_patch_for_wave` is itself what `pulse_drive()`
+    # replaces, so it has to be called from inside the context (first draft
+    # called it here, rendered every drive case at the as-built 0.75 and the
+    # three drive rows came out live against the real CLI's "silent")
+    base = score._voice_patch(score.load_reference("M5A").manifest)
+
+    class _Stop(Exception):
+        pass
+
+    calls = []
+
+    def _record(**kw):
+        voice = kw["voice_factory"]()
+        patch = score._patch_for_wave(base, "pulse")
+        pcm = score.vf.render_mono_fx([(0.0, 84, 0.6, {**patch, "gate": 0.6})], 0.6, voice)
+        calls.append((voice.trace, pcm))
+        if len(calls) == 2:                      # the first candidate: M5A at the gain under test
+            raise _Stop
+        return {"metrics": {}, "event_diagnostics": []}
+
+    real, score.measure = score.measure, _record
+    try:
+        with pytest.raises(_Stop):
+            mph.phrases([gain_q15 / 32768], scope, drive_comp)
+    finally:
+        score.measure = real
+    assert len(calls) == 2, "the recorder saw the baseline and one candidate"
+    a, b = int(0.12 * score.SR), int((0.6 - 0.08) * score.SR)       # measure's own window
+    return [{name: not np.count_nonzero(np.asarray(x)[a:b])
+             for name, x in zip(("oscillator", "mixer", "ladder", "output"),
+                                (tr["osc"][0], tr["mixed"], tr["ladder"], pcm))}
+            for tr, pcm in calls]
+
+
+@pytest.mark.parametrize("gain_q15, scope, drive_comp, silent_taps", STAGE_TAP_CASES)
+def test_1908_no_accepted_input_leaves_a_stage_tap_silent_beside_a_live_output(gain_q15, scope, drive_comp, silent_taps):
+    baseline, candidate = _stage_taps_silent(gain_q15, scope, drive_comp)
+    assert not any(baseline.values()), ("the as-built voice is live on every tap; "
+                                        "a silent baseline did not reach the candidate", baseline)
+    silent = {name for name, is_silent in candidate.items() if is_silent}
+    assert silent == set(silent_taps), candidate
+    # THE GATE. `_stage_diagnostics` is reached only after `refine_f0` accepted
+    # the OUTPUT, so a silent ladder or oscillator tap is harmless while the
+    # output is silent with it; a silent tap beside a LIVE output is the one
+    # input that reaches `harmonic_signature: silent` past `refine_f0`.
+    assert not silent or "output" in silent, candidate
+
+
+@pytest.mark.parametrize("drive_comp", [0.0, 1e-9, -1.0])
+def test_1908_a_silencing_drive_is_a_zero_ladder_gain_register(drive_comp):
+    import measure_pulse2x_headroom as mph
+    import mono_m5a_score as score
+
+    base = score._voice_patch(score.load_reference("M5A").manifest)
+    with mph.pulse_drive(drive_comp):
+        regs = score.vf.VoiceFx.patch_regs(**score._patch_for_wave(base, "pulse"))
+    assert regs["gain"] == 0, regs
+
+
+def test_1908_injected_insufficient_evidence_at_score_measure_still_exits_1(tmp_path):
+    out = tmp_path / "phrases.json"
+    p = _run_patched(["phrases", "--gains", "0.84", "--out", str(out)],
+                     "import audio_measure as am\n"
+                     "import mono_m5a_score as score\n"
+                     "def _measure(**kw):\n"
+                     "    raise am.InsufficientEvidence('injected: insufficient evidence at score.measure')\n"
+                     "score.measure = _measure\n")
+    assert p.returncode == exit_contract.FAIL, (p.returncode, p.stdout[-200:], p.stderr[-400:])
+    assert "Traceback" in p.stderr, p.stderr[-400:]
+    assert f"{IE_CLASS}: injected: insufficient evidence at score.measure" in p.stderr, p.stderr[-400:]
+    assert "REFUSED" not in p.stdout, "this handler catches refusal.Refused alone; that is the #1908 pin"
+    assert not out.exists()
+
+
+def test_1908_injected_silent_oscillator_tap_beside_a_live_output_exits_1_at_the_census_site(tmp_path):
+    """The one route to the census site: `trace["osc"][0]` is zeroed after every
+    render while the output stays live, which no command line can do."""
+    out = tmp_path / "phrases.json"
+    p = _run_patched(["phrases", "--gains", "0.84", "--out", str(out)],
+                     "import numpy as np\n"
+                     "import mono_m5a_score as score\n"
+                     "_render = score.vf.render_mono_fx\n"
+                     "def _silent_tap(seq, dur, voice=None, host=None):\n"
+                     "    pcm = _render(seq, dur, voice, host)\n"
+                     "    voice.trace['osc'][0] = np.zeros_like(voice.trace['osc'][0])\n"
+                     "    return pcm\n"
+                     "score.vf.render_mono_fx = _silent_tap\n")
+    assert p.returncode == exit_contract.FAIL, (p.returncode, p.stdout[-200:], p.stderr[-400:])
+    assert "Traceback" in p.stderr, p.stderr[-400:]
+    assert f"{IE_CLASS}: harmonic_signature: silent" in p.stderr, p.stderr[-400:]
+    assert "in _stage_diagnostics" in p.stderr and "in harmonic_signature" in p.stderr, p.stderr[-600:]
+    assert "REFUSED" not in p.stdout and not out.exists()
+
+
+def test_1908_smallest_non_zero_gain_is_refused_by_the_pitch_estimator(tmp_path):
+    """The real CLI, on the input nearest the census's suspected cause (a small
+    gain): not silent, so not the silence gate -- `refine_f0` finds no
+    fundamental, and that refusal is a `Refused`."""
+    out = tmp_path / "phrases.json"
+    p = _cli("phrases", "--gains", SMALLEST_NONZERO_GAIN, "--out", str(out))
+    _assert_refused(p, NO_FUNDAMENTAL_REASON, out)
+    assert BASELINE_LINE in p.stdout and "wrote" not in p.stdout, p.stdout[-200:]
+
+
+# ---------------------------------------------------------------------------
+# #2042: a number argparse accepts but the engine cannot represent is REFUSED
+# at the CLI boundary, before any mode renders
+# ---------------------------------------------------------------------------
+ALL_MODES = ("decimator", "fine", "mix", "phrases", "probe")
+NON_FINITE_GAIN = "not a finite Q1.15 substep gain"
+#: `--gains` values whose `g * 32768` is not a float64: the IEEE specials
+#: argparse's `type=float` reads, and the finite 1e308 whose product overflows
+#: BEFORE `round` -- the rule-8 input for a `math.isfinite(g)` guard. `-inf`
+#: reaches `main()` only in `=` syntax (two tokens: argparse reads a flag).
+NON_FINITE_GAINS = [
+    (["--gains", "nan"], "--gains[0] nan"),
+    (["--gains", "inf"], "--gains[0] inf"),
+    (["--gains=-inf"], "--gains[0] -inf"),
+    (["--gains", "1e308"], "--gains[0] 1e+308"),
+    (["--gains=-1e308"], "--gains[0] -1e+308"),
+    (["--gains", "0.80", "nan"], "--gains[1] nan"),     # trailing: `probe` reads gains[0] alone
+]
+#: `--gains` values with a finite Q15 word beyond the decimator's int64 range.
+#: 1e15's word leaves int64 outright (numpy raises); 1e14's word FITS int64 and
+#: wraps silently inside `_render_2x` -- the rule-8 input for an int64-fit guard.
+WRAPPING_GAINS = [
+    (["--gains", "1e15"], "--gains[0] 1000000000000000.0", 32768000000000000000),
+    (["--gains=-1e15"], "--gains[0] -1000000000000000.0", -32768000000000000000),
+    (["--gains", "1e14"], "--gains[0] 100000000000000.0", 3276800000000000000),
+    (["--gains=-1e14"], "--gains[0] -100000000000000.0", -3276800000000000000),
+]
+NOT_FINITE_DRIVE = "not a finite ladder-drive multiplier"
+OVERFLOWING_DRIVE = "the ladder's drive-to-gain conversion overflows float64"
+#: `--pulse-drive-comp` values the ladder cannot convert: the IEEE specials,
+#: and the finite 1e308 whose `drive * vpu / VT2 * 65536` overflows float64
+#: before `int(round(.))` -- the rule-8 input for a `math.isfinite(d)` guard.
+BAD_DRIVE_COMP = [
+    (["--pulse-drive-comp", "nan"], f"--pulse-drive-comp nan: {NOT_FINITE_DRIVE}"),
+    (["--pulse-drive-comp", "inf"], f"--pulse-drive-comp inf: {NOT_FINITE_DRIVE}"),
+    (["--pulse-drive-comp=-inf"], f"--pulse-drive-comp -inf: {NOT_FINITE_DRIVE}"),
+    (["--pulse-drive-comp", "1e308"], f"--pulse-drive-comp 1e+308: {OVERFLOWING_DRIVE}"),
+    (["--pulse-drive-comp=-1e308"], f"--pulse-drive-comp -1e+308: {OVERFLOWING_DRIVE}"),
+]
+ACCEPTED_GAINS = [-1.0, -0.85, 0.0, 2e-5, 0.80, 0.84, 0.85, 2.0, 100.0]
+ACCEPTED_DRIVE_COMP = [-1.0, 0.0, 1e-9, 1e6]
+
+
+def _token(argv: list[str]) -> str:
+    """The number a one-flag argv tail carries, whichever syntax it used."""
+    return argv[-1].split("=", 1)[-1]
+
+
+def _decimator_limit() -> int:
+    """The largest |Q15 substep gain| `voice_fx._render_2x` applies without
+    wrapping signed int64, from the model's taps and none of the guard's text:
+    after `hi * gain >> 15` (|hi| <= 2**15) a sample is at most |gain|, and the
+    31-tap `np.convolve` sums to `sum(|taps|)` times that."""
+    import measure_pulse2x_headroom                     # noqa: F401  puts model/ on sys.path
+    import voice_fx as vf
+
+    return ((1 << 63) - 1) // int(np.abs(vf._DECIM2_TAPS).sum())
+
+
+@pytest.mark.parametrize("mode", ALL_MODES)
+@pytest.mark.parametrize("argv, named", NON_FINITE_GAINS, ids=[named for _, named in NON_FINITE_GAINS])
+def test_non_finite_gain_exits_refused_2_before_any_mode_renders(tmp_path, mode, argv, named):
+    out = tmp_path / "out.json"
+    p = _cli(mode, *argv, "--out", str(out))
+    _assert_refused(p, f"{named}: {NON_FINITE_GAIN}", out)
+    assert BASELINE_LINE not in p.stdout, "the guard sits before the dispatch, not inside a mode"
+
+
+@pytest.mark.parametrize("mode", ALL_MODES)
+@pytest.mark.parametrize("argv, shown, word", WRAPPING_GAINS, ids=[_token(a) for a, _, _ in WRAPPING_GAINS])
+def test_int64_wrapping_gain_exits_refused_2_before_any_mode_renders(tmp_path, mode, argv, shown, word):
+    limit = _decimator_limit()
+    assert abs(word) > limit, "not an adversary: this word is inside the no-wrap range"
+    out = tmp_path / "out.json"
+    p = _cli(mode, *argv, "--out", str(out))
+    _assert_refused(p, f"{shown}: Q15 {word} is beyond the decimator's int64 range (+/-{limit})", out)
+    assert BASELINE_LINE not in p.stdout, "the guard sits before the dispatch, not inside a mode"
+
+
+def test_each_obvious_gain_guard_is_defeated_by_a_committed_adversary():
+    """Rule 8, in-process. `math.isfinite(g)` alone lets 1e308 through: it is
+    finite, and `g * 32768` is inf before `round` sees it. An int64-fit check
+    alone lets 1e14 through: its word is below 2**63, and the real `_render_2x`
+    then returns a Q1.15 render from WRAPPED arithmetic -- no exception, a
+    number where nothing was measured. Both words are inside the committed
+    bound; 1e15's is the one numpy itself refuses."""
+    import measure_pulse2x_headroom as mph
+    import voice_fx as vf
+
+    assert math.isfinite(1e308) and not math.isfinite(1e308 * 32768)
+    assert mph.q15(1e15) == 32768000000000000000 >= (1 << 63)
+    limit = _decimator_limit()
+    assert mph.q15(1e14) == 3276800000000000000 < (1 << 63)
+    assert mph.q15(1e14) > limit > mph.q15(5.214e9), (limit, "tight: the next gain wraps")
+    o = vf.OscFx("square")
+    with mph._gain("square", mph.q15(1e14)):
+        y, _, _ = vf._render_2x(o, 64, vf.phase_inc(vf.note_hz(84.0)), np.zeros(30, dtype=np.int64), 0)
+    assert len(y) == 64 and np.max(np.abs(y)) == 32768, "it rendered: the wrap is silent"
+
+
+@pytest.mark.parametrize("argv, reason", BAD_DRIVE_COMP, ids=[_token(a) for a, _ in BAD_DRIVE_COMP])
+def test_unconvertible_pulse_drive_comp_exits_refused_2_before_any_render(tmp_path, argv, reason):
+    """`--gains 0.85` is BASE_Q15, so `phrases` keeps no candidate and never
+    enters `pulse_drive`: on the pre-fix tree these rows scored both baseline
+    phrases and exited 0, the multiplier never applied."""
+    out = tmp_path / "phrases.json"
+    p = _cli("phrases", "--gains", "0.85", *argv, "--out", str(out))
+    _assert_refused(p, reason, out)
+    assert BASELINE_LINE not in p.stdout, "the guard sits before the dispatch, not inside a mode"
+
+
+def test_the_finite_drive_adversary_overflows_inside_the_real_ladder_conversion():
+    """Rule 8 for `--pulse-drive-comp`: `math.isfinite(1e308)` is True, yet the
+    real `LadderFx.regs_unclamped` overflows float64 on it -- along the path
+    the phrases run takes, the preset's own drive scaled by the multiplier --
+    while the overdrive the trace measured (1e6) converts."""
+    import measure_pulse2x_headroom as mph
+    import mono_m5a_score as score
+    import voice_fx as vf
+
+    assert math.isfinite(1e308)
+    preset = score._voice_patch(score.load_reference("M5A").manifest)["drive"]
+    lad = vf.LadderFx(**vf.LADDER_CFG)
+    for drive in (1e308, preset * 1e308):
+        with pytest.raises(OverflowError):
+            lad.regs_unclamped(0.0, drive)
+    with pytest.raises(ValueError):
+        lad.regs_unclamped(0.0, math.nan)
+    assert mph.q15(0.85) == mph.BASE_Q15, "`phrases --gains 0.85` keeps no candidate"
+
+
+def test_phrases_preset_drive_is_within_the_guard_s_reference():
+    """The guard converts `--pulse-drive-comp` as if it were the drive itself.
+    `phrases` scales the preset's drive by the multiplier, so a preset drive
+    above the reference (1.0) would open a gap above ~1e303 -- narrow, and no
+    physical multiplier, but a premise the guard rests on: read from the real
+    preset, not assumed."""
+    import mono_m5a_score as score
+
+    drive = score._voice_patch(score.load_reference("M5A").manifest)["drive"]
+    assert 0.0 <= drive <= 1.0, (drive, "raise the guard's reference drive with the preset")
+
+
+def test_documented_accepted_numbers_pass_the_cli_guard():
+    """The gains the trace measured on main (ordinary, overdriven, inverted)
+    and every `--pulse-drive-comp` it measured pass the guard, together and
+    each alone -- including the two that must still REACH a downstream
+    refusal (`0.0` silences, `2e-5` is one Q15 step) rather than stop here."""
+    import measure_pulse2x_headroom as mph
+
+    for d in (None, *ACCEPTED_DRIVE_COMP):
+        mph._refuse_unrepresentable(ACCEPTED_GAINS, d)
+        for g in ACCEPTED_GAINS:
+            mph._refuse_unrepresentable([g], d)
+
+
+@pytest.mark.parametrize("mode", ALL_MODES)
+def test_valid_numbers_reach_every_mode_unchanged(tmp_path, mode):
+    """Through the real `main()`, with only the mode's entry function replaced
+    by a recorder: the accepted gains pass the guard and arrive as parsed --
+    not clamped, dropped or reordered -- and `phrases` receives its drive
+    multiplier as parsed. (0.85 is BASE_Q15; `mix` and `phrases` filter it on
+    their own, as before the guard.)"""
+    out = tmp_path / "out.json"
+    parsed = [-1.0, -0.85, 0.80, 0.85, 0.84, 2.0, 100.0]
+    entry = MODE_ENTRY.get(mode, "phrases")
+    p = _run_patched([mode, "--gains", *map(str, parsed), "--pulse-drive-comp", "1e6", "--out", str(out)],
+                     f"mph.{entry} = lambda *a, **kw: {{'args': [list(x) if isinstance(x, list) else x for x in a]}}")
+    assert p.returncode == exit_contract.PASS, (p.returncode, p.stdout[-300:], p.stderr[-400:])
+    assert not _refused_lines(p.stdout) and "Traceback" not in p.stderr, (p.stdout[-300:], p.stderr[-400:])
+    kept = [-1.0, -0.85, 0.80, 0.84, 2.0, 100.0]
+    assert json.loads(out.read_text())["results"]["args"] == {
+        "decimator": [parsed], "fine": [parsed], "probe": [-1.0],
+        "mix": [kept, "rect"], "phrases": [kept, "rect", 1e6]}[mode]
