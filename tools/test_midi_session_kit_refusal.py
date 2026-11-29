@@ -10,7 +10,9 @@ control in this file, before the fix): `fpga/midi_session.py main` builds
 constructor reads the image's kit (`uart_host.image_kit`) and its sound table
 (`uart_host.image_sound_presets`), and each raises `drums_fx.KitRefused` when
 `fpga/release/r1-kit.json` no longer hashes to R1's frozen values. KitRefused
-is a RuntimeError, not a Refused, so no handler matched: the refusal left the
+was a bare RuntimeError, so no handler matched (it is on refusal.Refused since
+#2337; the construction's handler still names it, which is harmless and
+greppable). The refusal left the
 process as exit 1 with a traceback -- REFUSED rendered as FAIL, the inversion
 tools/exit_contract.py exists to prevent (#804), and the class of #1160,
 #1162, #1183 and #1569. `fpga/verify_live_midi.py` has the same construction
@@ -294,11 +296,14 @@ def _oracle_reason(monkeypatch, kit_file: pathlib.Path, what: str) -> str:
 # ---------------------------------------------------------------------------
 # the class relations the fix rests on
 # ---------------------------------------------------------------------------
-def test_kit_refusals_are_not_refused_by_class():
-    """Why `except uh.Refused` at the construction could not have been enough,
-    and why the handler names each class rather than a base."""
-    assert issubclass(dx.KitRefused, RuntimeError)
-    assert not issubclass(dx.KitRefused, refusal.Refused)
+def test_kit_refusals_are_refused_by_class():
+    """#2337 re-based KitRefused on refusal.Refused, keeping RuntimeError, so
+    `except uh.Refused` at the construction catches it now and the handler's
+    explicit `dx.KitRefused` leg is greppability, not necessity. Until then it
+    was a bare RuntimeError and only the named leg could catch it; the
+    plain-RuntimeError controls below still hold, because a handler that
+    names KitRefused catches neither its base nor Exception."""
+    assert issubclass(dx.KitRefused, (RuntimeError, refusal.Refused))
     for klass in (uh.Refused, r1c.Refused):
         assert issubclass(klass, refusal.Refused), klass
 
