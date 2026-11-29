@@ -886,7 +886,7 @@ def main(argv=None) -> int:
             print("REFUSED: no locks to check")
             return 2
         return 0
-    if a.changed:
+    if a.changed is not None:
         return cmd_changed(a.changed)
     if a.inject:
         return cmd_inject(a.inject)
