@@ -55,12 +55,16 @@ import math
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "audition"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_REFUSAL_TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools")
+if _REFUSAL_TOOLS not in sys.path:
+    sys.path.append(_REFUSAL_TOOLS)
 import numpy as np
 from dsp import SR, PHASE_BITS, PHASE_MASK, phase_inc
 from fixed import LadderFx, sat, usat
 from voice_fx import LADDER_CFG, VOL_REF
 import modal_fixed
 from modal_fixed import ModalFx, RAW, BP, HP, pole_regs
+import refusal  # noqa: E402
 
 # ---- sizes (contract 15.1) ----------------------------------------------------
 N_STOPS, N_ENV, N_PATH, N_MODES, N_NUMS, N_OSC = 11, 18, 23, 16, 11, 6
@@ -1113,7 +1117,7 @@ PROV_SCHEMA_NAMES = ("PROV_DERIVED", "PROV_MEASURED", "PROV_INFERRED", "PROV_FIT
                      "PROV_SCHEMA_NAMES", "PROVENANCE")
 
 
-class UntaggedConstant(LookupError):
+class UntaggedConstant(refusal.Refused, LookupError):
     """Asked for the provenance of a constant that has none.
 
     REFUSED, not a default: a constant with no record is exactly the case this
@@ -1901,7 +1905,7 @@ def kit_808() -> list:
 KIT808_REV11_SHA256 = "a43fe2a7d596a417ae3c9949fe43f94cc8e64482f7cac6ede5bc271009a5ff19"
 
 
-class KitRefused(RuntimeError):
+class KitRefused(refusal.Refused, RuntimeError):
     """A frozen kit no longer reproduces the image it is frozen against."""
 
 

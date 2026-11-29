@@ -543,37 +543,39 @@ def test_each_rebased_refusal_on_the_tree_is_on_both_bases_at_runtime():
     root = cb.repo_root()
     script = r'''
 import builtins, importlib, sys
-sys.path.insert(0, "tools")
+for d in %(dirs)r:
+    sys.path.insert(0, d)
 import refusal
-for mod, cls, base in %(cases)r:
+for mod, cls, base, args in %(cases)r:
     C = getattr(importlib.import_module(mod), cls)
     B = getattr(builtins, base)
     assert issubclass(C, refusal.Refused), (mod, cls, C.__mro__)
     assert issubclass(C, B), (mod, cls, C.__mro__)
     try:
-        raise C("probe")
+        raise C(*args)
     except B as exc:
         assert isinstance(exc, refusal.Refused)
     try:
-        raise C("probe")
+        raise C(*args)
     except refusal.Refused as exc:
         assert isinstance(exc, B)
 print("RUNTIME-OK")
 '''
-    cases = [("coremidi_input", "MidiPortRefused", "Exception"),
-             ("verify_rolling_playback", "UnwrapRefused", "RuntimeError"),
-             ("drums_fx", "KitRefused", "RuntimeError"),
-             ("drums_fx", "UntaggedConstant", "LookupError"),
-             ("moog_probe", "ScanRefused", "Exception"),
-             ("rig_qualification", "RigRefusal", "AssertionError"),
-             ("area_provenance", "ControlRefused", "Exception"),
-             ("inject_manifest_defects", "ControlRefused", "Exception"),
-             ("measure_conga_body_spread", "InventoryRefused", "Exception"),
-             ("estimator_refusal_census", "PreconditionRefused", "Exception"),
-             ("estimator_defects", "ProseNeedsRefused", "Exception")]
-    for d in ("fpga", "model", "pnr/orfs", "tools", "tools/probes"):
-        sys.path.insert(0, str(root / d))
-    r = subprocess.run([sys.executable, "-c", script % {"cases": cases}], cwd=root,
+    # (module, class, the base it kept, constructor args): two carry a payload
+    # their __init__ requires, so the raise is built the way their sites build it
+    cases = [("coremidi_input", "MidiPortRefused", "Exception", ("probe",)),
+             ("verify_rolling_playback", "UnwrapRefused", "RuntimeError", ("probe",)),
+             ("drums_fx", "KitRefused", "RuntimeError", ("probe",)),
+             ("drums_fx", "UntaggedConstant", "LookupError", ("probe",)),
+             ("moog_probe", "ScanRefused", "Exception", ("probe", [])),
+             ("rig_qualification", "RigRefusal", "AssertionError", ("probe",)),
+             ("area_provenance", "ControlRefused", "Exception", ("probe",)),
+             ("inject_manifest_defects", "ControlRefused", "Exception", ("probe",)),
+             ("measure_conga_body_spread", "InventoryRefused", "Exception", (["a.wav"],)),
+             ("estimator_refusal_census", "PreconditionRefused", "Exception", ("probe",)),
+             ("estimator_defects", "ProseNeedsRefused", "Exception", ("probe",))]
+    dirs = [str(root / d) for d in ("fpga", "model", "pnr/orfs", "tools", "tools/probes")]
+    r = subprocess.run([sys.executable, "-c", script % {"cases": cases, "dirs": dirs}], cwd=root,
                        capture_output=True, text=True, timeout=600)
     assert r.returncode == 0 and "RUNTIME-OK" in r.stdout, (r.stdout, r.stderr)
 

@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import pathlib
 import platform
 import sys
 import threading
@@ -50,8 +51,12 @@ import time
 from collections import deque
 from dataclasses import dataclass
 
+_REFUSAL_TOOLS = str(pathlib.Path(__file__).resolve().parents[1] / "tools")
+if _REFUSAL_TOOLS not in sys.path:
+    sys.path.append(_REFUSAL_TOOLS)
+import refusal  # noqa: E402
 
-class MidiPortRefused(Exception):
+class MidiPortRefused(refusal.Refused, Exception):
     """The requested MIDI input cannot be opened (REFUSED, not an error in a run)."""
 
 

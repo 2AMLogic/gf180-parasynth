@@ -93,6 +93,10 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
+if str(ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tools"))
+
+import refusal  # noqa: E402
 
 OK_EXIT, EXPECTATION_UNMET, REFUSED_EXIT = 0, 1, 2
 
@@ -347,7 +351,7 @@ RATIO_CLAIM = re.compile(r"die / synth cell area = [0-9]")
 RATIO_TEXT = "die / synth cell area = <value>"
 
 
-class ControlRefused(Exception):
+class ControlRefused(refusal.Refused, Exception):
     """Nothing was measured. Distinct from both a pass and a failure."""
 
 
