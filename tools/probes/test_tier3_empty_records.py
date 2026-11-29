@@ -164,7 +164,7 @@ def test_census_reconciles_against_known_tier3_set():
     table = ROOT / "docs/tier3-empty-records.md"
     assert table.is_file(), "missing tier-3 disposition table"
     paths = re.findall(r"^\| `([^`]+\.py)` · ", table.read_text(), re.M)
-    assert len(paths) == len(set(paths)) == 51, "expected one disposition per audited path"
+    assert len(paths) == len(set(paths)) == 54, "expected one disposition per audited path"
     historical = "fpga/testdata/mutate_pnr_report.py"  # 'if bad:' became 'if survivors:'
     current = non_gated | {path for path, _ in tests}
     assert historical not in current
@@ -350,6 +350,20 @@ def test_unreachable_refusals_and_constant_populations_hold(tmp_path, monkeypatc
     assert len(ctr.dx.SOUND_NAMES) == 16
     assert ctr.owned_addresses_check("50", "50") == {"stray": {}, "status": "PASS"}
 
+    # tools/cymbal_vca_clip.py: constant control tuples; targets() refuses empty artifacts
+    import cymbal_vca_clip as cvc
+    assert len(cvc.PROPERTIES) == 10
+    assert len(cvc.DEFECTS) == 6
+    assert len(cvc.BLIND_BY_CONSTRUCTION) == 2
+    empty_mo = tmp_path / "empty_m_origin.json"
+    empty_mo.write_text(json.dumps({"gap": {"window": cvc.T_RHO_WINDOW, "bands": {"M": {}}}}))
+    with pytest.raises(cvc.Refused, match="chain_bound_db"):
+        cvc.targets(low_tail=tmp_path / "absent_lt.json", m_origin=empty_mo)
+    empty_lt = tmp_path / "empty_low_tail.json"
+    empty_lt.write_text(json.dumps({"windows": {}}))
+    with pytest.raises(cvc.Refused, match="carries no Fischer"):
+        cvc.targets(low_tail=empty_lt, m_origin=tmp_path / "absent_mo.json")
+
     # tools/deadline_binding_probe.py: classify() returns 2 (NO VERDICT) on empty trace
     import deadline_binding_probe as dbp
     assert dbp.classify("refused", [], [], False)[0] == 2
@@ -469,3 +483,23 @@ def test_unreachable_refusals_and_constant_populations_hold(tmp_path, monkeypatc
     import test_setup_ci_verilator as tscv
     ok_v, why_v = tscv._pulse2x_step_set_gated({"steps": []})
     assert not ok_v and "vacuous" in why_v
+
+    # tools/test_refusal_exit_shape_scan.py: all regex hits are inside string literals
+    bad_names = {"fails", "failures", "bad", "errors", "reds", "mismatches",
+                 "problems", "defects", "violations"}
+    scan_tree = ast.parse((ROOT / "tools/test_refusal_exit_shape_scan.py").read_text())
+    scan_if_names = [
+        n.id for node in ast.walk(scan_tree) if isinstance(node, ast.If)
+        for n in ast.walk(node.test) if isinstance(n, ast.Name) and n.id in bad_names
+    ]
+    assert scan_if_names == []
+
+    # tools/test_rs_guard_band_refusal.py: only `if bad ...` is `_float32_corpus`'s fixture param
+    rs_tree = ast.parse((ROOT / "tools/test_rs_guard_band_refusal.py").read_text())
+    rs_bad_funcs = [
+        fn.name for fn in ast.walk(rs_tree) if isinstance(fn, ast.FunctionDef)
+        if any(isinstance(node, ast.If) and any(
+            isinstance(n, ast.Name) and n.id in bad_names for n in ast.walk(node.test))
+            for node in ast.walk(fn))
+    ]
+    assert rs_bad_funcs == ["_float32_corpus"]
