@@ -226,7 +226,8 @@ def test_a_missing_injection_point_keeps_its_own_distinct_refusal(
     root = _tree(tmp_path, test_holdout=_green_then_red("CLEAN_OFF"))
     target = root / "tools/holdout.py"
     text = target.read_text()
-    needle = '    if _git("diff", "--name-only", "HEAD", "--", rel).strip():'
+    needle = ('    if _git_strict("diff", "--name-only", "HEAD", "--", rel)'
+              '.strip():')
     assert needle in text  # the pattern this control injects against
     target.write_text(text.replace(needle, "    if True:"))
     rc, out = _probe(monkeypatch, capsys, root)
