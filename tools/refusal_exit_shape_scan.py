@@ -23,6 +23,14 @@ Two shapes reach it, and both are scanned here:
                   the label and the status disagree in one statement.  The
                   issue's scan looked for the first shape only and found 22
                   sites; this shape adds 25 more that no scan had listed.
+                  WRONG BEFORE IT WAS RIGHT (#2341): both forms are named
+                  here, but the scan read this shape under `ast.Raise` only,
+                  so the one `sys.exit(...)` STATEMENT in the tree
+                  (pnr/shuttle/collect-evidence.py) was never read -- by this
+                  scan or by the one before it.  A bare statement is read
+                  now, through the exit-call reader only (a bare
+                  `SystemExit("...")` is not an exit), and the self-control
+                  plants one.
 
 A hit is a SHAPE match, never a verdict.  A site is this defect only if its
 `REFUSED` is reached by a PRECONDITION failing; if a control MEASURED a
@@ -92,7 +100,8 @@ PRECONDITIONS, ASSERTED AT THE POINT OF USE, REFUSED (exit 2) WHEN UNMET:
     a scan over the whole one;
   * `tools/exit_contract.py` must parse and declare NO_EVIDENCE as a set of
     ints; the statuses are read from it, never retyped here;
-  * the scanner must find a planted `print("REFUSED ..."); return 1` and must
+  * the scanner must find a planted `print("REFUSED ..."); return 1`, must
+    find a planted bare `sys.exit("REFUSED ...")` statement (#2341), and must
     NOT find the planted `return REFUSED` shape, in the same process, before
     it answers about the tree.  WRONG BEFORE IT WAS RIGHT, twice: the issue's
     scan first iterated `ast.walk()`, which is breadth-first, so it visited
@@ -151,6 +160,12 @@ def main(ok):
         print("REFUSED: the measurement's own controls do not pass")
         return REFUSED
     return 0
+'''
+# the bare-statement form of shape 2 (pnr/shuttle/collect-evidence.py:111 on
+# origin/main @ ee70addf), which the scan read only as a `raise` until #2341
+CONTROL_SYSEXIT = '''
+def main(run):
+    sys.exit(f"REFUSED: no step under {run} yielded metrics")
 '''
 
 
@@ -317,6 +332,21 @@ def _is_exit_stmt(st: ast.stmt) -> bool:
     if isinstance(st, ast.Expr) and isinstance(st.value, ast.Call):
         return _exit_call_argv(st.value) is not None
     return False
+
+
+def _shape2_call(st: ast.stmt):
+    """(call, readers) for the statements shape 2 reads: `raise SystemExit("...")`
+    -- both readers -- or a bare `sys.exit(...)` / `exit(...)` STATEMENT, which
+    reads through the exit-call reader only: a bare `SystemExit("...")` builds
+    and discards, it is not an exit.  (None, ()) for any other statement.  The
+    bare statement was unread until #2341, so the one such site in the tree --
+    `sys.exit(f"REFUSED: ...")` in pnr/shuttle/collect-evidence.py -- was
+    invisible to this scan while its docstring named the form."""
+    if isinstance(st, ast.Raise) and isinstance(st.exc, ast.Call):
+        return st.exc, (_systemexit_argv, _exit_call_argv)
+    if isinstance(st, ast.Expr) and isinstance(st.value, ast.Call):
+        return st.value, (_exit_call_argv,)
+    return None, ()
 
 
 def _argv_status(argv, env: _Env) -> int | None:
@@ -537,14 +567,15 @@ def scan_source(source: str, contract: dict[str, int], no_evidence: frozenset[in
     def walk(stmts: list, func: str, chain: list) -> None:
         for i, st in enumerate(stmts):
             line = st.lineno
-            # shape 2: SystemExit / sys.exit carrying a REFUSED string
-            if isinstance(st, ast.Raise) and isinstance(st.exc, ast.Call):
-                for argv_of in (_systemexit_argv, _exit_call_argv):
-                    argv = argv_of(st.exc)
-                    if argv and _leads_with_label(argv[0]):
-                        hits.append(dict(file=filename, func=func, line=line,
-                                         shape="systemexit-str", status=1,
-                                         label=_label_text(argv[0]).strip()))
+            # shape 2: SystemExit / sys.exit carrying a REFUSED string, as a
+            # raise or as a bare sys.exit(...) statement
+            call, readers = _shape2_call(st)
+            for argv_of in readers:
+                argv = argv_of(call)
+                if argv and _leads_with_label(argv[0]):
+                    hits.append(dict(file=filename, func=func, line=line,
+                                     shape="systemexit-str", status=1,
+                                     label=_label_text(argv[0]).strip()))
             # shape 1: a REFUSED print, then the exit its control flow reaches
             if isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) \
                     and isinstance(st.value.func, ast.Name) and st.value.func.id == "print" \
@@ -671,6 +702,10 @@ def self_control(contract: dict, no_evidence: frozenset[int]) -> None:
     if neg["hits"]:
         raise Refused(f"self-control: the planted `return REFUSED` shape was reported as a "
                       f"hit ({neg['hits']}); the scan would flag the corrected shape")
+    sx = scan_source(CONTROL_SYSEXIT, contract, no_evidence, "<control-sysexit>")
+    if not [h for h in sx["hits"] if h["status"] == 1 and h["shape"] == "systemexit-str"]:
+        raise Refused("self-control: the planted `sys.exit('REFUSED ...')` STATEMENT was NOT "
+                      "found; the scan cannot see the bare-statement form of the defect (#2341)")
 
 
 def scan(roots=()) -> dict:

@@ -472,6 +472,54 @@ class TestTheTwoShapesTheWindowMissed:
                 sys.exit(True)
         """)] == [scan_mod.WHY_NAME]
 
+    def test_a_bare_sys_exit_statement_carrying_a_refused_string_is_a_hit(self):
+        """pnr/shuttle/collect-evidence.py:111 on origin/main @ ee70addf:
+        `sys.exit(f"REFUSED: no step under {run} yielded metrics ...")` as a
+        STATEMENT, not a raise.  Shape 2 was read under `ast.Raise` only, so
+        this -- the one bare-statement site in the tree -- was invisible to the
+        scan (#2341).  Started red: 0 hits on the scanner that read raises."""
+        for call in ('sys.exit("REFUSED: x")', 'exit("REFUSED: x")',
+                     'sys.exit(f"REFUSED: {e}")', 'sys.exit("REFUSED: " + e)'):
+            h = hits(f"""
+                def main(e):
+                    {call}
+            """)
+            assert [(x["shape"], x["status"]) for x in h] == [("systemexit-str", 1)], call
+
+    @pytest.mark.parametrize("stmt", [
+        'sys.exit(2)', 'sys.exit(0)', 'sys.exit(REFUSED)', 'sys.exit(None)',
+        'sys.exit("x")', 'sys.exit(f"{e}")',
+        'SystemExit("REFUSED: x")',      # builds and discards: not an exit
+    ])
+    def test_a_bare_exit_statement_without_the_label_is_not_that_hit(self, stmt):
+        assert hits(f"""
+            from exit_contract import REFUSED
+
+            def main(e):
+                {stmt}
+        """) == []
+
+    def test_a_print_falling_through_to_a_bare_string_sys_exit_reads_1_by_both_shapes(self):
+        assert [(x["line"], x["shape"], x["status"]) for x in hits("""
+            def main(run):
+                print("REFUSED: x")
+                sys.exit(f"REFUSED: {run}")
+        """)] == [(3, "print-exit", 1), (4, "systemexit-str", 1)]
+
+    @pytest.mark.parametrize("stmt", ["sys.exit(REFUSED)", "sys.exit(2)"])
+    def test_the_corrected_bare_exit_after_the_label_is_not_a_hit(self, stmt):
+        """collect-evidence.py as #2341 repairs it: the label on stderr, then the
+        contract's status.  A scanner that flagged this would flag every
+        repaired site."""
+        src = f"""
+            from exit_contract import REFUSED
+
+            def main(run):
+                print(f"REFUSED: no step under {{run}} yielded metrics", file=sys.stderr)
+                {stmt}
+        """
+        assert hits(src) == [] and unread(src) == []
+
 
 # ------------------------------------------------------- what stays UNREAD
 class TestUnreadIsReportedNotGuessed:
@@ -831,6 +879,17 @@ class TestPreconditionsRefuse:
                             lambda src, *a, **k: {"hits": [dict(shape="print-exit", status=1)],
                                                   "unread": []} if "REFUSED" in src else real(src, *a, **k))
         with pytest.raises(scan_mod.Refused, match="corrected shape|would flag"):
+            scan_mod.scan()
+
+    def test_self_control_refuses_when_the_bare_sys_exit_statement_is_not_found(self, monkeypatch):
+        """#2341's blind spot, kept: a scanner that reads shape 2 under
+        `ast.Raise` only cannot see the planted `sys.exit('REFUSED ...')`
+        statement, and must REFUSE rather than count."""
+        real = scan_mod.scan_source
+        monkeypatch.setattr(scan_mod, "scan_source",
+                            lambda src, *a, **k: {"hits": [], "unread": []} if "sys.exit(" in src
+                            else real(src, *a, **k))
+        with pytest.raises(scan_mod.Refused, match="sys.exit"):
             scan_mod.scan()
 
     def test_a_partial_tree_refuses(self, monkeypatch):
