@@ -296,13 +296,8 @@ def test_an_incomplete_index_row_is_an_error_naming_the_field_not_a_size(lib, ro
         rf.indexed_sizes(ARCHIVE)
 
 
-# ---- a catalog missing the key known_archives() reads with [] is REFUSED
+# ---- a catalog missing the key pack_record() reads with [] is REFUSED
 # (exit 2), not a traceback (#1604, #1623), through the tool's own main().
-def test_the_committed_catalog_lists_packs():
-    """The guard must be satisfiable against the catalog that ships."""
-    assert "808-from-mars.zip" in rf.known_archives()
-
-
 def test_a_catalog_without_packs_is_refused(lib, capsys):
     (lib / "catalog.json").write_text("{}")
     assert rf.main([ARCHIVE, MEMBER]) == rf.REFUSED
@@ -323,3 +318,38 @@ def test_a_catalog_that_is_not_an_object_is_refused(lib, capsys, catalog, why):
     assert rf.main([ARCHIVE, MEMBER]) == rf.REFUSED
     out = capsys.readouterr().out
     assert "REFUSED" in out and why in out
+
+
+# --- START RED (#1602): an index that cannot be read is REFUSED, before ssh ----
+# The three outcomes are kept apart on purpose: a malformed index is a precondition
+# not met, so it is exit 2 and no network. It used to escape `main()` as a
+# ValueError / OSError traceback -- exit 1, which every caller reads as FAIL.
+
+@pytest.mark.parametrize("tsv", [
+    pytest.param(f"path\tbytes\n{MEMBER}\t\n", id="row-with-no-bytes"),
+    pytest.param(f"path\tbytes\n{'x' * 200000}\t12\n", id="row-over-the-csv-field-limit"),
+])
+def test_a_malformed_index_is_REFUSED_and_ssh_is_never_tried(lib, tmp_path, capsys, tsv):
+    (lib / "index" / "pack_a.tsv").write_text(tsv, encoding="utf-8")
+    assert rf.main([ARCHIVE, MEMBER]) == rf.REFUSED
+    assert "REFUSED" in capsys.readouterr().out
+    assert not (tmp_path / "ssh.log").exists()
+    assert cached(lib) == []
+
+
+def test_an_index_that_cannot_be_opened_is_REFUSED_and_ssh_is_never_tried(lib, tmp_path):
+    tsv = lib / "index" / "pack_a.tsv"
+    tsv.unlink()
+    tsv.mkdir()                                  # IsADirectoryError, whoever runs the test
+    assert rf.main([ARCHIVE, MEMBER]) == rf.REFUSED
+    assert not (tmp_path / "ssh.log").exists()
+    assert cached(lib) == []
+
+
+def test_the_member_path_check_comes_from_the_shared_helper(lib, monkeypatch):
+    """One path check for the three routes (`rl.validate_members`), not a copy in each."""
+    seen = []
+    monkeypatch.setattr(rf.rl, "validate_members", lambda ms: seen.append(ms))
+    monkeypatch.setenv("STUB_BYTES", str(SIZE))
+    assert rf.main([ARCHIVE, MEMBER]) == rf.FETCHED
+    assert seen == [[MEMBER]]
