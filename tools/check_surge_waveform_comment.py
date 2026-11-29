@@ -56,6 +56,7 @@ build.
 from __future__ import annotations
 
 import argparse
+import os
 import pathlib
 import re
 import subprocess
@@ -221,15 +222,18 @@ def quoted_strings(lines: list[str]) -> list[str]:
 
 def dead_citations(repo: pathlib.Path = REPO) -> list[str]:
     """Files still citing the sweep file that never existed. Uses `git grep` so
-    build output and untracked scratch cannot make this fail or pass."""
+    build output and untracked scratch cannot make this fail or pass. `-z`,
+    split over BYTES: without `-z` git C-quotes a name with a quote, a
+    newline, a CR or a non-ASCII byte, and text mode rewrites CR and refuses a
+    non-UTF-8 byte. Empty fields are dropped, as before."""
     try:
-        r = subprocess.run(["git", "-C", str(repo), "grep", "-lI", DEAD_CITATION],
-                           capture_output=True, text=True, timeout=60)
+        r = subprocess.run(["git", "-C", str(repo), "grep", "-lI", "-z", DEAD_CITATION],
+                           capture_output=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as exc:
         raise Refused(f"cannot run git grep: {exc}") from exc
     if r.returncode not in (0, 1):
-        raise Refused(f"git grep failed ({r.returncode}): {r.stderr.strip()}")
-    return [ln for ln in r.stdout.splitlines() if ln]
+        raise Refused(f"git grep failed ({r.returncode}): {os.fsdecode(r.stderr).strip()}")
+    return [os.fsdecode(p) for p in r.stdout.split(b"\0") if p]
 
 
 def check(block: list[str], sweep_text: str,
