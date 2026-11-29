@@ -57,3 +57,61 @@ def test_the_digest_guard_refuses_a_present_but_unnamed_checkpoint(tmp_path, mon
                  "--out", str(tmp_path / "out"), "--vivado", "/nonexistent-vivado"])
     assert rc == 2
     assert not (tmp_path / "out" / "probe.json").exists()
+
+
+def _write_honest_reports(d, xb, xdc_text):
+    """The two report files a Vivado that ran the Tcl compiled from `xdc_text`
+    writes when every query bound its objects and every check passed (the
+    formats of fpga/publish_binding_cases.write_constraint_report)."""
+    rows = [f"MATCH\t{n}\t{kind}\t{exp}\t{exp}\t{exp if ar else '-'}\t{xb.query_id(rx)}"
+            for n, kind, rx, exp, ar in xb.object_queries(xdc_text)]
+    route = [f"CHECK\t{c}\t1\tstub" for c in xb.ROUTE_CHECKS]
+    (d / xb.REPORT).write_text("\n".join(rows + ["END\t0"] + route + ["ROUTE_END\t0"]) + "\n")
+    table = ["Exceptions Report", "", "Position  From  Through  To  Setup  Hold  Status",
+             "--------  ----  -------  --  -----  ----  ------"]
+    table += [f"{i + 2}         {f}    *    {t}    false    false"
+              for i, (f, t) in enumerate(xb.expected_exceptions(xdc_text))]
+    (d / xb.EXCEPTIONS).write_text("\n".join(table) + "\n")
+
+
+def test_run_hands_both_checkers_the_xdc_it_compiled(tmp_path, monkeypatch):
+    """`run()` compiles its `xdc_text` argument into the Tcl it gives Vivado, so
+    both of its checkers must be judged against that text (#2284).
+
+    `check_route` read the live `xb.XDC` instead, so on the `control` call
+    (`run(..., r1_xdc, ...)`) the probe's record would describe a constraint set
+    it never compiled -- a verdict that looks exactly like data. Vivado is
+    stubbed to write exactly what an honest run of the compiled text produces,
+    against a text that differs from the live XDC precisely where `check_route`
+    reads it, so a checker reading any other text is the only way to fail.
+    """
+    m = _probe_module(monkeypatch)
+    xb = m.xb
+    live = xb.XDC.read_text()
+    xdc_text = "".join(ln for ln in live.splitlines(True)
+                       if not ln.lstrip().startswith("set_false_path"))
+    assert xb.expected_exceptions(xdc_text) != xb.expected_exceptions(live), \
+        "the compiled text must differ from the live XDC where check_route reads it"
+
+    def honest_vivado(args, cwd, **_):
+        _write_honest_reports(Path(cwd), xb, xdc_text)
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    seen = {}
+
+    def recording(name):
+        real = getattr(xb, name)
+
+        def spy(*a, **kw):
+            seen[name] = a[-1]
+            return real(*a, **kw)
+        return spy
+
+    for name in ("check_report", "check_route"):
+        monkeypatch.setattr(xb, name, recording(name))
+    monkeypatch.setattr(subprocess, "run", honest_vivado)
+
+    out = m.run("/nonexistent-vivado", tmp_path / "r1.dcp", xdc_text, tmp_path / "probe")
+
+    assert seen["check_report"] == seen["check_route"] == xdc_text
+    assert out["check_report"] == [] and out["check_route"] == [], out
