@@ -145,6 +145,16 @@ help:
 ## clean half; `controls` runs the retained R1 width (INJECT_BUG_LADDER_XG25)
 ## on the same image and requires R1's recorded signature, first divergence
 ## y19 at frame 62 and 387 samples (--expect-first), not merely a failure.
+##
+## tools/check_module_constants.py (measured 1.3 s over 804 files) exits 0 on a
+## clean tree and goes red on the #2230 shape: two branches each added a
+## module-level `NOT_A_FINITE_NUMBER = ...` to tools/test_check_m1a_selection.py,
+## git merged both hunks with no textual conflict, and the union failed 23 tests
+## on every open PR -- each rediscovering it through this target's 51-minute
+## pytest job. The defect exists only in the union and only at import, so the
+## per-file tests cannot see it; this reads every file's AST and exits 2 when it
+## cannot see the whole tree (#2241). Its controls are in
+## tools/test_check_module_constants.py, which the pytest job above collects.
 verify:
 	@$(RUN) --timeout 7200 --json build/verification/verify.json \
 	  "$(PY) -m pytest model/ spec/ tools/ fpga/ pnr/ rtl-sketch/test_verify_ctl_blindness.py rtl-sketch/test_verify_drums.py rtl-sketch/test_synth_count.py -q" \
@@ -184,7 +194,8 @@ verify:
 	  "$(PY) tools/probes/verify_109_claims.py" \
 	  "$(PY) tools/sensitivity.py check" \
 	  "$(PY) tools/refusal_exit_census.py --check" \
-	  "$(PY) tools/check_iverilog_generate_case_string.py"
+	  "$(PY) tools/check_iverilog_generate_case_string.py" \
+	  "$(PY) tools/check_module_constants.py"
 
 ## Fast sound-development checks, separate from the broad repository suite.
 ## A valid M5A mismatch remains a passing verification job: this checks that
