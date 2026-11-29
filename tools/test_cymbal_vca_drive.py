@@ -535,6 +535,175 @@ def test_a_clean_run_that_measures_a_failure_still_exits_fail(monkeypatch, capsy
 
 
 # ---------------------------------------------------------------------------
+# 3d. The balance record, re-READ outside every handler (#2193)
+#
+# `main()` reads `../balance/balance.json` once under a handler and REFUSES
+# there when it is absent or drifted (#1789). That is not the only read.
+# `record()` re-reads it for the record itself, and `--json-supply` reaches it
+# through `supply_record()` -> `envelope_record()` -> `envelope_properties()`
+# -> `targets_gap_short()`, and neither had a handler: sequencing behind
+# `main()`'s guarded read was the only guard. A record that drifted in
+# between, or a direct caller against a drifted record, let the `Refused` out
+# as a traceback -- exit 1 at the shell, the status of a comparison that ran
+# and disagreed, for one that never ran. Same shape as #2056 and #2188.
+#
+# Nothing below plants a refusal. The real accessor reads a damaged copy, so
+# the `Refused` and its reason are the real ones; the one plant, for the
+# mid-run drift, only chooses WHICH record each real read finds.
+# ---------------------------------------------------------------------------
+
+_REAL_BALANCE_TARGETS = vd.balance_targets
+
+
+def _refused_balance_record(tmp_path, damage):
+    """A balance record the REAL accessor refuses -- `drifted`, or `absent`
+    -- and the reason it gives, asserted here rather than assumed."""
+    rec = json.loads(vd.BALANCE_ARTIFACT.read_text())
+    rec["gap_db"]["short"]["gap_db"] = 12.0
+    damaged = tmp_path / "balance.json"
+    if damage == "drifted":
+        damaged.write_text(json.dumps(rec))
+    with pytest.raises(vd.Refused) as exc:
+        _REAL_BALANCE_TARGETS(damaged)
+    assert damage in str(exc.value)
+    return damaged, str(exc.value)
+
+
+def _balance_record_drifting_after_the_first_read(later, reads):
+    """`vd.balance_targets` as the CLI meets a mid-run drift: the FIRST read
+    -- `main()`'s own guarded one -- finds what it always found, every later
+    one finds `later`. Each read is the real accessor's; `reads` counts them."""
+    def balance_targets(path=None):
+        reads.append(1)
+        return _REAL_BALANCE_TARGETS(path if len(reads) == 1 else later)
+    return balance_targets
+
+
+def test_control_a_drifted_balance_record_refuses_the_real_supply_chain(monkeypatch,
+                                                                       tmp_path):
+    """Why a handler rather than a comment saying `main()` reads the record
+    first: `--json-supply`'s own chain re-reads it, and refuses on a drifted
+    record with nothing planted but the record. `supply_record()` stays a
+    raising accessor, like `balance_targets()`; the handler is the CLI's."""
+    drifted, why = _refused_balance_record(tmp_path, "drifted")
+    monkeypatch.setattr(vd, "BALANCE_ARTIFACT", drifted)
+
+    with pytest.raises(vd.Refused) as exc:
+        vd.supply_record()
+
+    assert str(exc.value) == why
+
+
+@pytest.mark.parametrize("damage", ["drifted", "absent"])
+def test_record_books_a_refused_balance_record_reread_as_the_clean_runs(monkeypatch,
+                                                                       tmp_path, damage):
+    """RED on the unfixed tree, where this very call raised
+    `cymbal_vca_drive.Refused: ... drifted ...` out of `record()`, before
+    `check()` ran. A direct caller meets the record as it is; nothing was
+    measured, so -- as in 3c -- the gate alone comes back, with the refusal
+    booked FIRST under the name `main()` reads."""
+    damaged, why = _refused_balance_record(tmp_path, damage)
+    monkeypatch.setattr(vd, "BALANCE_ARTIFACT", damaged)
+
+    rec = vd.record()
+
+    assert set(rec) == {"tool", "gate"}
+    assert rec["gate"] == {"ok": False, "refused": [f"{vd.CLEAN_RUN}: {why}"],
+                           "lines": [f"  REFUSED  {vd.CLEAN_RUN}: {why}"]}
+    assert vd.clean_run_refusal(rec["gate"]["refused"]) == why
+
+
+def test_a_balance_record_drifting_after_mains_read_writes_no_record_and_exits_refused(
+        monkeypatch, tmp_path, capsys):
+    """RED on the unfixed tree: the `Refused` left `main()` at `record()`'s
+    own read, and the shell read exit 1. `main()`'s guarded read found the
+    committed record, so it is the LATER read that refuses; `--json` must end
+    as #2056's does -- the declared NO-EVIDENCE status, no file, nothing
+    claimed written."""
+    drifted, why = _refused_balance_record(tmp_path, "drifted")
+    monkeypatch.setattr(vd, "balance_targets",
+                        _balance_record_drifting_after_the_first_read(drifted, []))
+    path = tmp_path / "vca-drive.json"
+
+    rc = vd.main(["--json", str(path)])
+
+    assert rc == REFUSED == 2 and rc != exit_contract.FAIL
+    assert rc in exit_contract.NO_EVIDENCE
+    assert not path.exists()
+    out = capsys.readouterr().out
+    assert f"REFUSED: {vd.CLEAN_RUN}: {why}" in out
+    assert "wrote" not in out
+
+
+def test_a_balance_record_drifting_after_mains_read_writes_no_supply_record_and_exits_refused(
+        monkeypatch, tmp_path, capsys):
+    """RED on the unfixed tree: the `Refused` left `main()` through
+    `supply_record()`, after its directory had been made, and the shell read
+    exit 1. The parent directory is absent on purpose: a refused run must
+    leave nothing behind, not even the directory."""
+    drifted, why = _refused_balance_record(tmp_path, "drifted")
+    monkeypatch.setattr(vd, "balance_targets",
+                        _balance_record_drifting_after_the_first_read(drifted, []))
+    path = tmp_path / "vca-supply" / "vca-supply.json"
+
+    rc = vd.main(["--json-supply", str(path)])
+
+    assert rc == REFUSED == 2 and rc != exit_contract.FAIL
+    assert rc in exit_contract.NO_EVIDENCE
+    assert not path.parent.exists()
+    out = capsys.readouterr().out
+    assert f"REFUSED: {why}" in out
+    assert "wrote" not in out
+
+
+def test_every_mode_at_once_exits_refused_on_a_balance_record_that_drifts_mid_run(
+        monkeypatch, tmp_path, capsys):
+    """The three writers as one invocation, the way a scorecard step runs
+    them: `--check` books the drift itself (through `properties`, under
+    #2056's handler) and `--json` ends the run at REFUSED. Still no file,
+    and still not exit 1."""
+    drifted, _why = _refused_balance_record(tmp_path, "drifted")
+    monkeypatch.setattr(vd, "balance_targets",
+                        _balance_record_drifting_after_the_first_read(drifted, []))
+    rec, supply = tmp_path / "vca-drive.json", tmp_path / "vca-supply.json"
+
+    rc = vd.main(["--check", "--json", str(rec), "--json-supply", str(supply)])
+
+    assert rc == REFUSED == 2 and rc != exit_contract.FAIL
+    assert not rec.exists() and not supply.exists()
+    out = capsys.readouterr().out
+    assert "GATE: REFUSED" in out and "wrote" not in out
+
+
+def test_control_an_undrifted_balance_record_still_yields_the_record_and_the_supply_file(
+        monkeypatch, tmp_path, capsys):
+    """The paired positive for the three above: a guard that refused every
+    record would satisfy them. Same plant, but the later reads find the
+    committed record again: `record()` is the full record, `--json-supply`
+    writes its file, and nothing says REFUSED. The count pins the premise the
+    plant stands on -- the supply path really does re-read the balance record
+    after `main()`'s guarded read."""
+    def arm(reads):
+        monkeypatch.setattr(vd, "balance_targets",
+                            _balance_record_drifting_after_the_first_read(
+                                vd.BALANCE_ARTIFACT, reads))
+    arm([])
+    supply = tmp_path / "vca-supply.json"
+
+    rec = vd.record()
+    capsys.readouterr()
+    supply_reads = []
+    arm(supply_reads)
+    rc = vd.main(["--json-supply", str(supply)])
+
+    assert rc == PASS == 0 and supply.exists()
+    assert {"properties", "bandpass", "bandpass_peak", "envelope"} <= set(rec)
+    assert rec["gate"]["ok"] is True and rec["gate"]["refused"] == []
+    assert "REFUSED" not in capsys.readouterr().out
+    assert len(supply_reads) > 1
+
+
+# ---------------------------------------------------------------------------
 # 4. Refusals -- preconditions asserted at the point of use
 # ---------------------------------------------------------------------------
 

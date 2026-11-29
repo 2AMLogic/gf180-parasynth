@@ -81,7 +81,9 @@ PRECONDITIONS, ASSERTED AT THE POINT OF USE, REFUSED WHEN UNMET:
     two gap figures this module is judged against have drifted from the
     committed record. A conclusion quoted against a number that has since
     moved is the "correct instrument in a wrong state" failure this repository
-    keeps meeting.
+    keeps meeting. Every read of it ends REFUSED, never by traceback: the
+    CLI's own (#1789), `record()`'s, and `--json-supply`'s through
+    `envelope_record()` (#2193).
   * the gate's CLEAN run. `check()` evaluates the committed read before any
     injected defect, and that one call decides whether any control runs at
     all. If it REFUSES, no control was evaluated, so the outcome is neither
@@ -1444,7 +1446,12 @@ def record(cfg=None) -> dict:
     REFUSED nothing was measured, so there is nothing to record: the gate
     alone comes back, saying so (#2056)."""
     cfg = cfg if cfg is not None else config()
-    targets = balance_targets()
+    try:
+        targets = balance_targets()
+    except Refused as exc:
+        return {"tool": "tools/cymbal_vca_drive.py",
+                "gate": {"ok": False, "refused": [f"{CLEAN_RUN}: {exc}"],
+                         "lines": [f"  REFUSED  {CLEAN_RUN}: {exc}"]}}
     ok, lines, refused = check(targets=targets)
     gate = {"ok": ok and not refused, "refused": refused, "lines": lines}
     if clean_run_refusal(refused) is not None:
@@ -1678,9 +1685,15 @@ def main(argv=None) -> int:
         print(f"wrote {args.json}")
 
     if args.json_supply is not None:
+        try:
+            supply = supply_record()
+        except Refused as exc:
+            print(f"REFUSED: {exc} -- nothing was measured, so no record "
+                  f"was written to {args.json_supply}")
+            return REFUSED
         args.json_supply.parent.mkdir(parents=True, exist_ok=True)
         args.json_supply.write_text(
-            json.dumps(supply_record(), indent=2, sort_keys=True) + "\n")
+            json.dumps(supply, indent=2, sort_keys=True) + "\n")
         print(f"wrote {args.json_supply}")
 
     return rc
