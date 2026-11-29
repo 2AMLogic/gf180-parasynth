@@ -37,15 +37,17 @@ without it. One blind spot the fix leaves is pinned as such: a dotted base.
 The #2093 section plants a RELATIVE from-import shadowing the family name or
 a subclass of it, which bound nothing: the callee is RUN as a member of a real
 package so the import resolves, each row is held to the interpreter's verdict,
-and each part of the fix is reverted in memory. A second blind spot is pinned
-as such: the module's `.Refused` attribute after the rebind. The #2220 section
-plants three of the four same-shape gaps that pin's closing search filed: a
-`.Refused` an import rebound and left reading as the local class, an absolute
-alias of another name onto the family name, and an import inside a
-module-level block (the fourth, a dotted raise dropped by the pre-filter, is
-#1667's). Each is held to the interpreter, the weaker fix each could have had
-is reverted in memory, the blind spot #2093 pinned is inverted, and the one
-of them that is live on this tree is pinned to its file.
+and each part of the fix is reverted in memory -- the pre-filter's two new
+terms one at a time, each on a tree only that term holds (#2228). A second
+blind spot is pinned as such: the module's `.Refused` attribute after the
+rebind. The #2220 section plants three of the four same-shape gaps that
+pin's closing search filed: a `.Refused` an import rebound and left reading
+as the local class, an absolute alias of another name onto the family name,
+and an import inside a module-level block (the fourth, a dotted raise
+dropped by the pre-filter, is #1667's). Each is held to the interpreter, the
+weaker fix each could have had is reverted in memory, the blind spot #2093
+pinned is inverted, and the one of them that is live on this tree is pinned
+to its file.
 """
 from __future__ import annotations
 
@@ -3470,18 +3472,18 @@ def load_capture(p):
 '''
 
 
-def _mutant_rows(mut, files) -> dict[str, tuple[list[str], str]]:
-    """A mutant scanner's rows for the `caller_rel_*` files, by caller stem:
-    (origins, classification) each, so a control's red is read as the row
-    the pre-fix reader produced."""
+def _mutant_rows(mut, files, infix: str = "caller_rel_") -> dict[str, tuple[list[str], str]]:
+    """A mutant scanner's rows for the caller files whose path contains
+    `infix`, by caller stem: (origins, classification) each, so a control's
+    red is read as the row the pre-fix reader produced."""
     idx = mut.build_index(files)
     return {s["site"].split("/")[-1].split(":")[0].removesuffix(".py"):
             (s["origins"], s["classification"])
-            for s in mut.scan(files, idx) if "caller_rel_" in s["site"]}
+            for s in mut.scan(files, idx) if infix in s["site"]}
 
 
 def test_with_the_relative_binding_reverted_both_shadowed_names_are_counted_again(tmp_path):
-    """Mutant 1 of 4: `_bind` back to binding nothing for a relative
+    """Mutant 1 of 5: `_bind` back to binding nothing for a relative
     from-import -- the pre-fix reader, compiled in memory from the shipped
     source. Both of the issue's shapes are red under it, each as the false
     covered the issue measured: the base guard over `fam_mod` and the exact
@@ -3498,7 +3500,7 @@ def test_with_the_relative_binding_reverted_both_shadowed_names_are_counted_agai
 
 
 def test_with_the_family_name_unbind_reverted_the_shadowed_family_name_is_counted_again(tmp_path):
-    """Mutant 2 of 4: a relative import still unbinds a subclass's name but
+    """Mutant 2 of 5: a relative import still unbinds a subclass's name but
     no longer the family NAME's. `raise Refused(...)` after `from . import
     Refused` is a family class again to the census -- the `fam_mod` control's
     shape red under it -- while the `sub_mod` one stays green, so the two
@@ -3523,7 +3525,7 @@ def test_with_the_family_name_unbind_reverted_the_shadowed_family_name_is_counte
 
 
 def test_with_the_scope_checks_reverted_a_defs_relative_import_leaks_the_module_binding(tmp_path):
-    """Mutant 3 of 4, both scope lookups: without the `relative` check in
+    """Mutant 3 of 5, both scope lookups: without the `relative` check in
     `family_name_at`, a def's `from . import Refused` falls through to the
     module's family name; without it in `family_subclasses_at`, a def's
     `from . import Unbindable` falls through to the module's subclass. The
@@ -3543,22 +3545,111 @@ def test_with_the_scope_checks_reverted_a_defs_relative_import_leaks_the_module_
         assert mut.raise_origins(mod, sibling) == {"shape"}, fn
 
 
-def test_with_the_prefilter_terms_reverted_the_module_is_skipped_as_family_less(tmp_path):
-    """Mutant 4 of 4: `has_family` back to the family names alone. With the
-    family name unbound, the module reads family-less and `scan` drops it
-    whole -- the subclass derived before the rebind, a refusal the
-    interpreter lets escape, and the raise of the base both leave the census."""
+# the `import x as Refused` route (#2228): an ABSOLUTE import rebinds the
+# family NAME after a subclass derived from it. No relative import is
+# involved and no def imports anything, so of `has_family`'s four terms only
+# the subclass one can hold the module in the census
+IMPORT_AS_REFUSED_CALLEE = '''
+import refusal
+
+class Refused(refusal.Refused, Exception):    # the module's own family, at first
+    pass
+
+class Unbindable(Refused):                    # derives from THAT class, for good
+    pass
+
+import mod_a as Refused                       # the NAME rebinds to a module; the base does not
+
+RAISED = []
+
+def load_capture(p):
+    RAISED.append(p)
+    raise Unbindable(f"cannot bind {p}")
+'''
+
+# the family NAME shadowed by a relative import with NO subclass beside it,
+# the base raised by its dotted name: of `has_family`'s four terms only the
+# relative one can hold the module in the census
+RELATIVE_NAME_ONLY_CALLEE = '''
+import refusal
+
+class Refused(refusal.Refused, Exception):    # the module's own family, at first
+    pass
+
+from . import Refused                         # the name is now the package's class, of no family
+
+RAISED = []
+
+def plain(p):
+    RAISED.append(p)
+    raise refusal.Refused("plain")            # the base by its dotted name: still read
+'''
+
+
+def test_the_subclass_term_alone_holds_the_import_as_refused_route_in_the_census(
+        tmp_path, monkeypatch):
+    """Mutant 4 of 5: the pre-filter's SUBCLASS term reverted alone, on a
+    tree only it can hold -- the `late_sub` tree cannot: there the relative
+    term carries the module with this one gone. This is the `import x as
+    Refused` route #2221 disclosed: the family name is an absolute import's
+    now, so `relative` is empty, and no family name and no def import stands
+    either. The shipped reader keeps the module and its subclass raise is a
+    row -- a `candidate-escape` the interpreter agrees with, and so is the row
+    under `except <mod>.Refused`, which at runtime is the imported module so
+    the handler cannot be evaluated at all: it read `covered(exact)` (the
+    residual #2228 pinned) until #2220 made the rebound `.Refused` UNKNOWN. (The callee needs no package, so the `pkg`
+    name the section's verdict helper gives it is never consulted.) Under
+    the mutant the module reads family-less and both rows leave the census:
+    the `[]` the route read before #2221. The shipped assertions come first,
+    so a source with the term deleted fails on `has_family` -- the
+    pre-filter's own verdict, the four inputs beside it -- before the
+    injection point is missed."""
+    files, idx = _local_tree(tmp_path, {
+        "as_sub": IMPORT_AS_REFUSED_CALLEE,
+        "caller_as_unguarded": RELATIVE_CALLER_UNGUARDED.format(callee="as_sub"),
+        "caller_as_exact": RELATIVE_CALLER_EXACT.format(callee="as_sub")})
+    info = idx[str(tmp_path / "as_sub.py")]
+    assert (info.refused_names, dict(info.family_subclasses), info.relative,
+            info.scopes, info.has_family) == (
+        {}, {"Unbindable": frozenset({"as_sub"})}, set(), {}, True), vars(info)
+    assert _relative_verdict(monkeypatch, tmp_path, "as_sub", "caller_as_unguarded") == "escaped"
+    assert _relative_verdict(monkeypatch, tmp_path, "as_sub",
+                             "caller_as_exact") == "left-as-TypeError"
+    unguarded = _sites_for(files, idx, "caller_as_unguarded")
+    exact = _sites_for(files, idx, "caller_as_exact")
+    assert [(s["origins"], s["classification"], s["guard"]) for s in unguarded] == [
+        (["as_sub"], "candidate-escape", "none")], unguarded
+    assert [(s["origins"], s["classification"], s["guard"]) for s in exact] == [
+        (["as_sub"], "candidate-escape", "none")], exact
     mut = _scanner_with(
-        "        self.has_family = (bool(self.refused_names) or bool(self.family_subclasses)\n"
-        "                           or FAMILY_NAME in self.relative\n",
+        "        self.has_family = (bool(self.refused_names) or bool(self.family_subclasses)\n",
         "        self.has_family = (bool(self.refused_names)\n")
-    files = _local_tree(tmp_path, {
-        "late_sub": RELATIVE_LATE_SUBCLASS_CALLEE,
-        "caller_rel_late": RELATIVE_CALLER_UNGUARDED.format(callee="late_sub"),
-        "caller_rel_late_plain": RELATIVE_PLAIN_CALLER.format(callee="late_sub")})[0]
-    idx = mut.build_index(files)
-    assert idx[str(tmp_path / "late_sub.py")].has_family is False
-    assert [s for s in mut.scan(files, idx) if "caller_rel_" in s["site"]] == []
+    assert mut.build_index(files)[str(tmp_path / "as_sub.py")].has_family is False
+    assert _mutant_rows(mut, files, "caller_as_") == {}
+
+
+def test_the_relative_term_alone_holds_a_rebound_name_module_in_the_census(tmp_path, monkeypatch):
+    """Mutant 5 of 5: the pre-filter's RELATIVE term reverted alone, on a
+    tree only it can hold: the family name is the relative import's and no
+    subclass stands, so the subclass term is False -- which is why the
+    `late_sub` tree cannot show this term either. The base is raised by its
+    dotted name, which the unbind leaves readable, so the module has a row
+    to lose: a `candidate-escape` the interpreter agrees with. Under the
+    mutant the module reads family-less and the row leaves the census."""
+    files, idx = _local_tree(tmp_path, {
+        "name_only": RELATIVE_NAME_ONLY_CALLEE,
+        "caller_rel_name": RELATIVE_PLAIN_CALLER.format(callee="name_only")})
+    _relative_pkg(tmp_path)
+    info = idx[str(tmp_path / "name_only.py")]
+    assert (info.refused_names, dict(info.family_subclasses), info.relative,
+            info.scopes, info.has_family) == ({}, {}, {"Refused"}, {}, True), vars(info)
+    assert _relative_verdict(monkeypatch, tmp_path, "name_only", "caller_rel_name") == "escaped"
+    got = _sites_for(files, idx, "caller_rel_name")
+    assert [(s["origins"], s["classification"], s["guard"]) for s in got] == [
+        (["refusal"], "candidate-escape", "none")], got
+    mut = _scanner_with("                           or FAMILY_NAME in self.relative\n", "")
+    assert mut.build_index(files)[str(tmp_path / "name_only.py")].has_family is False
+    assert _mutant_rows(mut, files) == {}
 
 
 # ---------------------------------------------------------------------------

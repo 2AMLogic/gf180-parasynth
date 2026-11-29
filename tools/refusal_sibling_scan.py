@@ -105,8 +105,15 @@ WHAT THIS SCAN RESOLVES that the #1160 one-off dotted-call grep could not:
     as UNKNOWN, no origin attributed to this module, where it read as the
     stale class and a caller's `except <mod>.Refused` as `covered(exact)`
     while the interpreter let the raise out;
-
-     while the interpreter let the raise out;
+  * `scan`'s pre-filter keeps a module in the census for a module-level
+    subclass, and for a `Refused` a relative import rebound, as it does for
+    a family name (#2093, #2228): unbinding the name must not drop the
+    raises that stay readable. Each term has its own control, on a tree only
+    that term keeps. The subclass term reaches `class Sub(Refused)` followed
+    by `import x as Refused` -- no relative import there -- where the module
+    was skipped whole: `[]` -> `[covered(exact), candidate-escape]`. The
+    escape is right; the `covered(exact)` it also read before #2220 was the
+    residual, closed by the `.Refused` bullet below;
   * an import that rebinds the module's `.Refused` leaves that attribute
     UNKNOWN, not the local class (#2220): after `from . import Refused`,
     `import x as Refused` or `from foreign import Other as Refused`, an
@@ -149,7 +156,14 @@ is decided by tracing the caller with a known-answer input, as #1160 and
     unbinds the names it mentions, so a raise of a family name or subclass
     it shadowed is UNREAD -- no row -- rather than resolved to the lender,
     and the `.Refused` it rebinds reads UNKNOWN (#2220) -- a row to triage
-    at every caller, where the lender's own class might have covered it;
+    at every caller, where the lender's own class might have covered it.
+    (Before #2220 `refused_origin` was untouched by the import, so after
+    `from . import Refused` the module's `.Refused` still read as its local
+    class to a handler: an `except <mod>.Refused` covered, in the census, a
+    subclass derived from the local class that the attribute no longer
+    named. The same held after `import x as Refused` (#2228), where the
+    attribute is the imported module and the interpreter cannot evaluate
+    the handler at all.);
   * bindings are per scope, not per statement: within a module or within a
     function the LAST import of a name in SOURCE order wins for that whole
     scope, so a call written above a later rebinding of its head is read
