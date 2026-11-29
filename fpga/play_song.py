@@ -52,6 +52,11 @@ for _p in ("fpga", "model", "rtl-sketch"):
     if _d not in sys.path:
         sys.path.insert(0, _d)
 
+_REFUSAL_TOOLS = os.path.join(ROOT, "tools")
+if _REFUSAL_TOOLS not in sys.path:
+    sys.path.append(_REFUSAL_TOOLS)
+
+import refusal                                               # noqa: E402
 import uart_host as uh                                      # noqa: E402
 
 SONGS = {
@@ -228,14 +233,12 @@ def main(argv=None, *, bridge_factory=None) -> int:
         cmds = build_commands(timed, preset=a.preset, image=a.image)
         qualify(cmds, [n + a.transpose if n is not None else None for n, _ in notes],
                 preset=a.preset, image=a.image)
-    except (ValueError, OSError) as exc:
-        print(f"play_song: REFUSED -- {exc}", file=sys.stderr)
-        return 2
-    except Exception as exc:                      # qualified_domain.Rejected
-        if type(exc).__name__ != "Rejected":
-            raise
+    except refusal.Refused as exc:                 # qualified_domain.Rejected, by class (#2311)
         print(f"play_song: REFUSED -- outside the qualified release domain: {exc}",
               file=sys.stderr)
+        return 2
+    except (ValueError, OSError) as exc:
+        print(f"play_song: REFUSED -- {exc}", file=sys.stderr)
         return 2
     n_notes = sum(1 for n, _ in notes if n is not None)
     print(f"play_song: {n_notes} notes, {length / uh.SR:.1f} s at {bpm:g} bpm, "
