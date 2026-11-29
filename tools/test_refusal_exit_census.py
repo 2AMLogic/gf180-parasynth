@@ -30,11 +30,24 @@ The #868 controls are about a pin's KEYING, which outlives its contents, so
 they now state the one-exception pin they test against
 (`documented_exception_pin`) instead of borrowing whatever the tree holds;
 the removed sites are fed to the REAL pin, where they must be RED.
+
+Issue #2162 added the fourth pass, subclass completeness.  REFUSAL_CLASSES is
+a set of NAMES, and both passes that read it are blind to a refusal class
+defined as a SUBCLASS under a name it does not hold: `ToleranceUncited`
+(tools/tone_stage_schematic.py; raised, caught nowhere) and the eleven
+modules' `class Refusal(refusal.Refused, Exception)`, whose eight handlers --
+four exit-2 and four exit-3 sites -- handler_census did not count.  The pass
+turns --check red when a scanned file defines a family subclass the set does
+not name.  Its controls were run RED before the pass and the two names landed
+(docs/verification-rules.md rule 1): against the unpatched set it reported
+exactly those twelve (file, class) pairs, and the tree controls reinstate the
+under-count it repairs.
 """
 from __future__ import annotations
 
 import ast
 import functools
+import collections
 import pathlib
 import sys
 import textwrap
@@ -78,7 +91,7 @@ def _result(no_evidence, handler_sites=None, constant_sites=None) -> dict:
         codes.setdefault(c, {"handler_sites": [], "handler_files": [],
                              "constant_sites": sites})
     return {"n_python_files": 300, "no_evidence": list(no_evidence),
-            "codes": codes}
+            "unlisted_subclasses": [], "codes": codes}
 
 
 def test_check_is_green_on_this_tree():
@@ -667,3 +680,626 @@ def test_every_name_in_the_set_is_a_class_the_guard_classified():
     pinned = {k.rsplit(":", 1)[-1] for k in cb.NON_REFUSAL_ALLOWLIST}
     assert census_mod.REFUSAL_CLASSES <= (on_base | pinned), sorted(
         census_mod.REFUSAL_CLASSES - on_base - pinned)
+
+
+# --------------------------------------------------------------- issue #2162
+# REFUSAL_CLASSES is a hand-maintained set of NAMES, and both passes that read
+# it are blind to a refusal class defined as a SUBCLASS under a name it does
+# not hold.  On the tree of fc382a59 that was `ToleranceUncited`
+# (tools/tone_stage_schematic.py; raised, caught nowhere) and the eleven
+# modules' `class Refusal(refusal.Refused, Exception)`, whose eight handlers
+# -- four exit-2 sites and four exit-3 sites -- handler_census did not count.
+# The fourth pass, unlisted_refusal_subclasses, turns --check red when a
+# scanned file defines a family subclass the set does not name.
+#
+# Every control below was run RED before the pass and the two names landed
+# (docs/verification-rules.md rule 1).  The one exception says so in its
+# docstring: it is an invariant, not a control.
+
+HANDLER_CONTRACT = {"PASS": 0, "FAIL": 1, "REFUSED": 2}
+# The two names #2162 added, bare and attribute-qualified as the tree writes
+# them (`except cr.Refusal:`, pnr/shuttle/report_halfslot.py).
+NEWLY_LISTED = ["ToleranceUncited", "ts.ToleranceUncited", "Refusal", "cr.Refusal"]
+
+
+def _unlisted(src):
+    """The subclass pass over synthetic source, parsed here (never by the
+    pass), against the shipped REFUSAL_CLASSES."""
+    return census_mod.unlisted_refusal_subclasses(
+        ["x.py"], {"x.py": ast.parse(textwrap.dedent(src))})
+
+
+def _handled(src):
+    """handler_census over synthetic source, as (exit status, function)."""
+    tree = ast.parse(textwrap.dedent(src))
+    by = census_mod.handler_census(["x.py"], HANDLER_CONTRACT, {"x.py": tree})
+    return sorted((c, func) for c, sites in by.items() for _, func, _ in sites)
+
+
+def _labelled(src):
+    """label_sites over synthetic source, as (exit status, function)."""
+    return [(status, func) for status, func, _ in _label(src)]
+
+
+@pytest.fixture(scope="module")
+def scanned_tree():
+    """The repository's scanned files, parsed once for the tree controls; the
+    contract's outcome names read the way census() reads them; and the
+    handler census of the unmodified tree, taken once with the shipped set."""
+    files = census_mod.tracked_python()
+    contract = census_mod._contract_ints(
+        ast.parse((census_mod.ROOT / census_mod.CONTRACT).read_text()))
+    trees = census_mod.parse_sources(files)
+    return files, trees, contract, census_mod.handler_census(files, contract, trees)
+
+
+# ---- the handler and label passes, on the two newly listed names.
+
+@pytest.mark.parametrize("status", [1, 4])
+@pytest.mark.parametrize("clause", NEWLY_LISTED)
+def test_handler_pass_counts_a_newly_listed_name_returning_an_undeclared_status(
+        clause, status, monkeypatch):
+    """With the name in the set the handler is the handler pass's: counted
+    under its status, and deferred by the label pass.  The control is inside:
+    with the name out -- the tree before #2162 -- the same handler is counted
+    by nobody, and only the label pass sees it; that pass reports and never
+    pins, so an undeclared status here could not turn --check red."""
+    src = f"""
+        import tools.tone_stage_schematic as ts
+        import pnr.shuttle.check_route as cr
+
+        def run():
+            try:
+                risky()
+            except {clause}:
+                print("REFUSED: x")
+                return {status}
+            return 0
+    """
+    assert _handled(src) == [(status, "run")]
+    assert _labelled(src) == []
+    name = clause.rsplit(".", 1)[-1]
+    monkeypatch.setattr(census_mod, "REFUSAL_CLASSES",
+                        census_mod.REFUSAL_CLASSES - {name})
+    assert _handled(src) == []
+    assert _labelled(src) == [(status, "run")]
+
+
+@pytest.mark.parametrize("clause", NEWLY_LISTED)
+def test_check_goes_red_on_an_undeclared_status_in_a_newly_listed_handler(clause,
+                                                                         monkeypatch):
+    """End to end through the comparison logic: `return 4` inside the handler
+    is a site outside the declared set."""
+    src = f"""
+        def run():
+            try:
+                risky()
+            except {clause}:
+                return 4
+            return 0
+    """
+    by = census_mod.handler_census(["x.py"], HANDLER_CONTRACT,
+                                   {"x.py": ast.parse(textwrap.dedent(src))})
+    assert [(c, f, func) for c, sites in by.items() for f, func, _ in sites] == \
+        [(4, "x.py", "run")]
+    monkeypatch.setattr(census_mod, "census",
+                        lambda: _result([2, 3, 126], handler_sites=by))
+    ok, lines = census_mod.check()
+    assert not ok, "\n".join(lines)
+    assert any("outside the declared set" in ln for ln in lines)
+
+
+# ---- the subclass pass over synthetic source: every base shape the tree
+# writes, and the shapes that would defeat a narrower resolver (rule 8).
+
+def test_subclass_pass_flags_a_direct_subclass():
+    """tools/cymbal_vca_drive.py and tools/tone_stage_schematic.py
+    (`class SourceUnavailable(Refused)`) are this shape, listed."""
+    src = """
+        class Refused(refusal.Refused, Exception):
+            pass
+
+        class Sub(Refused):
+            pass
+    """
+    assert _unlisted(src) == [("x.py", "Sub")]
+
+
+def test_subclass_pass_reads_a_dotted_base_by_its_last_attribute():
+    """`refusal.Refused`; a module alias (`bass.Refused`,
+    tools/diagnose_m1a_harmonic_phase.py); a package path
+    (`pkg.mod.SourceUnavailable`); a sibling's subclass (`cr.Refusal`)."""
+    src = """
+        import pkg.mod as m
+        import check_route as cr
+
+        class Sub(m.SourceUnavailable):
+            pass
+
+        class Also(refusal.Refused):
+            pass
+
+        class Deeper(cr.Refusal):
+            pass
+    """
+    assert _unlisted(src) == [("x.py", "Also"), ("x.py", "Deeper"), ("x.py", "Sub")]
+
+
+def test_subclass_pass_follows_a_chain_to_a_fixed_point():
+    """`class B(A)` after `class A(Refused)`, to a fixed point rather than in
+    one sweep.  The input is built to defeat a ONE-sweep pass whatever order
+    it walks in: chain P (`Zed`, `Mid`, `Abe`) resolves in source order and
+    by name descending, chain Q (`A3`, `B3`, `C3`) in reverse source order
+    and by name ascending -- so no walk that follows source order, reverse
+    source order or the names either way resolves both in one sweep.
+    WRONG BEFORE IT WAS RIGHT: the first control held chain Q alone, which
+    the pass's reverse-source walk resolves in a single sweep, and a
+    one-sweep mutant passed it."""
+    src = """
+        class Refused(refusal.Refused, Exception):
+            pass
+
+        class Zed(Refused):
+            pass
+
+        class Mid(Zed):
+            pass
+
+        class Abe(Mid):
+            pass
+
+        class C3(B3):
+            pass
+
+        class B3(A3):
+            pass
+
+        class A3(Refused):
+            pass
+    """
+    assert _unlisted(src) == [("x.py", "A3"), ("x.py", "Abe"), ("x.py", "B3"),
+                              ("x.py", "C3"), ("x.py", "Mid"), ("x.py", "Zed")]
+
+
+def test_subclass_pass_flags_an_aliased_base():
+    """`from refusal import Refused as R; class Sub(R)`, at module level and
+    written inside a def."""
+    src = """
+        from refusal import Refused as R
+
+        class Sub(R):
+            pass
+    """
+    assert _unlisted(src) == [("x.py", "Sub")]
+    nested = """
+        def make():
+            from refusal import Refused as R
+
+            class Sub(R):
+                pass
+            return Sub
+    """
+    assert _unlisted(nested) == [("x.py", "Sub")]
+
+
+def test_subclass_pass_flags_a_class_nested_in_a_function():
+    src = """
+        class Refused(refusal.Refused, Exception):
+            pass
+
+        def make():
+            class Sub(Refused):
+                pass
+            return Sub
+    """
+    assert _unlisted(src) == [("x.py", "Sub")]
+
+
+def test_subclass_pass_follows_a_module_level_name_alias_and_stops_on_a_cycle():
+    """`Alias = ts.ToleranceUncited`, through a second alias; and a ring of
+    aliases that never reaches the family is not a family, and does not
+    hang."""
+    src = """
+        import tools.tone_stage_schematic as ts
+
+        Base = ts.ToleranceUncited
+        Alias = Base
+
+        class Sub(Alias):
+            pass
+    """
+    assert _unlisted(src) == [("x.py", "Sub")]
+    ring = """
+        class Refused(refusal.Refused, Exception):
+            pass
+
+        A = B
+        B = A
+
+        class Sub(A):
+            pass
+    """
+    assert _unlisted(ring) == []
+
+
+def test_subclass_pass_ignores_a_bare_dataclass_record():
+    """fpga/midi_session.py: `@dataclass class Refusal:` with no bases is a
+    log record, not an exception.  It is not a refusal base, and it is not
+    itself an unlisted subclass."""
+    src = """
+        from dataclasses import dataclass
+
+        @dataclass
+        class Refusal:
+            t: float
+            raw: bytes
+            category: str
+    """
+    assert _unlisted(src) == []
+
+
+def test_subclass_pass_names_nothing_the_set_already_names():
+    """The tree's own listed shapes, and two classes outside the family."""
+    src = """
+        import refusal
+        import bass
+
+        class Refused(bass.Refused, RuntimeError):
+            pass
+
+        class Refusal(refusal.Refused, Exception):
+            pass
+
+        class SourceUnavailable(Refused):
+            pass
+
+        class ToleranceUncited(Refused):
+            pass
+
+        class Unrelated(Exception):
+            pass
+
+        class Wrapper(Unrelated):
+            pass
+    """
+    assert _unlisted(src) == []
+
+
+def test_subclass_pass_honours_a_documented_homonym_exclusion_per_file(monkeypatch):
+    """EXCLUDED_HOMONYMS admits exactly the (file, class) pairs it lists.  The
+    same class name in another file is still reported: the exclusion is
+    keyed on the finding, never on the bare name, so it cannot hide a real
+    subclass of that name elsewhere."""
+    src = """
+        class Refused(refusal.Refused, Exception):
+            pass
+
+        class Rejected(Refused):
+            pass
+    """
+    assert _unlisted(src) == [("x.py", "Rejected")]
+    monkeypatch.setattr(census_mod, "EXCLUDED_HOMONYMS", frozenset({("x.py", "Rejected")}))
+    assert _unlisted(src) == []
+    monkeypatch.setattr(census_mod, "EXCLUDED_HOMONYMS", frozenset({("y.py", "Rejected")}))
+    assert _unlisted(src) == [("x.py", "Rejected")]
+
+
+def test_the_homonym_exclusion_is_exactly_the_documented_pair():
+    """Pinned: adding a pair is a documented decision in this file, visible
+    in review, like an entry in sites_outside_set.  The one pair is the
+    refusal `Rejected` (#2311 re-based it) whose name a verdict shares."""
+    assert census_mod.EXCLUDED_HOMONYMS == frozenset(
+        {("fpga/release/qualified_domain.py", "Rejected")})
+
+
+def test_subclass_pass_ignores_scope_toward_reporting():
+    """Rule 8: the pass has no scope walk, on purpose.  A def that rebinds an
+    aliased family name shadows it THERE only, so the module-level class is
+    still of the family -- and is reported.  Both binding orders are
+    asserted, because a last-binding-wins map loses that class in one of
+    them whichever way it walks: family-first loses under source order,
+    family-last under reverse source order.  WRONG BEFORE IT WAS RIGHT: the
+    control held family-first alone, which the pass's reverse-source walk
+    answered correctly by traversal luck, and a last-binding-wins mutant
+    passed it.  The price of the bias is the last source: the class inside
+    the def is NOT of the family (its R is x.Other) and is reported anyway.
+    A false report is a visible name to exclude with a reason; the opposite
+    bias would be the silence this pass exists to prevent."""
+    family_first = """
+        from refusal import Refused as R
+
+        def f():
+            from x import Other as R
+
+        class Sub(R):
+            pass
+    """
+    assert _unlisted(family_first) == [("x.py", "Sub")]
+    family_last = """
+        def g():
+            from x import Other as R
+
+        from refusal import Refused as R
+
+        class Sub(R):
+            pass
+    """
+    assert _unlisted(family_last) == [("x.py", "Sub")]
+    shadowed = """
+        from refusal import Refused as R
+
+        def g():
+            from x import Other as R
+
+            class Sub(R):
+                pass
+    """
+    assert _unlisted(shadowed) == [("x.py", "Sub")]
+
+
+def test_subclass_pass_is_blind_to_an_aliased_except_that_defines_no_class():
+    """Rule 8, the input that defeats the census: `from refusal import
+    Refused as R; except R:` with no class statement anywhere.  The handler
+    pass reads the names in the clause and `R` is not one it knows; the
+    subclass pass has no class to read.  No scanned file has this shape
+    (test_no_scanned_file_catches_a_family_class_through_an_alias below
+    reds when one does).  If the handler pass ever resolves the alias, this
+    pin is the test that says so -- retire it and the blind spot it pins in
+    the module docstring together."""
+    src = """
+        from refusal import Refused as R
+
+        def run():
+            try:
+                risky()
+            except R:
+                return 4
+            return 0
+    """
+    trees = {"x.py": ast.parse(textwrap.dedent(src))}
+    assert census_mod.unlisted_refusal_subclasses(["x.py"], trees) == []
+    assert census_mod.handler_census(["x.py"], HANDLER_CONTRACT, trees) == {}
+
+
+def test_subclass_pass_is_blind_to_a_class_built_without_a_class_statement():
+    """Rule 8: `Sub = type("Sub", (Refused,), {})` leaves nothing for the
+    pass to read, and neither does a base that is a call or a subscript."""
+    dynamic = """
+        class Refused(refusal.Refused, Exception):
+            pass
+
+        Sub = type("Sub", (Refused,), {})
+    """
+    assert _unlisted(dynamic) == []
+    unreadable_base = """
+        class Refused(refusal.Refused, Exception):
+            pass
+
+        class ViaCall(base_factory()):
+            pass
+
+        class ViaSubscript(Family[Refused]):
+            pass
+    """
+    assert _unlisted(unreadable_base) == []
+
+
+def test_subclass_pass_alone_equals_shared_and_skips_the_same_files(tmp_path, monkeypatch):
+    """Called without trees the pass parses for itself, and reaches the same
+    answer as on the shared trees; and it scans what the other passes scan --
+    a test_ file and tools/exit_contract.py are not read (module docstring)."""
+    src = """
+        class Refused(refusal.Refused, Exception):
+            pass
+
+        class Sub(Refused):
+            pass
+    """
+    (tmp_path / "a.py").write_text(textwrap.dedent(src))
+    (tmp_path / "test_skip.py").write_text(textwrap.dedent(src))
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "exit_contract.py").write_text(textwrap.dedent(src))
+    monkeypatch.setattr(census_mod, "ROOT", tmp_path)
+    files = ["a.py", "test_skip.py", "tools/exit_contract.py"]
+    assert census_mod.unlisted_refusal_subclasses(files, census_mod.parse_sources(files)) \
+        == [("a.py", "Sub")]
+    assert census_mod.unlisted_refusal_subclasses(files) == [("a.py", "Sub")]
+
+
+def test_subclass_pass_sees_another_modules_subclass_once_that_class_is_listed(monkeypatch):
+    """Rule 8.  The pass resolves within one file, so `from b import B;
+    class Sub(B)` is seen exactly when `B` itself is in REFUSAL_CLASSES --
+    which, for a family subclass, this pass has already forced: b.py's
+    `class B(Refused)` was reported until it was listed.  What stays
+    invisible is a base that is another module's ALIAS of the family (b.py:
+    `B = refusal.Refused`), which gives no pass a class statement to force
+    into the set."""
+    src = """
+        from b import B
+
+        class Sub(B):
+            pass
+    """
+    assert _unlisted(src) == []
+    monkeypatch.setattr(census_mod, "REFUSAL_CLASSES", census_mod.REFUSAL_CLASSES | {"B"})
+    assert _unlisted(src) == [("x.py", "Sub")]
+
+
+def test_subclass_pass_shares_the_parsed_trees_and_never_reparses(monkeypatch):
+    """The pass reads the trees census() already parsed: zero ast.parse
+    calls of its own (parsing is the census's whole runtime, #1827)."""
+    src = """
+        class Refused(refusal.Refused, Exception):
+            pass
+
+        class Sub(Refused):
+            pass
+    """
+    real_parse, calls = ast.parse, []
+    monkeypatch.setattr(census_mod.ast, "parse",
+                        lambda text, *a, **k: calls.append(text) or real_parse(text, *a, **k))
+    tree = real_parse(textwrap.dedent(src))
+    assert census_mod.unlisted_refusal_subclasses(["x.py"], {"x.py": tree}) == [("x.py", "Sub")]
+    assert calls == []
+
+
+def test_subclass_pass_skips_leaves_and_finds_a_class_buried_under_every_nesting():
+    """The pass makes one walk per file and skips the leaf node types
+    (`_LEAF_TYPES`, #1827).  The input that would defeat the skip: an aliased
+    import and a class statement under every statement and expression
+    nesting there is.  The walk must find both, i.e. agree with an unpruned
+    ast.walk reference."""
+    tree = ast.parse(textwrap.dedent('''
+        def outer():
+            if True:
+                try:
+                    pass
+                except ImportError:
+                    pass
+                else:
+                    from refusal import Refused as R
+            def inner():
+                with open("x") as f:
+                    for _ in range(1):
+                        class Sub(R):
+                            pass
+            return inner
+    '''))
+    imported, classes = census_mod._imports_and_classes(tree)
+    assert imported == {"R": {"Refused"}}
+    ref = [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.bases]
+    assert [c.name for c in classes] == ["Sub"] == [c.name for c in ref]
+    assert census_mod.unlisted_refusal_subclasses(["x.py"], {"x.py": tree}) == [("x.py", "Sub")]
+
+
+# ---- the repository tree: the under-count #2162 repairs, reinstated.
+
+def test_control_removing_refusal_from_the_set_reinstates_the_undercount(scanned_tree,
+                                                                        monkeypatch):
+    """Rule 5: the tree before #2162, fed back in -- `"Refusal"` out of the
+    set.  Exactly eight handlers vanish, four under exit 2 and four under
+    exit 3, and nothing appears.  The exit-3 four are the pnr/shuttle/
+    handlers the module docstring cites for `return REFUSED` resolution."""
+    files, trees, contract, full = scanned_tree
+    monkeypatch.setattr(census_mod, "REFUSAL_CLASSES", census_mod.REFUSAL_CLASSES - {"Refusal"})
+    without = census_mod.handler_census(files, contract, trees)
+    full_sites = {(c, site) for c, sites in full.items() for site in sites}
+    old_sites = {(c, site) for c, sites in without.items() for site in sites}
+    assert not old_sites - full_sites, "taking a name out can only take sites out"
+    gone = collections.Counter(c for c, _ in full_sites - old_sites)
+    assert gone == {2: 4, 3: 4}, gone
+
+
+def test_invariant_removing_tolerance_uncited_from_the_set_loses_no_handler_yet(
+        scanned_tree, monkeypatch):
+    """NOT a start-red control: an invariant, true before #2162 and after.
+    `ToleranceUncited` is raised twice and caught nowhere, so with the name
+    out of the set the handler census does not change -- the issue's
+    "nothing is under-counted today", and the reason only the subclass pass
+    can carry this name.  When this reds, the first `except
+    ToleranceUncited:` handler exists: this control has become an
+    under-count control like the one above, and its docstring should say
+    so."""
+    files, trees, contract, full = scanned_tree
+    monkeypatch.setattr(census_mod, "REFUSAL_CLASSES",
+                        census_mod.REFUSAL_CLASSES - {"ToleranceUncited"})
+    assert census_mod.handler_census(files, contract, trees) == full
+
+
+def test_control_removing_either_new_name_reinstates_an_unlisted_subclass(scanned_tree,
+                                                                         monkeypatch):
+    """The pass on the repository tree with each name out of the set.  For
+    `Refusal`, every module that defines `class Refusal(...)` is reported --
+    the list is derived from the trees, not pinned, so a new definition
+    needs no edit here."""
+    files, trees, _, _ = scanned_tree
+    shipped = census_mod.REFUSAL_CLASSES
+    assert {"ToleranceUncited", "Refusal"} <= shipped
+    monkeypatch.setattr(census_mod, "REFUSAL_CLASSES", shipped - {"ToleranceUncited"})
+    assert census_mod.unlisted_refusal_subclasses(files, trees) == \
+        [("tools/tone_stage_schematic.py", "ToleranceUncited")]
+    monkeypatch.setattr(census_mod, "REFUSAL_CLASSES", shipped - {"Refusal"})
+    unlisted = census_mod.unlisted_refusal_subclasses(files, trees)
+    defining = sorted(f for f, tree in census_mod._scanned_trees(files, trees)
+                      if any(isinstance(n, ast.ClassDef) and n.name == "Refusal" and n.bases
+                             for n in ast.walk(tree)))
+    assert sorted(f for f, _ in unlisted) == defining
+    assert {name for _, name in unlisted} == {"Refusal"}
+
+
+@pytest.mark.parametrize("name", ["ToleranceUncited", "Refusal"])
+def test_control_removing_either_new_name_turns_check_red_on_the_tree(name, monkeypatch):
+    """The acceptance criterion: --check on the repository tree with the name
+    out of the set.  The completeness line is the ONLY red one -- every one
+    of the eight lost handlers sits inside the declared set, so no other pin
+    notices the loss, which is why the pass needed its own."""
+    monkeypatch.setattr(census_mod, "REFUSAL_CLASSES", census_mod.REFUSAL_CLASSES - {name})
+    ok, lines = census_mod.check()
+    assert not ok, "\n".join(lines)
+    red = [ln for ln in lines if ln.lstrip().startswith("RED")]
+    assert len(red) == 1 and "REFUSAL_CLASSES" in red[0], "\n".join(lines)
+
+
+def test_no_scanned_file_catches_a_family_class_through_an_alias(scanned_tree):
+    """The blind spot pinned above is harmless only while no scanned file has
+    its shape: an `except` clause naming an alias -- a local name the set
+    does not hold, bound by an import or a module-level assignment to a class
+    it does.  None did when #2162 landed.  If this reds, the handler pass is
+    not counting that handler: catch the class under its own name, or
+    resolve the alias there and retire the pin above with it."""
+    files, trees, _, _ = scanned_tree
+    caught = []
+    for f, tree in census_mod._scanned_trees(files, trees):
+        imported = census_mod._imports_and_classes(tree)[0]
+        assigned = census_mod._assigned_exprs(tree)
+        for func, node in census_mod._handlers_in_scope(tree):
+            for name in census_mod._handled_classes(node):
+                if name in census_mod.REFUSAL_CLASSES:
+                    continue
+                binds = census_mod._denoted_names(ast.Name(id=name, ctx=ast.Load()),
+                                                  imported, assigned)
+                if binds & census_mod.REFUSAL_CLASSES:
+                    caught.append((f, func, name))
+    assert caught == [], caught
+
+
+# ---- check(): the pass's verdict, and the refusal that keeps it from
+# answering without one.
+
+def test_check_goes_red_when_the_census_reports_an_unlisted_subclass(monkeypatch):
+    res = _result([2, 3, 126])
+    res["unlisted_subclasses"] = [("tools/x.py", "Sub"), ("model/y.py", "Refusal")]
+    monkeypatch.setattr(census_mod, "census", lambda: res)
+    ok, lines = census_mod.check()
+    assert not ok
+    assert any(ln.lstrip().startswith("RED") and "REFUSAL_CLASSES" in ln for ln in lines)
+    assert any("tools/x.py: Sub" in ln for ln in lines), "\n".join(lines)
+    assert any("model/y.py: Refusal" in ln for ln in lines), "\n".join(lines)
+
+
+def test_check_refuses_rather_than_pass_a_census_that_skipped_the_pass(monkeypatch):
+    """Rule 8 on the wiring: a census result with no `unlisted_subclasses`
+    key must not read as "none".  Defaulting the key to [] is the input that
+    satisfies the check while the pass is switched off -- a refactor that
+    drops the key would pass in silence.  REFUSED is the answer."""
+    res = _result([2, 3, 126])
+    del res["unlisted_subclasses"]
+    monkeypatch.setattr(census_mod, "census", lambda: res)
+    with pytest.raises(census_mod.Refused):
+        census_mod.check()
+
+
+def test_the_green_line_states_that_the_pass_ran(monkeypatch):
+    monkeypatch.setattr(census_mod, "census", lambda: _result([2, 3, 126]))
+    ok, lines = census_mod.check()
+    assert ok, "\n".join(lines)
+    assert any(ln.lstrip().startswith("ok") and "REFUSAL_CLASSES" in ln for ln in lines)
+
+
+def test_render_names_unlisted_subclasses_and_says_so_when_there_are_none():
+    res = _result([2, 3, 126])
+    assert "none -- every refusal subclass" in census_mod.render(res)
+    res["unlisted_subclasses"] = [("tools/x.py", "Sub")]
+    out = census_mod.render(res)
+    assert "tools/x.py: Sub" in out
+    assert "none -- every refusal subclass" not in out
