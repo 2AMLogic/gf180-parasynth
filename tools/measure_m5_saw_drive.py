@@ -22,6 +22,8 @@ lowest Harmonic shape error such that
   * saw upper wanted power (probe, MIDI 84 and 96) not below the baseline's,
   * every pulse event identical to the baseline (the invariance control).
 A candidate that does not improve on the baseline is not a winner.
+A comparison needs all four drives measured: a merge missing any of them, or
+holding a refused one, is REFUSED and no candidate is chosen over the rest.
 Confirmation: M5B (its MIDI 72 saw was not used to select) and probe points at
 untouched notes (36, 48, 60, 72, 108, 120): relative unwanted energy not worse
 by > 1 dB, no output rail samples.
@@ -30,9 +32,9 @@ Exit status follows `tools/exit_contract.py`: 0 when at least one drive was
 measured, 2 (REFUSED, one `REFUSED:` line on stdout, the report still
 written) when every drive refused, and 2 with no report for a drive outside
 the budget; for one whose calibrated volume does not fit the register or
-whose development note renders at zero or non-finite RMS; and for `--merge`
-over a set whose baseline row refused or is absent (#1936) -- the selection
-rule is relative to the baseline and cannot be applied without it.
+whose development note renders at zero or non-finite RMS (#1936); and for
+`--merge` over an incomplete set -- baseline or candidate refused or absent
+(#1804).
 """
 from __future__ import annotations
 
@@ -59,7 +61,8 @@ DEV = (84, 96)
 
 
 class Refused(refusal.Refused, RuntimeError):
-    """A requested saw drive is outside the frozen candidate budget."""
+    """A stated missing precondition: a requested saw drive is outside the
+    frozen candidate budget, or a merge lacks a measured baseline or candidate."""
 
 
 @contextlib.contextmanager
@@ -130,15 +133,33 @@ def r1_binding(drive: float, f: float) -> dict:
             "tree_matches_pin": now == pinned, "candidate_changes_r1_bytes": cand != pinned}
 
 
+def _unmeasured(rows):
+    """Every required drive the comparison cannot rank, each named with its
+    reason, in frozen order."""
+    why = []
+    for d in (BASE_DRIVE,) + CANDIDATES:
+        r = rows.get(str(d))
+        if r is None:
+            why.append(f"drive {d} missing")
+        elif not isinstance(r, dict):
+            why.append(f"drive {d} not a row ({type(r).__name__})")
+        elif "refused" in r:
+            why.append(f"drive {d} refused ({r['refused']})")
+    return why
+
+
 def select(rows):
-    b = ol.require_baseline(rows)
+    unmeasured = _unmeasured(rows)
+    if unmeasured:
+        return {"refused": "incomplete saw-drive comparison: " + "; ".join(unmeasured),
+                "chosen": None, "confirmation": None}
+    b = rows[str(BASE_DRIVE)]
     be = b["M5A"]["errors"]
     verdicts = {}
     for d in CANDIDATES:
         r = rows.get(str(d))
         if r is None or "refused" in r:
-            verdicts[str(d)] = {"admissible": False,
-                                "reasons": [f"REFUSED: {r['refused'] if r else ol.NO_RECORD}"]}
+            verdicts[str(d)] = {"admissible": False, "reasons": [f"REFUSED: {r and r.get('refused')}"]}
             continue
         c = r["M5A"]["errors"]
         why = []
@@ -218,6 +239,9 @@ def _run(argv) -> int:
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.write_text(json.dumps(res, indent=1) + "\n")
     print(f"wrote {a.out}")
+    refused = res.get("selection", {}).get("refused")
+    if refused:
+        raise Refused(refused)
     return ol.drives_exit(rows)
 
 
