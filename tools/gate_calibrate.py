@@ -343,6 +343,9 @@ def calibrate(tabs: dict, force_k: int | None = None, expected: dict | None = No
         out["status"] = "REFUSED: no k reaches the development->calibration coverage requirement"
         return out
     for s, t in tabs.items():
+        # keyed by GROUP_NAMES[g] over range(3): unique by construction while
+        # GROUP_NAMES is three distinct names, one per group index -- the
+        # literal triple it is, pinned in tools/test_dict_key_residue.py (#2332).
         row = {"keys": len(t["keys"]), "n_takes": len(t["rows"]), "no_verdict": t["missing"],
                "groups": {GROUP_NAMES[g]: len({r["key"] for r in t["rows"] if r["group"] == g}) for g in range(3)}}
         cal = matched(t["rows"], 1, k)

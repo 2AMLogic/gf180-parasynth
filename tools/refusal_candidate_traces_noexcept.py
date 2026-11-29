@@ -57,6 +57,10 @@ ALREADY_TRACED = (
     "fpga/selected_preset.py:28",
     "model/bd_pedestal.py:483",
 )
+# keyed by trace id: unique by construction -- refusal_candidate_traces.py
+# (the #1576 plan, `base` above) asserts on import that its TRACES ids are
+# distinct (and number 37), so a duplicate cannot be imported for this table
+# to collapse (#2332).
 _by_id = {t["id"]: t for t in base.TRACES}
 
 CLAP = "tools/clap_burst_timing_qual.py"

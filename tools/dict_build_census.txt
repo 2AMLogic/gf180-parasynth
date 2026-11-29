@@ -1,0 +1,60 @@
+# dict_build_census -- 45 sites in 34 files (#2243's filter: subscript / attribute / .get key, non-test .py under tools/ fpga/ model/ pnr/ docs/ rtl-sketch/ spec/ audition/)
+# path  key  xN  lines  disposition -- why
+
+fpga/build_arty.py  {p.name: ...}       212  unique -- #2237 triage: glob/iterdir
+fpga/build_arty_pads.py  {p.name: ...}       292  unique -- #2237 triage: glob/iterdir
+fpga/build_arty_sd.py  {p.name: ...}       285  unique -- #2237 triage: glob/iterdir
+fpga/publish_arty.py  {c['name']: ...}       206  owned -- #2223 owns it
+fpga/publish_arty.py  {p.name: ...}       398  unique -- #2237 triage: iterdir() names each file once
+fpga/publish_selected.py  {p.name: ...}  x2  115,154  unique -- #2237 triage: glob/iterdir
+model/discrimination_run.py  {k[len(_MEAS):]: ...}       416  annotated -- #2237: fixed -- only '_meas.' keys admitted, strip injective
+model/reference_movement.py  {k.split()[0]: ...}       235  annotated -- #2332 _INJECTED_TAGS is a literal pair with distinct first words
+tools/bd_pitch_predeclaration.py  {c['id']: ...}       517  owned -- #2222 owns it
+tools/bd_pitch_predeclaration.py  {t.get('name'): ...}       251  owned -- #2223 owns it
+tools/capability_pack.py  {p.name: ...}       184  unique -- #2237 triage: a literal tuple
+tools/child_failure_escape_census.py  {k.arg: ...}  x2  558,381  unique -- #2237 triage: k.arg
+tools/child_failure_escape_census.py  {mod.stem: ...}       296  annotated -- #2237: a shared stem is removed again two lines later, with a notice
+tools/child_failure_escape_census.py  {unit.uid: ...}  x2  321,542  annotated -- #2237: (stem, name); shared stems are never resolved
+tools/compare_mono_attack_context.py  {r['condition']: ...}       59  owned -- #2222 owns it
+tools/cymbal_band_balance.py  {p['name']: ...}  x2  1030,1024  annotated -- #2237: every value is the constant True
+tools/cymbal_vca_drive.py  {r[3]: ...}  x3  755,872,918  owned -- #2222 owns it
+tools/diagnose_m1a_harmonic_phase.py  {e['note']: ...}  x3  461,559,661  annotated -- #2237: a function of the note alone / last-wins intended
+tools/estimator_refusal_census.py  {d.label: ...}  x3  1078,1080,1081  guarded -- #2332 to_json.by_label refuses a label two Defs share, above
+tools/estimator_refusal_census.py  {m.info: ...}       472  annotated -- #2332 one ModInfo per indexed path, keyed by identity
+tools/estimator_refusal_census.py  {t.label: ...}       1088  guarded -- #2332 to_json.by_label refuses a label two Defs share, above
+tools/external_claim.py  {c.get('id'): ...}  x2  137,167  owned -- #2222 owns it
+tools/gate_calibrate.py  {GROUP_NAMES[g]: ...}       350  annotated -- #2332 GROUP_NAMES is a literal triple; range(3) names each once
+tools/manifest.py  {m['name']: ...}       619  owned -- #2223 owns it
+tools/pekonen_coloration_probe.py  {r['note']: ...}  x2  100,101  owned -- #2222 owns it
+tools/perceptual_gate.py  {q.name: ...}       993  unique -- #2237 triage: glob/iterdir
+tools/performance_suite.py  {p.name: ...}       159  unique -- #2237 triage: a literal tuple (phrases() pinned)
+tools/probes/cymbal_400_production_tail.py  {p.name: ...}       171  unique -- #2237 triage: glob/iterdir
+tools/probes/noise_fixture_duration.py  {c.cid: ...}  x2  285,286  annotated -- #2237: CASES cids pinned unique
+tools/probes/noise_fixture_duration.py  {r['seconds']: ...}       366  guarded -- #2332 _confirmations refuses a duration base and cand share, above
+tools/probes/permitted_differences.py  {c.cid: ...}  x4  1198,1780,1964,1965  annotated -- #2237: CASES cids pinned unique
+tools/probes/residual_dc.py  {r['condition']: ...}  x2  1200,1714  owned -- #2222 owns it
+tools/probes/residual_dc.py  {row['voice']: ...}  x2  1200,1714  owned -- #2222 owns it
+tools/probes/tom_distortion.py  {f.__name__[5:]: ...}       1456  annotated -- #2332 a literal tuple of distinct defs; the strip is the whole prop_ prefix (injectivity pinned)
+tools/r0_capture.py  {t['id']: ...}  x3  1278,1280,1283  annotated -- #2332 check_session refuses a repeated take id before any result exists; analyse runs it unconditionally
+tools/r1_release_trials.py  {c['id']: ...}       113  guarded -- #2237: _repeated_control_ids refuses above; reached only when distinct
+tools/refusal_candidate_trace.py  {str(k)[:40]: ...}       192  annotated -- #2332 _brief is lossy by design: a brief, not a record
+tools/refusal_candidate_trace.py  {w.split('.')[0]: ...}       573  annotated -- #2332 every value is []; the loop that follows fills the one bucket per module, so the collapse drops nothing
+tools/refusal_candidate_traces_noexcept.py  {t['id']: ...}       64  annotated -- #2332 base.TRACES ids are unique by an import-time assert (refusal_candidate_traces.py), so a duplicate cannot be imported
+tools/run_case.py  {c['case_id']: ...}  x2  4556,4640  owned -- #2222 owns it
+tools/scorecard_delta.py  {p.stem: ...}       37  owned -- #2222 owns it
+tools/scorecard_delta.py  {r['case_id']: ...}       33  owned -- #2222 owns it
+tools/trial.py  {c['id']: ...}  x2  1120,1340  owned -- #2222 owns it
+tools/trial.py  {json.loads(x)['id']: ...}  x2  1212,1213  owned -- #2222 owns it
+tools/verify_attack_context_model.py  {r['condition']: ...}       142  owned -- #2222 owns it
+
+# every DictComp by the kind of its key (the census is subscript+attribute+get):
+#   name: 753
+#   joinedstr: 65
+#   call: 54
+#   subscript: 38
+#   attribute: 27
+#   tuple: 15
+#   get: 3
+#   boolop: 2
+#   ifexp: 2
+#   binop: 1
