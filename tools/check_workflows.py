@@ -20,7 +20,7 @@ passes -- rebuilt one level up, in the machinery that does the checking.
 This parses every workflow, and asserts the properties that silently break one.
 """
 from __future__ import annotations
-import pathlib, re, subprocess, sys
+import os, pathlib, re, subprocess, sys
 from dataclasses import dataclass, field
 
 try:
@@ -528,15 +528,19 @@ class PathScan:
 
 
 def tracked_files(repo: pathlib.Path = REPO) -> list[str]:
-    """`git ls-files`, or raise RuntimeError -- the caller REFUSES, never guesses."""
+    """`git ls-files`, exactly as named (#2246) -- `-z`, a NUL split over bytes
+    and `os.fsdecode`, because git C-quotes a name with a quote, tab, CR,
+    newline or non-ASCII byte and a text pipe rewrites CR and raises on
+    non-UTF-8 -- or raise RuntimeError: the caller REFUSES, never guesses."""
     try:
-        r = subprocess.run(["git", "-C", str(repo), "ls-files"], capture_output=True,
-                           text=True, timeout=60)
+        r = subprocess.run(["git", "-C", str(repo), "ls-files", "-z"], capture_output=True,
+                           timeout=60)
     except (OSError, subprocess.SubprocessError) as e:
         raise RuntimeError(f"git ls-files could not run: {e}") from e
     if r.returncode != 0:
-        raise RuntimeError(f"git ls-files exited {r.returncode}: {r.stderr.strip()}")
-    files = [l for l in r.stdout.splitlines() if l]
+        raise RuntimeError(f"git ls-files exited {r.returncode}: "
+                           f"{r.stderr.decode(errors='replace').strip()}")
+    files = [os.fsdecode(l) for l in r.stdout.split(b"\0") if l]
     if not files:
         raise RuntimeError("git ls-files returned no files")
     return files

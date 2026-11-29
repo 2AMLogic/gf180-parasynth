@@ -864,6 +864,19 @@ def _git(*args) -> str:
         return ""
 
 
+def _untracked_paths() -> list[str]:
+    """Untracked, unignored paths, exactly as named (#2246): `-z`, a NUL split
+    over bytes and `os.fsdecode`. Through `_git`'s text pipe a non-UTF-8 name
+    raised, `except Exception` turned that into "" and a tree with untracked
+    files read as clean."""
+    try:
+        out = subprocess.check_output(["git", "-C", str(ROOT), "ls-files", "-z", "--others",
+                                       "--exclude-standard"], stderr=subprocess.DEVNULL)
+    except Exception:
+        return []
+    return [os.fsdecode(p) for p in out.split(b"\0") if p]
+
+
 def worktree_state() -> dict:
     """The commit AND a hash of everything uncommitted. A clean SHA that
     silently means 'plus whatever was in the working tree' is worse than no
@@ -871,10 +884,10 @@ def worktree_state() -> dict:
     h = hashlib.sha256()
     diff = _git("diff", "HEAD")
     h.update(diff.encode())
-    untracked = [f for f in _git("ls-files", "--others", "--exclude-standard").split("\n") if f]
+    untracked = _untracked_paths()
     for rel in sorted(untracked):
         try:
-            h.update(rel.encode())
+            h.update(os.fsencode(rel))
             h.update(hashlib.sha256((ROOT / rel).read_bytes()).digest())
         except OSError:
             h.update(b"?")

@@ -26,7 +26,7 @@ Exit 0 clean, 1 if the merge would lose something, 2 if it could not run --
 this repository's convention, where 2 means no evidence rather than no problem.
 """
 from __future__ import annotations
-import argparse, subprocess, sys
+import argparse, os, subprocess, sys
 
 
 def git(*a: str) -> str:
@@ -35,6 +35,19 @@ def git(*a: str) -> str:
         print(f"git {' '.join(a)} failed: {r.stderr.strip()}", file=sys.stderr)
         raise SystemExit(2)
     return r.stdout
+
+
+def tree_paths(ref: str) -> set[str]:
+    """Every path in the tree at `ref`, exactly as named (#2246): `-z`, a NUL
+    split over bytes and `os.fsdecode`, because git C-quotes a name with a
+    quote, tab, CR, newline or non-ASCII byte and a text pipe rewrites CR and
+    raises on non-UTF-8. Exit 2 when git cannot answer, like `git`."""
+    r = subprocess.run(["git", "ls-tree", "-r", "--name-only", "-z", ref], capture_output=True)
+    if r.returncode != 0:
+        print(f"git ls-tree {ref} failed: {r.stderr.decode(errors='replace').strip()}",
+              file=sys.stderr)
+        raise SystemExit(2)
+    return {os.fsdecode(p) for p in r.stdout.split(b"\0") if p}
 
 
 def main() -> int:
@@ -61,12 +74,9 @@ def main() -> int:
         return 1
     tree = r.stdout.splitlines()[0].strip()
 
-    def paths(ref: str) -> set[str]:
-        return set(git("ls-tree", "-r", "--name-only", ref).splitlines())
-
-    in_base, in_result = paths(a.base), paths(tree)
+    in_base, in_result = tree_paths(a.base), tree_paths(tree)
     # Deleted on purpose by this branch: present at the merge base, gone at head.
-    deliberate = paths(merge_base) - paths(a.head)
+    deliberate = tree_paths(merge_base) - tree_paths(a.head)
     lost = sorted(in_base - in_result - deliberate)
 
     if deliberate & in_base:
