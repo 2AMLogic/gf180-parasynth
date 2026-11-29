@@ -509,6 +509,32 @@ def test_analyse_writes_nothing_when_one_measurement_is_incomplete(tmp_path):
     assert not any(jobs.glob("**/analysis.json"))
 
 
+@pytest.mark.parametrize("n", [2, 3])
+def test_analyse_refuses_measurements_that_share_a_name(tmp_path, n):
+    """#2215. `analyse()` keyed its measurement table by name blind, so of n
+    records named alike the later replaced the earlier in analysis.json and
+    nothing said so: `diagnose()` and `accept()` look a metric up by that
+    name, and would read the survivor's interval as the measurement's. The
+    refusal names the name and its count, and writes nothing."""
+    runs, jobs = tmp_path / "runs", tmp_path / "jobs"
+    render_rec = mf.render("T1", {"hz": 440.0}, lambda: _tone(), runs_dir=runs)
+    same = [_good_measurement(value=12.3 * (i + 1)) for i in range(n)]
+    with pytest.raises(mf.Refused, match=rf"'decay'.*\b{n}\b") as e:
+        mf.analyse(render_rec, same, analyser="demo", analyser_version="v1",
+                   config={}, jobs_dir=jobs)
+    assert not any(jobs.glob("**/analysis.json"))
+
+
+def test_analyse_keeps_every_measurement_when_the_names_are_distinct(tmp_path):
+    runs, jobs = tmp_path / "runs", tmp_path / "jobs"
+    render_rec = mf.render("T1", {"hz": 440.0}, lambda: _tone(), runs_dir=runs)
+    rec = mf.analyse(render_rec, [_good_measurement(name="T20", value=10.0),
+                                  _good_measurement(name="decay", value=12.3)],
+                     analyser="demo", analyser_version="v1", config={}, jobs_dir=jobs)
+    assert set(rec["measurements"]) == {"T20", "decay"}
+    assert rec["measurements"]["T20"]["value"] == 10.0
+
+
 def test_analyse_round_trips_through_json(tmp_path):
     runs, jobs = tmp_path / "runs", tmp_path / "jobs"
     render_rec = mf.render("T1", {"hz": 440.0}, lambda: _tone(), runs_dir=runs)
