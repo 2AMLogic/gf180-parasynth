@@ -37,8 +37,10 @@ without it. One blind spot the fix leaves is pinned as such: a dotted base.
 The #2093 section plants a RELATIVE from-import shadowing the family name or
 a subclass of it, which bound nothing: the callee is RUN as a member of a real
 package so the import resolves, each row is held to the interpreter's verdict,
-and each part of the fix is reverted in memory. A second blind spot is pinned
-as such: the module's `.Refused` attribute after the rebind.
+and each part of the fix is reverted in memory -- the pre-filter's two new
+terms one at a time, each on a tree only that term holds (#2228). A second
+blind spot is pinned as such: the module's `.Refused` attribute after the
+rebind.
 """
 from __future__ import annotations
 
@@ -3762,14 +3764,14 @@ def test_a_relative_import_of_unrelated_names_leaves_the_family_bindings_alone(t
     assert len(plain) == 1 and plain[0]["origins"] == ["unrel"], plain
 
 
-def _mutant_rows(mut, files) -> dict[str, tuple[list[str], str]]:
-    """A mutant scanner's rows for the `caller_rel_*` files, by caller stem:
-    (origins, classification) each, so a control's red is read as the row
-    the pre-fix reader produced."""
+def _mutant_rows(mut, files, infix: str = "caller_rel_") -> dict[str, tuple[list[str], str]]:
+    """A mutant scanner's rows for the caller files whose path contains
+    `infix`, by caller stem: (origins, classification) each, so a control's
+    red is read as the row the pre-fix reader produced."""
     idx = mut.build_index(files)
     return {s["site"].split("/")[-1].split(":")[0].removesuffix(".py"):
             (s["origins"], s["classification"])
-            for s in mut.scan(files, idx) if "caller_rel_" in s["site"]}
+            for s in mut.scan(files, idx) if infix in s["site"]}
 
 
 def test_with_the_relative_binding_reverted_both_shadowed_names_are_counted_again(tmp_path):

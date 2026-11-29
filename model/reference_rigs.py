@@ -1916,7 +1916,12 @@ class _PedalboardPlugin(_Plugin):
         record blamed the plugin: "NOT correctable through this plugin's own
         parameters", for a host anomaly. The refusal is a `render: REFUSED`
         row in the boundary's own words, and nothing that needs audio is
-        claimed after it."""
+        claimed after it.
+
+        The one empty render the boundary cannot refuse -- a trim that leaves
+        too little for the steady window -- reaches the Range sweep as EMPTY
+        rows, and the sweep's own summary is REFUSED for them too (#2151),
+        not the same wrong blame."""
         self.silence_state(0.05)
         checks = [self._pins_check(), self.written_pins_check()]
         try:
@@ -2092,6 +2097,11 @@ class ModelDPedalboardRig(_PedalboardPlugin):
         whose latency trim leaves nothing, so an empty window here is a trim
         that left too little for the steady cut.
 
+        When EVERY row is empty, this Check is REFUSED and names the render
+        (#2151): a sweep that measured nothing has no verdict about the plugin.
+        The "NOT correctable" sentence is for a sweep that measured positions
+        and rejected them -- including one with some empty rows.
+
         Selection rule, stated before the sweep runs: among the positions
         inside `RANGE_MAX_CENTS`, the one whose measured fundamental is CLOSEST
         to the commanded note. Ties cannot occur (the metric is a float) and a
@@ -2136,6 +2146,15 @@ class ModelDPedalboardRig(_PedalboardPlugin):
                "default_text": self.text(idx)}
         good = [r for r in rows if r["ok"]]
         if not good:
+            if all(r["empty"] for r in rows):
+                return rq.Check(
+                    "osc range calibration", rq.REFUSED,
+                    f"no Osc 1 Range position could be MEASURED: the sweep has "
+                    f"{len(rows)} rows and every one of them is EMPTY -- the "
+                    f"render, once the plugin's reported latency was removed, "
+                    f"was too short for the steady window. Nothing was measured, "
+                    f"so this is a finding about the host and its render, not "
+                    f"about whether the octave default can be corrected", det)
             return rq.Check(
                 "osc range calibration", rq.FAIL,
                 f"no Osc 1 Range position in {len(rows)} sounds the commanded "
@@ -2179,7 +2198,12 @@ class ModelDPedalboardRig(_PedalboardPlugin):
         dB down carries 20 dB less of whatever it is a reference for, and the
         quantisation floor of the fixed-point side it will be compared against
         is not movable. Every row is recorded, so "the clipping cannot be
-        corrected" is a table and not an assertion."""
+        corrected" is a table and not an assertion.
+
+        That sentence is for rows that were MEASURED and failed. A row
+        `check_level` REFUSED (an empty or silent render) measured nothing
+        about the level; when every row is one, the Check is REFUSED and
+        names the render (#2151)."""
         idx = self.I['master']
         was = self.p.get_parameter(idx)
         rows, chosen = [], None
@@ -2205,6 +2229,15 @@ class ModelDPedalboardRig(_PedalboardPlugin):
                "peak_window": [rq.PEAK_MIN, rq.PEAK_MAX],
                "clipped_max": rq.CLIPPED_MAX, "sweep": rows}
         if chosen is None:
+            if all(r["outcome"] == rq.REFUSED for r in rows):
+                return rq.Check(
+                    "level trim", rq.REFUSED,
+                    f"no master-volume position could be MEASURED: the sweep has "
+                    f"{len(rows)} rows and the level check REFUSED every one -- "
+                    f"an empty or silent render, which is the host's doing and "
+                    f"not a level. Nothing was measured about the clipping, so "
+                    f"this is a finding about the host and its render, not about "
+                    f"whether the clipping can be corrected", det)
             return rq.Check(
                 "level trim", rq.FAIL,
                 f"no master-volume position in {len(rows)} puts the peak inside "
