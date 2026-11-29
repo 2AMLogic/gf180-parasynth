@@ -40,6 +40,7 @@ import cymbal_tone_realisation as ct           # noqa: E402
 import tone_stage_schematic as ts              # noqa: E402
 import werner_fig4 as wf                       # noqa: E402
 import werner_fig9 as w9                       # noqa: E402
+import exit_contract                           # noqa: E402
 
 ABLATION = bb.SCORECARD / "balance" / "balance-ablation.json"
 
@@ -524,6 +525,203 @@ def test_resolving_the_tone_term_made_the_gaps_bigger_not_smaller(figs):
     assert moved["short"] == pytest.approx(1.56, abs=0.02), moved
 
 
+# ---- #1928: a NON-FINITE figure-route bound or gap used to pass rule-bind
+#
+# `rule-bind` takes `max()` over the three bands' gaps and over the FIGURE
+# route's bounds, and Python's `max()` drops a NaN that is not its first
+# argument. A non-finite FIGURE bound in the `decay` band shrank "the widest
+# bound anyone has offered for the tone term" from 21.3 dB to 14.7 dB and the
+# magnitude claim passed against that smaller number; an infinite gap
+# satisfied `biggest > widest` outright. The figure route's numbers come from
+# `werner_fig9.extrapolation_bound`, which no record loader guards. Measured
+# through `properties()` on `origin/main` @ `dd0449e0`, before the guards: 12
+# of the 18 `rule-bind` rows below PASSED and the other 6 FAILED printing the
+# non-finite value where a bound belongs (`widest FIGURE tone bound nan`);
+# `figure_tone_term` returned every one of its 39 rows as a level.
+
+#: `isnan` alone is blind to the two infinities (#134).
+NON_FINITE_FIGURE = (("nan", float("nan")), ("+inf", float("inf")),
+                     ("-inf", float("-inf")))
+
+
+def _wrap(monkeypatch, name, alter):
+    """`bb.<name>` := `alter(real, *args, **kwargs)`. The real function is
+    handed to `alter`, so every call it leaves alone is still the real one."""
+    real = getattr(bb, name)
+
+    def wrapped(*args, **kwargs):
+        return alter(real, *args, **kwargs)
+
+    monkeypatch.setattr(bb, name, wrapped)
+
+
+def _bound_with(monkeypatch, bands, **override):
+    """`extrapolation_bound`'s result for `bands`, as `_bound_cached` returns
+    it, with `override` on top -- a copy, so the real `_BOUND_CACHE` is never
+    poisoned."""
+    def alter(real, band, hz, db, f):
+        got = real(band, hz, db, f)
+        return {**got, **override} if band in bands else got
+    _wrap(monkeypatch, "_bound_cached", alter)
+
+
+def _figure_term_with(monkeypatch, bands, **override):
+    """`figure_tone_term`'s result for `bands` with `override` on top: the
+    term function itself bypassed, which is what a mock -- or any future
+    caller -- handing `rule-bind` a non-finite bound looks like."""
+    def alter(real, band, fig9, **kwargs):
+        got = real(band, fig9, **kwargs)
+        return {**got, **override} if band in bands else got
+    _wrap(monkeypatch, "figure_tone_term", alter)
+
+
+def _gap_with(monkeypatch, bands, **override):
+    """`gap_db`'s SCHEMATIC-route result for `bands` with `override` on top.
+    The figure-route call passes through: `rule-bind` reads only `bound_db`
+    from it, and the gap it compares is the schematic route's."""
+    def alter(real, fig9, corner_hz, **kwargs):
+        got = real(fig9, corner_hz, **kwargs)
+        if kwargs.get("route", None) in (None, bb.ROUTE_SCHEMATIC):
+            got = {**got, **{b: {**got[b], **override} for b in bands}}
+        return got
+    _wrap(monkeypatch, "gap_db", alter)
+
+
+@pytest.mark.parametrize("value", [v for _, v in NON_FINITE_FIGURE],
+                         ids=[n for n, _ in NON_FINITE_FIGURE])
+@pytest.mark.parametrize("field", ("lo_db", "hi_db"))
+@pytest.mark.parametrize("band", bb.BANDS)
+def test_figure_tone_term_refuses_a_non_finite_bound_naming_band_and_field(
+        figs, monkeypatch, band, field, value):
+    """Injected where the figure route's numbers come from: the output of
+    `werner_fig9.extrapolation_bound`, which no record guard reads."""
+    fig9, _ = figs
+    _bound_with(monkeypatch, (band,), **{field: value})
+    with pytest.raises(bb.Refused) as e:
+        bb.figure_tone_term(band, fig9)
+    assert f"{band} band" in str(e.value), str(e.value)
+    assert f"{field} = " in str(e.value), str(e.value)
+
+
+@pytest.mark.parametrize("value", [v for _, v in NON_FINITE_FIGURE],
+                         ids=[n for n, _ in NON_FINITE_FIGURE])
+@pytest.mark.parametrize("field", ("hz", "db"))
+@pytest.mark.parametrize("band", bb.BANDS)
+def test_figure_tone_term_refuses_a_non_finite_frequency_or_level(
+        figs, monkeypatch, band, field, value):
+    """`hz` is the frequency asked for and `db` is `tone_db`'s answer; neither
+    passes through the bound, so a guard on the bound alone returns both."""
+    fig9, _ = figs
+    ask = {"at_hz": value} if field == "hz" else {}
+    if field == "db":
+        _wrap(monkeypatch, "tone_db", lambda real, *a, **k: np.array([value]))
+    with pytest.raises(bb.Refused) as e:
+        bb.figure_tone_term(band, fig9, **ask)
+    assert f"{band} band" in str(e.value), str(e.value)
+    assert f"{field} = " in str(e.value), str(e.value)
+
+
+@pytest.mark.parametrize("band", bb.BANDS)
+def test_figure_tone_term_refuses_a_width_that_overflows_two_finite_bounds(
+        figs, monkeypatch, band):
+    """`width_db` is `hi_db - lo_db`, and two FINITE bounds can differ by more
+    than a float holds. Only `width_db` is non-finite here, so a guard over
+    `lo_db` / `hi_db` alone returns `inf` as a bound."""
+    fig9, _ = figs
+    _bound_with(monkeypatch, (band,), lo_db=-1e308, hi_db=1e308)
+    with pytest.raises(bb.Refused) as e:
+        bb.figure_tone_term(band, fig9)
+    assert "width_db = inf" in str(e.value), str(e.value)
+    assert "lo_db = " not in str(e.value) and "hi_db = " not in str(e.value)
+
+
+@pytest.mark.parametrize("value", [v for _, v in NON_FINITE_FIGURE],
+                         ids=[n for n, _ in NON_FINITE_FIGURE])
+@pytest.mark.parametrize("band", bb.BANDS)
+def test_the_gate_refuses_a_non_finite_figure_bound_from_its_source(
+        figs, monkeypatch, band, value):
+    """The issue's rows through the gate that ships. Before #1928 the bound
+    reached `rule-bind`'s `max()` unguarded, and the property PASSED for
+    `decay` (on a widest bound of 14.7 dB) and for `short`."""
+    fig9, corner = figs
+    _bound_with(monkeypatch, (band,), lo_db=value, hi_db=value)
+    with pytest.raises(bb.Refused) as e:
+        bb.properties(fig9, corner)
+    assert f"{band} band" in str(e.value), str(e.value)
+    assert "lo_db = " in str(e.value), str(e.value)
+
+
+#: `(lo_db, hi_db)` handed to one band's figure term, and the width each
+#: propagates to that band's `bound_db`: (nan, nan) a NaN width, (-inf, +inf)
+#: a +inf width, (+inf, -inf) a -inf width.
+POISONED_BOUNDS = (("nan", float("nan"), float("nan")),
+                   ("+inf", float("-inf"), float("inf")),
+                   ("-inf", float("inf"), float("-inf")))
+
+
+@pytest.mark.parametrize("lo, hi", [(lo, hi) for _, lo, hi in POISONED_BOUNDS],
+                         ids=[n for n, _, _ in POISONED_BOUNDS])
+@pytest.mark.parametrize("band", bb.BANDS)
+def test_rule_bind_refuses_a_non_finite_figure_bound_even_from_a_bypassed_term(
+        figs, monkeypatch, band, lo, hi):
+    """The issue's table row by row, with the term function mocked directly so
+    `figure_tone_term`'s own guard is not what refuses. `rule-bind`'s `max()`
+    is then the last thing that can see the non-finite bound -- and it
+    dropped it: `low` is the reference, so poisoning it poisons all three."""
+    fig9, corner = figs
+    _figure_term_with(monkeypatch, (band,), lo_db=lo, hi_db=hi)
+    reached = bb.gap_db(fig9, corner, route=bb.ROUTE_FIGURE)[band]["bound_db"]
+    assert not math.isfinite(reached), f"the poison never reached {band}'s bound_db: {reached}"
+    ok, detail = bb.properties(fig9, corner)["rule-bind"]
+    assert ok is not True, detail
+    assert f"figure {band} bound_db = " in detail, detail
+
+
+@pytest.mark.parametrize("value", [v for _, v in NON_FINITE_FIGURE],
+                         ids=[n for n, _ in NON_FINITE_FIGURE])
+@pytest.mark.parametrize("band", bb.BANDS)
+def test_rule_bind_refuses_a_non_finite_gap_even_from_a_bypassed_gap_db(
+        figs, monkeypatch, band, value):
+    """`biggest = max(abs(v["gap_db"]) ...)`. A NaN in `decay` or `short` was
+    dropped -- the short band's 39.8 dB gap left the claim -- and an infinite
+    gap in ANY band satisfied `biggest > widest` outright."""
+    fig9, corner = figs
+    _gap_with(monkeypatch, (band,), gap_db=value)
+    reached = bb.gap_db(fig9, corner)[band]["gap_db"]
+    assert not math.isfinite(reached), f"the poison never reached {band}'s gap_db: {reached}"
+    ok, detail = bb.properties(fig9, corner)["rule-bind"]
+    assert ok is not True, detail
+    assert f"schematic {band} gap_db = " in detail, detail
+
+
+def test_the_unmodified_figure_route_still_passes_in_the_same_harness(figs, monkeypatch):
+    """The control row: every wrapper installed and altering nothing. The
+    committed artifacts pass every property THROUGH the harness, and
+    `rule-bind` still reads the widest FIGURE bound at 21.3 dB."""
+    fig9, corner = figs
+    _bound_with(monkeypatch, ())
+    _figure_term_with(monkeypatch, ())
+    _gap_with(monkeypatch, ())
+    got = bb.properties(fig9, corner)
+    assert all(ok is True for ok, _ in got.values()), got
+    assert got["rule-bind"][1].endswith("widest FIGURE tone bound 21.3"), got["rule-bind"][1]
+
+
+@pytest.mark.parametrize("mode", ["--check", "--json"])
+@pytest.mark.parametrize("band", ("decay", "short"))
+def test_cli_refuses_a_non_finite_figure_bound(mode, band, monkeypatch, tmp_path, capsys):
+    """What a CI step runs: exit 2 with `REFUSED:` naming the band and the
+    field, and no evidence record written. Before #1928 both of these bands
+    printed `gate: PASS` and exited 0."""
+    _bound_with(monkeypatch, (band,), lo_db=float("nan"), hi_db=float("nan"))
+    dest = tmp_path / "evidence.json"
+    args = [mode, str(dest)] if mode == "--json" else [mode]
+    assert bb.main(args) == 2
+    out = capsys.readouterr().out
+    assert out.startswith("REFUSED:") and f"{band} band" in out and "lo_db = nan" in out, out
+    assert not dest.exists()
+
+
 # ---- the ablation's level solver ------------------------------------------
 
 
@@ -658,8 +856,8 @@ def test_a_gain_common_to_all_three_bands_is_blind_everywhere(figs):
 
 def test_the_clean_gate_passes_and_every_control_is_caught(figs):
     fig9, corner = figs
-    ok, lines = bb.check(fig9, corner)
-    assert ok, "\n".join(lines)
+    status, lines = bb.check(fig9, corner)
+    assert status == exit_contract.PASS, "\n".join(lines)
     assert any("5/5 controls" in ln for ln in lines), "\n".join(lines)
     assert any("1/1 blind-by-construction" in ln for ln in lines), "\n".join(lines)
 
@@ -729,3 +927,101 @@ def test_report_prints_finite_balance_for_a_subnormal_reference(low_level_record
     table = capsys.readouterr().out.split("Balance relative to the low band:")[1]
     row = next(line for line in table.splitlines() if line.strip().startswith("decay "))
     assert row.split()[-2] == f"{expected:+.2f}"
+
+
+# ---- #1852: a rule-bind refusal is REFUSED, never FAIL ----------------------
+#
+# Measured on the unmodified base, main @ 528a228b, red-first: with
+# `shipped_rule_levels` planted to refuse, `--check` printed
+# `FAIL rule-bind  REFUSED: <reason>` under `gate: FAIL` and exited 1, while
+# `--report` and `--json` on the same input printed `REFUSED: <reason>` and
+# exited 2. Nothing had been measured -- the registers could not be READ --
+# and the reader was told they disagreed with the energies.
+
+
+PLANTED = "planted: candidate3.json is unreadable"
+LABEL = {exit_contract.PASS: "PASS", exit_contract.FAIL: "FAIL",
+         exit_contract.REFUSED: "REFUSED"}
+
+
+def _refusing_rule_bind(monkeypatch, *, once=False):
+    """Make the rule-bind read REFUSE: `shipped_rule_levels` raises with
+    `PLANTED`. With `once` it answers from its second call on, which is the
+    only way a WRITTEN record comes to carry a refused gate: `record()` reads
+    the gate before its own tables, and a really unreadable record refuses
+    those too, so no file is written at all (the `--json` case of
+    `test_cli_refuses_a_zero_unit_energy`)."""
+    real = bb.shipped_rule_levels
+    calls = []
+
+    def plant(*args, **kwargs):
+        calls.append(1)
+        if once and len(calls) > 1:
+            return real(*args, **kwargs)
+        raise bb.Refused(PLANTED)
+
+    monkeypatch.setattr(bb, "shipped_rule_levels", plant)
+
+
+def _swap_peaks_on_the_clean_path(monkeypatch):
+    """A MEASURED failure in a row other than rule-bind: every `properties()`
+    call runs under the existing SWAP_PEAKS control, which `EXPECTED` pins to
+    `chain-normalisation` alone. `main()` never passes `defect=`, so the
+    control is applied by wrapping the call rather than the keyword."""
+    real = bb.properties
+    monkeypatch.setattr(bb, "properties", lambda fig9, corner, *, defect=None:
+                        real(fig9, corner, defect="SWAP_PEAKS"))
+
+
+def _row(out, name):
+    """The gate's one `<PASS|FAIL|REFUSED>  <name>  ...` row, unindented."""
+    hits = [ln for ln in out.splitlines() if ln.split()
+            and ln.split()[0] in LABEL.values() and ln.split()[1:2] == [name]]
+    assert len(hits) == 1, f"expected one {name!r} row in:\n{out}"
+    return hits[0].strip()
+
+
+def test_a_rule_bind_refusal_is_printed_refused_and_exits_with_the_refusal_status(
+        capsys, monkeypatch, figs):
+    """The issue's reproduction. The row carries the reader's own reason, the
+    other four properties still report, the gate says REFUSED, and the exit
+    status is this tool's declared refusal status -- not FAIL's 1."""
+    _refusing_rule_bind(monkeypatch)
+    status, lines = bb.check(*figs)
+    assert status == exit_contract.REFUSED, "\n".join(lines)
+    assert bb.main(["--check"]) == exit_contract.REFUSED
+    out = capsys.readouterr().out
+    row = _row(out, "rule-bind")
+    assert row.startswith("REFUSED  rule-bind"), row
+    assert PLANTED in row, row
+    for name in ("chain-normalisation", "tone-bound", "centre-bound-tighter", "refusal-live"):
+        assert _row(out, name).startswith("PASS  "), out
+    assert "gate: REFUSED" in out and "gate: FAIL" not in out, out
+    # The controls did not run, and are not reported as if they had.
+    assert "the clean run does not pass; the controls below mean nothing" in out, out
+    assert "MOVED" not in out and "controls turned" not in out, out
+
+
+@pytest.mark.parametrize("mode", ["--check", "--json"])
+@pytest.mark.parametrize("refuse, swap_peaks, expected", [
+    (False, False, exit_contract.PASS),
+    (False, True, exit_contract.FAIL),
+    (True, False, exit_contract.REFUSED),
+    (True, True, exit_contract.FAIL)],
+    ids=["clean", "measured-failure", "refusal", "failure-over-refusal"])
+def test_the_gate_answers_fail_over_refused_over_pass(
+        capsys, tmp_path, monkeypatch, mode, refuse, swap_peaks, expected):
+    """FAIL outranks REFUSED and REFUSED is not PASS, through both `--check`
+    and `--json`, whose `gate` block carries the outcome instead of a bare
+    `pass: false` that a measured failure would print identically."""
+    if refuse:
+        _refusing_rule_bind(monkeypatch, once=True)
+    if swap_peaks:
+        _swap_peaks_on_the_clean_path(monkeypatch)
+    dest = tmp_path / "record.json"
+    rc = bb.main([mode, str(dest)] if mode == "--json" else [mode])
+    assert rc == expected, capsys.readouterr().out
+    if mode == "--json":
+        gate = json.loads(dest.read_text())["gate"]
+        assert (gate["status"], gate["outcome"], gate["pass"]) == (
+            expected, LABEL[expected], expected == exit_contract.PASS), gate
