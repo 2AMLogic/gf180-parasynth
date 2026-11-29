@@ -274,6 +274,28 @@ def test_check_reports_two_reads_at_different_model_states_under_one_seal(repo):
     assert any("different model states" in ln for ln in lines), lines
 
 
+def test_check_passes_on_an_existing_seal_directory_with_no_seals(repo):
+    """The control for the refusal below: an EMPTY seal directory is a
+    repository that has sealed nothing yet, which `check` says and passes
+    (`tools/run_case.py` refuses every Holdout-split case on its own)."""
+    code, lines = ho.check()
+    assert code == ho.OK, "\n".join(lines)
+    assert any("no seal is committed yet" in ln for ln in lines), lines
+
+
+def test_check_refuses_when_the_seal_directory_does_not_exist(repo, monkeypatch,
+                                                             tmp_path):
+    """A MISSING seal directory is not an empty one (#1998): nothing was
+    checked, and `OK` here would read as "every seal holds up"."""
+    missing = tmp_path / "nowhere" / "holdout"
+    monkeypatch.setattr(ho, "SEAL_DIR", missing)
+    monkeypatch.setattr(ho, "LEDGER", missing / "LEDGER.json")
+    code, lines = ho.check()
+    assert code == ho.REFUSED
+    assert any("REFUSED" in ln and "does not exist" in ln for ln in lines), lines
+    assert not any("no seal is committed yet" in ln for ln in lines), lines
+
+
 # ===========================================================================
 # The runner: the gate, the marker on the record, and the ledger entry
 # ===========================================================================

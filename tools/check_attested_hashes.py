@@ -41,8 +41,9 @@ OUTCOMES (docs/failure-modes.md: REFUSED is a first-class outcome):
              three-artefact regeneration recipe
     exit 2   REFUSED: missing evidence/inventory, unparseable JSON, missing
              provenance hash, a pathed check entry with no committed
-             content_hash, or no inventories at all -- "cannot run" is
-             never rendered as "pass"
+             content_hash, no inventories at all, or a pair that attests no
+             file (no file list and no pathed check) -- "cannot run" and
+             "nothing compared" are never rendered as "pass"
 
 A deleted-but-not-regenerated attested file is exit 1, not 2: the committed
 hash is still a fact and absence is the largest possible drift. Exit 2 is
@@ -170,6 +171,13 @@ def check_tree(root: pathlib.Path = REPO) -> tuple[int, str]:
             drifts.append(
                 f"DRIFT {name}: the envelope hashes file(s) the inventory "
                 f"no longer lists: {', '.join(extra)}")
+
+        # -- nothing attested (#1998): no file list, no pathed check --------
+        if not pathed and not listed:
+            return 2, (f"REFUSED: {name} attests no file (no file list in the "
+                       f"inventory and no pathed entry in "
+                       f"attestation.checks[]) -- nothing was compared, and "
+                       f"an uncompared inventory is not a pass")
 
         # -- per-file hash comparison ----------------------------------------
         for path, committed in pathed:

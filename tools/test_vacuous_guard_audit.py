@@ -273,6 +273,66 @@ def test_own_nodes_does_not_descend_into_a_nested_def_that_is_a_body_statement()
                    for n in vga._own_nodes(outer.node))
 
 
+# ---------------------------------------------------------------------------
+# the advisory marks (#1998): a display is constant only if an input cannot
+# empty it
+# ---------------------------------------------------------------------------
+def _mark(expr: str) -> str:
+    return vga._domain(ast.parse(expr, mode="eval").body)
+
+
+def test_an_empty_or_all_unpacked_display_is_not_a_constant_population():
+    """`[*a, *b]` is `a + b` spelled as a display, and `()` is nothing: both
+    are empty whenever the input is, so neither may hide under `[const?]` --
+    which is what `tools/mono_m1a_score.py::load_reference` did."""
+    for display in ("[]", "()", "{}", "[*a, *b]", "(*a,)", "{*a}", "{**d}"):
+        assert _mark(display) == "", display
+
+
+def test_a_display_with_one_literal_element_is_constant():
+    for display in ("[1, *xs]", "[*xs, 'silence']", "{'k': v, **d}", "('a',)"):
+        assert _mark(display) == "const?", display
+
+
+def test_an_all_unpacked_display_of_marked_operands_keeps_the_operands_mark():
+    """The same rule as `KEYS + MORE_KEYS` (#1957), because `[*KEYS, *MORE]`
+    is that sum: one constant operand makes the whole display non-empty."""
+    assert _mark("[*KEYS, *MORE]") == "const?"
+    assert _mark("[*KEYS, *range(n)]") == "const?"
+    assert _mark("[*range(3), *range(n)]") == "int?"
+    assert _mark("{**KEYS, **x['more']}") == ""
+
+
+def test_numpy_spaces_are_integer_domains_like_range():
+    for call in ("np.geomspace(a, b, 90)", "np.linspace(0, 1, 90)",
+                 "np.logspace(-3, 2, 90)", "geomspace(a, b, 90)"):
+        assert _mark(call) == "int?", call
+
+
+def test_a_combinator_takes_the_weakest_of_its_operands():
+    """`product` / `zip` are empty if ANY operand is, so an integer domain in
+    any of them is `int?` however constant the others are; a starred
+    comprehension contributes its element, so `*[range(len(f)) for f in fam]`
+    is `range(len(f))` and not an unmarkable display."""
+    for expr in ("itertools.product(*[range(len(f)) for f in families])",
+                 "product(KEYS, range(n))", "zip(range(3), range(n))",
+                 "combinations(range(5), 2)"):
+        assert _mark(expr) == "int?", expr
+    assert _mark("product(KEYS, MORE)") == "const?"
+    assert _mark("zip(KEYS, xs)") == ""
+
+
+def test_the_real_tree_rows_the_marks_were_wrong_for():
+    """The three rows #1998 named, on the tree as it stands: the two integer
+    grids are advisory, the all-unpacked display is open, and the repaired
+    `check_tree` is no longer listed."""
+    rows = {(h.path, h.func, h.kind): h.mark for h in vga.audit_tree()}
+    assert rows[("tools/mono_m1a_score.py", "load_reference", "for-loop refuses")] == ""
+    assert rows[("model/audio_measure.py", "glide_law", "for-loop counts")] == "int?"
+    assert rows[("tools/werner_fig9.py", "identify_marked", "for-loop counts")] == "int?"
+    assert ("tools/check_attested_hashes.py", "check_tree", "for-loop counts") not in rows
+
+
 def test_the_audit_runs_over_the_real_tree_and_finds_something():
     """A scan that found nothing in 100+ files would be a broken scan."""
     hits = vga.audit_tree()

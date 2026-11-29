@@ -128,6 +128,21 @@ def test_evidence_dropping_a_check_is_red(tmp_path):
     assert "no committed hash" in report.lower()
 
 
+def test_evidence_dropping_every_pathed_check_is_drift_not_refused(tmp_path):
+    """The control for the refusal below: the inventory still lists files, so
+    their absence from the envelope is a fact about the envelope (drift, exit
+    1) -- never a clean REFUSED, and never a pass over nothing (#1998)."""
+    root = _tree(tmp_path, {"a.yml": b"on: push\n", "b.yml": b"steps: []\n"})
+    ev = _read_evidence(root)
+    ev["attestation"]["checks"] = [
+        c for c in ev["attestation"]["checks"] if not c.get("path")]
+    _write_evidence(root, ev)
+    rc, report = cah.check_tree(root)
+    assert rc == 1
+    assert "a.yml" in report and "b.yml" in report
+    assert "0 attested file(s)" not in report
+
+
 # =============================================================================
 # The inventory self-hash coupling, and what must NOT be counted.
 # =============================================================================
@@ -186,6 +201,17 @@ def test_no_inventories_at_all_is_refused(tmp_path):
     assert rc == 2
     assert "refused" in report.lower()
     assert "item-*.json" in report
+
+
+def test_a_pair_that_attests_nothing_is_refused(tmp_path):
+    """An inventory with no file list and an envelope with only pathless
+    checks (#1998): the comparison loop never runs, and the success line used
+    to read `0 attested file(s) recomputed to match` -- a pass over nothing."""
+    root = _tree(tmp_path, {})
+    rc, report = cah.check_tree(root)
+    assert rc == 2
+    assert "REFUSED" in report and "item-1.json" in report
+    assert "0 attested file(s)" not in report
 
 
 def test_missing_attested_file_is_drift_with_absent_hash(tmp_path):
