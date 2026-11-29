@@ -34,9 +34,17 @@ The injected rows are the control: if `inject: InsufficientEvidence at
 score.measure` did NOT exit 1, the probe could not see the defect it exists to
 find, and every accepted row would be meaningless.
 
+EXIT STATUS. 0 only when that control ran and escaped, which is what makes the
+rows evidence. REFUSED (2, `tools/exit_contract.py`) when `--group`/`--filter`
+dropped it -- it is then printed as NOT RUN -- or when it ran and did not
+escape (PROBE IS BLIND). The table and --json are written either way, so a
+subset run keeps the rows it asked for; it just does not call them a result.
+Until #2065 both of those returned 0: the same hole as the mono probe's
+`--only` (tools/probes/mono_attack_context_refusal_trace.py).
+
 Usage:
     .venv/bin/python tools/probes/pulse2x_headroom_insufficient_evidence_trace.py \
-        [--group accepted|injected|all] [--jobs N] [--json PATH] [--timeout S]
+        [--group accepted|injected|all] [--filter TEXT] [--jobs N] [--json PATH] [--timeout S]
 
 About 45 s per accepted row on an 8-vCPU AWS worker (the M5A baseline phrase is
 scored before the candidate, ~23 s, and a candidate that measures runs M5B too).
@@ -54,7 +62,10 @@ import tempfile
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
 TOOL = ROOT / "tools" / "measure_pulse2x_headroom.py"
+
+import exit_contract  # noqa: E402
 
 #: the exception classes whose escape is the defect this probe looks for
 IE_CLASSES = ("audio_measure.InsufficientEvidence", "audio_measure.NonFiniteAudio")
@@ -95,9 +106,12 @@ ACCEPTED = [
 _INJECT_HEAD = ("import pathlib, sys\n"
                 f"sys.path[:0] = [{str(ROOT / 'model')!r}, {str(ROOT / 'tools')!r}]\n")
 
+#: the one injected row the accepted rows are evidence only beside
+CONTROL = "inject: InsufficientEvidence at score.measure"
+
 #: one (label, patch source) per injected case; each runs `phrases --gains 0.84`
 INJECTED = [
-    ("inject: InsufficientEvidence at score.measure",
+    (CONTROL,
      "import audio_measure as am\n"
      "import mono_m5a_score as score\n"
      "def _measure(**kw):\n"
@@ -192,8 +206,10 @@ def _git(*a: str) -> str:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--group", choices=("accepted", "injected", "all"), default="all")
-    ap.add_argument("--filter", default="", help="run only the rows whose label contains this")
+    ap.add_argument("--group", choices=("accepted", "injected", "all"), default="all",
+                    help="accepted leaves out the injected control, so the run exits REFUSED (2)")
+    ap.add_argument("--filter", default="", help="run only the rows whose label contains this; "
+                    "a filter that drops the injected control exits REFUSED (2)")
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--json", type=pathlib.Path)
     ap.add_argument("--timeout", type=float, default=900.0)
@@ -224,19 +240,27 @@ def main(argv=None) -> int:
     accepted = [r for r in rows if r["kind"] == "accepted" and not r["outcome"].startswith("ARGPARSE")]
     tally = {k: sum(1 for r in accepted if r["outcome"].startswith(k))
              for k in ("REFUSED", "MEASURED", "ESCAPED", "EXIT 1, other exception")}
-    control = next((r for r in rows if r["label"].startswith("inject: InsufficientEvidence")), None)
+    control = next((r for r in rows if r["label"] == CONTROL), None)
     print()
     print(f"HEAD {_git('rev-parse', 'HEAD')}  tool_dirty={_git('status', '--porcelain', '--', str(TOOL.relative_to(ROOT))) != ''}")
     print(f"rejected by argparse before the tool ran (not accepted inputs): {len(rejected)} {[r['label'] for r in rejected]}")
     print(f"accepted inputs: {len(accepted)}  -> {tally}")
     print(f"accepted inputs that escaped as InsufficientEvidence/NonFiniteAudio: {len(escaped)} {escaped}")
-    if control is not None:
+    if control is None:
+        print(f"injected control at score.measure -> NOT RUN: --group/--filter dropped "
+              f"'{CONTROL}'; the probe has not shown it can see the defect, "
+              "so the rows above are not evidence")
+    else:
         print(f"injected control at score.measure -> {control['outcome']} "
               f"({'the probe can see the defect' if control['outcome'].startswith('ESCAPED') else 'PROBE IS BLIND: no accepted row means anything'})")
     if a.json:
         a.json.parent.mkdir(parents=True, exist_ok=True)
         a.json.write_text(json.dumps({"head": _git("rev-parse", "HEAD"), "rows": rows}, indent=1) + "\n")
         print(f"wrote {a.json}")
+    if control is None or not control["outcome"].startswith("ESCAPED"):
+        print("REFUSED: no injected control established that the probe can see the defect; "
+              "the rows above are not a result")
+        return exit_contract.REFUSED
     return 0
 
 
