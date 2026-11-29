@@ -45,7 +45,7 @@ over the activity floor. With the volume at most 1.0 the output cannot exceed
 ladder_out, and the one row left -- ladder_out_96k refused under a measured
 ladder_out -- needs a limit-cycle mode within 2 * delta of the floor; none in the
 57 bracketed conditions of the committed search
-(tools/test_mono_artifact_probe.py::ladder_floor_search). Did THIS stage measure
+(tools/test_mono_artifact_probe_floor.py::ladder_floor_search). Did THIS stage measure
 (`require_measured`)? Ask it for the fields about to be read.
 """
 from __future__ import annotations
