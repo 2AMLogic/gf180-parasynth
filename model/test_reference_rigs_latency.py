@@ -21,6 +21,14 @@ empty buffer reads as silence downstream: `calibrate_range` recorded
 was FAIL -- "NOT correctable through this plugin's own parameters" -- for what
 is a host anomaly. Confident, specific, and wrong about the plugin.
 
+THE SECOND DEFECT, on record before #2151 (origin/main @ 44fc25c2)
+-------------------------------------------------------------------
+#2106 fixed the ROW and left the Check over the rows. For a sweep in which
+every window was EMPTY, `calibrate_range` still returned FAIL -- "the octave
+default is NOT correctable through this plugin's own parameters" -- and
+`trim_level` did the same over rows `check_level` had REFUSED. The verdict
+line blamed the plugin for a sweep that had measured nothing.
+
 WHAT EACH CASE ESTABLISHES
 --------------------------
     dawdreamer, lat >= len       refused, an `InsufficientEvidence` (the family
@@ -40,6 +48,12 @@ WHAT EACH CASE ESTABLISHES
                                  and a trim that leaves too little for the
                                  steady window is recorded `peak: None` and
                                  `empty: True`, never `0.0`
+    the sweeps' SUMMARY (#2151)  a sweep in which EVERY row is empty (Range)
+                                  or REFUSED by `check_level` (level) is
+                                  REFUSED and names the render. The plugin-
+                                  blaming sentence survives only for sweeps
+                                  that measured something: all-silent,
+                                  all-clipped, and part-empty rows all FAIL
     the battery                  a boundary refusal is a `Check(REFUSED)`
                                  carrying the boundary's words, not an
                                  exception out of `qualify_voice`
@@ -273,9 +287,10 @@ def test_the_range_sweep_never_sees_a_render_the_boundary_refused():
 def test_the_range_sweep_records_a_render_too_short_for_its_window_as_empty():
     """Defence in depth, for the one empty buffer the boundary cannot refuse:
     a latency just UNDER the render length leaves a non-empty trim that the
-    steady cut then empties. The row says so. It does not say `0.0`."""
+    steady cut then empties. The row says so. It does not say `0.0`. And the
+    Check over the rows is REFUSED (#2151), where #2131 had pinned FAIL."""
     c = rr.ModelDPedalboardRig.calibrate_range(_PbRig(SAW, N - 100))
-    assert c.outcome == rq.FAIL
+    assert c.outcome == rq.REFUSED
     assert c.detail["sweep"], "the sweep must still record every position"
     for row in c.detail["sweep"]:
         assert row["peak"] is None
@@ -400,3 +415,139 @@ def test_the_shipping_rig_still_qualifies_at_a_normal_latency(monkeypatch, tmp_p
     assert dev.qualification.qualified, dev.qualification.table()
     assert len(t.by_name(dev.qualification)) == 10
     assert len(dev.render_note(dev.note)) == N - latency
+
+
+# ---------------------------------------------------------------------------
+# 6. the sweeps' SUMMARY: a sweep that measured nothing is REFUSED (#2151)
+# ---------------------------------------------------------------------------
+# Section 3 fixed the ROW. The Check over the rows still said, for a sweep in
+# which nothing was measured, that the plugin's own parameters could not
+# correct the defect -- the sentence #2106 cites as the wrong blame, one level
+# up. A reader of the verdict line was sent to the plugin; only a reader of
+# `detail["sweep"]` was told the window had been empty.
+WRONG = _saw(vf.note_hz(NOTE) / 2, N)            # the octave-down default, on record
+RAIL = np.sign(SAW).astype(np.float32)           # every sample at the rail
+SILENT = np.zeros(N, dtype=np.float32)
+
+
+class _SteppedLatencyParams(_PbParams):
+    """Reports `long` at parameter positions below `edge` and `short` at or
+    above it: a plugin whose reported latency changes with the control."""
+
+    def __init__(self, long, short, edge):
+        super().__init__(short)
+        self.long, self.edge = int(long), float(edge)
+
+    def get_latency_samples(self):
+        return self.long if self.held < self.edge else self.latency
+
+
+class _SteppedLatencyRig(_PbRig):
+    """`_PbRig` over `_SteppedLatencyParams`, so ONE Range sweep holds both an
+    EMPTY row (the long trim empties the steady cut) and a measured one."""
+
+    def __init__(self, buf, long_latency, short_latency, edge):
+        super().__init__(buf, short_latency)
+        self.p = _SteppedLatencyParams(long_latency, short_latency, edge)
+
+
+class _GatedRig(_PbRig):
+    """`_PbRig` whose fake plugin renders exact silence at parameter positions
+    at or above `gate`, and `buf` below it, so ONE level grid holds both a
+    REFUSED row (silence) and a measured one."""
+
+    def __init__(self, buf, gate):
+        super().__init__(buf, 0)
+        self.gate = float(gate)
+
+    def _plugin(self, midi_messages, duration, sample_rate, num_channels=2,
+                buffer_size=rr.BLOCK, reset=True):
+        n = int(float(duration) * sample_rate)
+        assert n == self._buf.size, "the fake renders exactly what it was given"
+        if self.p.held >= self.gate:
+            return np.zeros((2, n), dtype=np.float32)
+        return super()._plugin(midi_messages, duration, sample_rate,
+                               num_channels, buffer_size, reset)
+
+
+def test_an_all_empty_range_sweep_is_REFUSED_and_names_the_render_not_the_plugin():
+    """Every window EMPTY: the boundary could not refuse (the trim left 100
+    frames) and the steady cut emptied them. On origin/main the Check over
+    those rows said the octave default "is NOT correctable through this
+    plugin's own parameters" -- a verdict about the plugin from a sweep that
+    measured nothing."""
+    c = rr.ModelDPedalboardRig.calibrate_range(_PbRig(SAW, N - 100))
+    assert all(r["empty"] for r in c.detail["sweep"]), "the rows are still the evidence"
+    assert c.outcome == rq.REFUSED
+    assert "NOT correctable" not in c.why
+    assert "EMPTY" in c.why and "latency" in c.why
+    assert "selected" not in c.detail
+
+
+def test_an_all_refused_level_sweep_is_REFUSED_and_names_the_render_not_the_plugin():
+    """The rows already carried `check_level`'s REFUSED; the summary threw it
+    away and said the clipping "is NOT correctable through this plugin's own
+    parameters"."""
+    c = rr.ModelDPedalboardRig.trim_level(_PbRig(SILENT, 0))
+    assert all(r["outcome"] == rq.REFUSED for r in c.detail["sweep"])
+    assert c.outcome == rq.REFUSED
+    assert "NOT correctable" not in c.why
+    assert "REFUSED" in c.why and "render" in c.why
+    assert "selected" not in c.detail
+
+
+def test_an_all_silent_but_non_empty_range_sweep_still_FAILs_with_the_existing_wording():
+    """The control for the branch above. Exact silence is a non-empty render
+    that was looked at, and its verdict is FAIL (#2131 kept it so). The
+    existing sentence is about that case and the `empty` branch must not
+    catch it."""
+    c = rr.ModelDPedalboardRig.calibrate_range(_PbRig(SILENT, 0))
+    assert all(not r["empty"] and r["peak"] == 0.0 for r in c.detail["sweep"])
+    assert c.outcome == rq.FAIL
+    assert "NOT correctable through this plugin's own parameters" in c.why
+
+
+def test_an_all_clipped_level_sweep_still_FAILs_with_the_existing_wording():
+    """The control for `trim_level`: every row was MEASURED and failed at the
+    rail. That IS the clipping being uncorrectable, and the existing sentence
+    is about exactly this."""
+    c = rr.ModelDPedalboardRig.trim_level(_PbRig(RAIL, 0))
+    assert all(r["outcome"] == rq.FAIL for r in c.detail["sweep"])
+    assert c.outcome == rq.FAIL
+    assert "NOT correctable through this plugin's own parameters" in c.why
+
+
+def test_a_range_sweep_with_empty_AND_measured_rows_FAILs_a_measurement_was_made():
+    """The input that would defeat `all(empty)`: a sweep that also MEASURED a
+    position and rejected it. Reporting that as REFUSED would hide the one
+    measurement the record exists to carry."""
+    c = rr.ModelDPedalboardRig.calibrate_range(
+        _SteppedLatencyRig(WRONG, N - 100, 0, 0.5))
+    rows = c.detail["sweep"]
+    assert any(r["empty"] for r in rows), "the fake must produce an EMPTY row"
+    assert any(not r["empty"] and r["ok"] is False for r in rows), "and a measured one"
+    assert c.outcome == rq.FAIL
+    assert "NOT correctable through this plugin's own parameters" in c.why
+
+
+def test_a_level_sweep_with_refused_AND_measured_rows_FAILs_a_measurement_was_made():
+    """The same adversary for `trim_level`."""
+    c = rr.ModelDPedalboardRig.trim_level(_GatedRig(RAIL, 0.5))
+    assert {r["outcome"] for r in c.detail["sweep"]} == {rq.REFUSED, rq.FAIL}, \
+        "the fake must produce both kinds of row"
+    assert c.outcome == rq.FAIL
+    assert "NOT correctable through this plugin's own parameters" in c.why
+
+
+@pytest.mark.parametrize("method, grid", [("calibrate_range", "RANGE_GRID"),
+                                         ("trim_level", "MASTER_GRID")])
+def test_a_sweep_that_ran_no_positions_is_REFUSED_too(method, grid):
+    """`all([])` is True, and that is the honest reading: a sweep with nothing
+    in it measured nothing, so it has no verdict about the plugin either. It
+    must not borrow the plugin-blaming sentence for a sweep that never ran."""
+    rig = _PbRig(SAW, 0)
+    setattr(rig, grid, ())
+    c = getattr(rr.ModelDPedalboardRig, method)(rig)
+    assert c.detail["sweep"] == []
+    assert c.outcome == rq.REFUSED
+    assert "NOT correctable" not in c.why
