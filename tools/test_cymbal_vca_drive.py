@@ -20,7 +20,8 @@ Three kinds of test, in the order they carry weight:
      REFUSED status, never with a status a runner reads as a measured FAIL (#1789).
      And the clean run itself: when IT refuses, no control has run, so the gate
      is NO EVIDENCE from `--check` and from `--json` alike, never a traceback
-     wearing exit 1 (#2056).
+     wearing exit 1 (#2056). A blindness control that refuses is the same
+     outcome, whichever loop reports it (#1842).
 """
 
 from __future__ import annotations
@@ -259,10 +260,9 @@ def test_the_gate_is_green_on_the_committed_read():
 # red" then passed having exercised one control fewer: the #1769 shape, a
 # REFUSED that is printed but counted as a measurement.
 #
-# Only defects OUTSIDE `BLIND` are made to refuse here. The blindness loop
-# calls `properties` again for its own defects and does not catch `Refused`,
-# which #1819 scopes out; a BLIND defect made to refuse escapes `check()` as
-# a traceback, and that is a different defect.
+# Only defects OUTSIDE `BLIND` are made to refuse here, so that each refusal
+# is the defect loop's alone. Every BLIND defect is also an injected defect,
+# so one made to refuse refuses in both loops; that is section 3d (#1842).
 # ---------------------------------------------------------------------------
 
 _NOT_BLIND = tuple(d for d in vd.DEFECTS if d not in vd.BLIND)
@@ -380,7 +380,7 @@ def test_the_record_does_not_call_a_gate_with_a_refused_control_ok(monkeypatch):
 # -- had none, so a refusal there left `check()` as a traceback, through
 # `main()` and `record()`, and the shell saw exit 1: the status of a
 # comparison that ran and disagreed, for a comparison that never ran. Same
-# shape as #1992. The blindness loop's own escape is #1842 and is not touched.
+# shape as #1992. The blindness loop's own escape is #1842: section 3d.
 #
 # The plant raises the real `vd.Refused` for the clean config ONLY and drives
 # the real `check()`, `main()` and `record()`: what is exercised is the
@@ -535,7 +535,150 @@ def test_a_clean_run_that_measures_a_failure_still_exits_fail(monkeypatch, capsy
 
 
 # ---------------------------------------------------------------------------
-# 3d. The balance record, re-READ outside every handler (#2193)
+# 3d. A BLINDNESS control that REFUSES is NO EVIDENCE, never a traceback (#1842)
+#
+# #1819's handler covers the injected-defect loop and #2056's the clean run.
+# The blindness loop called `properties` a second time for each of ITS defects
+# with no handler between it and the caller, so a `Refused` from one left
+# `check()` as a traceback -- through `main()`, where the shell read exit 1,
+# the status of a comparison that ran and disagreed, for a blindness assertion
+# that never ran. Reachable by construction only: no real defect makes the real
+# `properties` refuse today.
+#
+# Every BLIND defect is also an injected defect, so `check()` evaluates each
+# one twice, once per loop, and a `properties` refusing by name refuses both.
+# The loops are two controls and each reports its own refusal -- a single
+# `try` around both would hide which one refused -- so a by-name refusal is
+# two entries. None of it claims a blind property moved: `ok` is untouched.
+# ---------------------------------------------------------------------------
+
+_BLIND_REFUSING = next(iter(vd.BLIND))
+_BLIND_WHY = f"apparatus off for {_BLIND_REFUSING}: nothing was measured"
+_BLIND_ROW = f"  REFUSED  {_BLIND_REFUSING}: {_BLIND_WHY}"
+_BLIND_ENTRY = f"{_BLIND_REFUSING}: {_BLIND_WHY}"
+_BLINDNESS_HEADER = "  -- blindness, asserted and verified blind --"
+
+
+def _properties_refusing_on_nth_evaluation(defect, n):
+    """`vd.properties` measuring everything for real except that it REFUSES
+    `defect` on its n-th evaluation only. `check()` evaluates each BLIND
+    defect once in the defect loop and once more in the blindness loop, so
+    n=2 refuses the blindness loop's own call and nothing else."""
+    real = vd.properties
+    seen = 0
+
+    def properties(cfg=None, targets=None):
+        nonlocal seen
+        if (cfg or {}).get("defect") == defect:
+            seen += 1
+            if seen == n:
+                raise vd.Refused(f"apparatus off for {defect}: nothing was measured")
+        return real(cfg, targets)
+
+    return properties
+
+
+def test_a_blindness_control_that_refuses_is_printed_refused_and_not_counted(monkeypatch):
+    """RED on the pre-#1842 tree, where this very call raised `Refused` out of
+    `check()`: the defect loop had already caught and printed the same
+    defect's refusal, and the blindness loop's own call had no handler."""
+    assert _BLIND_REFUSING in vd.DEFECTS, "the defect loop refuses this defect too"
+    monkeypatch.setattr(vd, "properties", _properties_that_refuse({_BLIND_REFUSING}))
+
+    res = vd.check()
+
+    lines, ok, refused = res[1], res[0], res[2]
+    assert lines.count(_BLIND_ROW) == 2, lines             # one per loop
+    assert refused == [_BLIND_ENTRY] * 2
+    # `ok` is the MEASURED verdict. Nothing was measured for either control,
+    # so the refusal is not what makes this True, and it is not a failure.
+    assert ok is True
+
+
+def test_the_blindness_loop_catches_its_own_refusal_with_no_help_from_the_defect_loop(
+        monkeypatch):
+    """The handler under repair is the blindness loop's. The defect loop's
+    evaluation of this defect runs for real and passes; only the blindness
+    loop's own call refuses, and it is caught there: one entry, printed under
+    the blindness header."""
+    assert _BLIND_REFUSING in vd.DEFECTS, "evaluated once per loop, defects first"
+    monkeypatch.setattr(vd, "properties",
+                        _properties_refusing_on_nth_evaluation(_BLIND_REFUSING, 2))
+
+    ok, lines, refused = vd.check()
+
+    assert refused == [_BLIND_ENTRY]
+    assert lines.count(_BLIND_ROW) == 1, lines
+    assert lines.index(_BLIND_ROW) > lines.index(_BLINDNESS_HEADER), lines
+    assert any(ln.startswith(f"  PASS  {_BLIND_REFUSING}: turns red") for ln in lines), lines
+    assert ok is True
+
+
+def test_main_dash_check_exits_no_evidence_when_a_blindness_control_refuses(monkeypatch,
+                                                                            capsys):
+    """The CLI CI runs (`.github/workflows/rungs.yml`): a blindness refusal is
+    NO EVIDENCE, declared in tools/exit_contract.py -- never exit 1 from a
+    traceback, never a green gate."""
+    monkeypatch.setattr(vd, "properties", _properties_that_refuse({_BLIND_REFUSING}))
+
+    rc = vd.main(["--check"])
+
+    assert rc == exit_contract.REFUSED_ALTERNATE == 3
+    assert rc in exit_contract.NO_EVIDENCE
+    out = capsys.readouterr().out
+    assert out.count(_BLIND_ROW) == 2
+    assert "GATE: REFUSED" in out
+    assert "GATE: green" not in out and "GATE: RED" not in out
+
+
+def test_a_measured_failure_outranks_a_blindness_refusal_at_the_exit_status(monkeypatch,
+                                                                            capsys):
+    """A blindness control refuses while another defect turns nothing red: the
+    exit is FAIL, a result, and the refusal is still reported beside it."""
+    other = _NOT_BLIND[1]
+    monkeypatch.setattr(vd, "properties", _properties_that_refuse(
+        {_BLIND_REFUSING}, turn_nothing_red={other}))
+
+    assert vd.main(["--check"]) == exit_contract.FAIL == 1
+    out = capsys.readouterr().out
+    assert _BLIND_ROW in out
+    assert f"  FAIL  {other}: turns red NOTHING" in out
+    assert "GATE: RED" in out
+
+
+def test_every_control_both_loops_can_refuse_refusing_is_no_evidence(monkeypatch, capsys):
+    """The edge where every control in both loops refuses: still NO EVIDENCE
+    (3), not a green gate over every injected-defect and blindness control
+    fewer, and not a FAIL. The clean properties ran for real and passed; had
+    one failed, that is a result and outranks the refusals."""
+    monkeypatch.setattr(vd, "properties", _properties_that_refuse(set(vd.DEFECTS)))
+
+    assert vd.main(["--check"]) == exit_contract.REFUSED_ALTERNATE
+    out = capsys.readouterr().out
+    assert out.count("  REFUSED  ") == len(vd.DEFECTS) + len(vd.BLIND)
+    assert "GATE: green" not in out and "GATE: RED" not in out
+
+
+def test_a_refused_blindness_control_still_records_its_measurements(monkeypatch, tmp_path):
+    """`--json` is the other path the traceback took, through `record()`. A
+    blindness refusal is booked like the defect loop's: the clean properties
+    were measured, the record carries them beside a gate that is not ok, and
+    the file is written."""
+    monkeypatch.setattr(vd, "properties", _properties_that_refuse({_BLIND_REFUSING}))
+    path = tmp_path / "vca-drive.json"
+
+    rec = vd.record()
+    vd.main(["--json", str(path)])
+
+    assert {"properties", "bandpass", "bandpass_peak", "envelope"} <= set(rec)
+    assert rec["gate"]["ok"] is False
+    assert rec["gate"]["refused"] == [_BLIND_ENTRY] * 2
+    assert vd.clean_run_refusal(rec["gate"]["refused"]) is None
+    assert path.exists() and json.loads(path.read_text())["gate"] == rec["gate"]
+
+
+# ---------------------------------------------------------------------------
+# 3e. The balance record, re-READ outside every handler (#2193)
 #
 # `main()` reads `../balance/balance.json` once under a handler and REFUSES
 # there when it is absent or drifted (#1789). That is not the only read.
@@ -800,6 +943,43 @@ def test_balance_targets_accepts_the_committed_record():
     t = vd.balance_targets()
     assert t["gap_db"]["short"] == pytest.approx(39.79, abs=0.005)
     assert t["gap_db"]["decay"] == pytest.approx(10.13, abs=0.005)
+
+
+@pytest.mark.parametrize("band", ["decay", "short"])
+@pytest.mark.parametrize("bad", [float("nan"), "nan", float("inf"), float("-inf")])
+def test_balance_targets_refuses_a_non_finite_gap(tmp_path, band, bad):
+    """#1929. The drift guard is `abs(got - want) > 0.005`, which is False for a
+    NaN. Measured on the tree before the fix: a NaN gap -- a JSON NaN or the
+    string "nan" -- passed it in either band and was returned as a gap. The
+    refusal names the band's field. +-inf are named too, rather than left to
+    the drift guard, which happened to catch them."""
+    rec = json.loads(vd.BALANCE_ARTIFACT.read_text())
+    rec["gap_db"][band]["gap_db"] = bad
+    p = tmp_path / "balance.json"
+    p.write_text(json.dumps(rec))
+    with pytest.raises(vd.Refused) as exc:
+        vd.balance_targets(p)
+    assert "non-finite" in str(exc.value)
+    assert f"gap_db.{band}.gap_db" in str(exc.value)
+    assert "drifted" not in str(exc.value)
+
+
+def test_a_non_finite_gap_exits_refused_through_the_command_line(tmp_path, capsys,
+                                                                 monkeypatch):
+    """The same refusal by the route that ships: `main()` catches it, exits
+    REFUSED and names the field, and nothing renders. The scan is patched for
+    the reason `test_a_refused_balance_record_exits_refused_not_fail` gives."""
+    rec = json.loads(vd.BALANCE_ARTIFACT.read_text())
+    rec["gap_db"]["short"]["gap_db"] = float("nan")
+    p = tmp_path / "balance.json"
+    p.write_text(json.dumps(rec))
+    monkeypatch.setattr(vd, "verify_source", _verified_source)
+    monkeypatch.setattr(vd, "BALANCE_ARTIFACT", p)
+    rc = vd.main(["--check", "--require-source", str(tmp_path / "sn.pdf")])
+    out = capsys.readouterr().out
+    assert rc == REFUSED
+    assert "non-finite" in out and "gap_db.short.gap_db" in out
+    assert "GATE:" not in out
 
 
 def test_the_pinned_scan_is_the_one_the_vr4_read_used():
