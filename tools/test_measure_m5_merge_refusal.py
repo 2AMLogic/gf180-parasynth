@@ -27,7 +27,10 @@ WHAT THE TOOLS OWE, and what these controls assert:
 
   across files   exit 2, exactly one `REFUSED: <reason>` line on stdout naming
                  the drive key and both files; no traceback; no --out report
-  within a file  REFUSED naming the drive key and the file
+  within a file  REFUSED naming the key and the file, wherever the repeat
+                 sits: the rows table (a drive measured twice in one job's
+                 file), a row (a metric named twice), or the document (two
+                 `rows` tables)
   disjoint       every row of every file reaches `select()` under the key it
                  was written with, and the report is written -- green on the
                  pre-fix tree, and it must stay green
@@ -89,17 +92,38 @@ def _split(tmp_path: pathlib.Path, shared=()) -> tuple[pathlib.Path, pathlib.Pat
     return _write(tmp_path / "a.json", a), _write(tmp_path / "b.json", b)
 
 
-def _held_twice(tmp_path: pathlib.Path) -> pathlib.Path:
-    """One merge file whose rows object holds '0.5' twice -- the text a
-    hand-concatenation of two jobs' files leaves, which no Python dict can
-    represent, so it is built as text. The decoder keeps the LATER copy."""
+def _held_twice(tmp_path: pathlib.Path, where: str) -> tuple[pathlib.Path, str]:
+    """One merge file holding one key twice, as text -- no Python dict can
+    represent it, and a dict literal written with the key twice is collapsed
+    by PYTHON before there is any text to test (the same defect, in the
+    probe). `where` is the object that holds the repeat: the rows table (the
+    drive-key case, the decoder keeping the LATER copy), a row (a metric
+    named twice), or the document itself (two `rows` tables). Returns the
+    file and the repeated key."""
     path = tmp_path / "a.json"
     text = _write(path, {**_rows(), "0.5": _row("0.5", "later")}).read_text()
-    head, marker, tail = text.partition('"rows": {')
-    assert marker, text
-    path.write_text(head + marker + '\n  "0.5": ' + json.dumps(_row("0.5", "earlier")) + ","
-                    + tail)
-    return path
+    if where == "rows":
+        head, marker, tail = text.partition('"rows": {')
+        assert marker, text
+        text = (head + marker + '\n  "0.5": ' + json.dumps(_row("0.5", "earlier")) + ","
+                + tail)
+        key = "0.5"
+    elif where == "row":
+        head, marker, tail = text.partition('"M5A": {')
+        assert marker, text
+        text = head + marker + '"errors": {}}, "M5A": {' + tail
+        key = "M5A"
+    elif where == "document":
+        head, marker, tail = text.partition('"rows": {')
+        assert marker, text
+        text = (head + marker + '"0.75": ' + json.dumps(_row("0.75", "earlier"))
+                + '}, "rows": {' + tail)
+        key = "rows"
+    else:
+        raise AssertionError(where)
+    path.write_text(text)
+    assert text.count(json.dumps(key)) >= 2, text
+    return path, key
 
 
 @pytest.fixture
@@ -154,19 +178,22 @@ def test_merge_refusal_exits_refused_2_naming_the_key_and_both_files(tmp_path, m
 # ---------------------------------------------------------------------------
 # within one file: the input that defeats an across-files check
 # ---------------------------------------------------------------------------
+@pytest.mark.parametrize("where", ["rows", "row", "document"])
 @pytest.mark.parametrize("module", MODULES)
-def test_merge_refuses_a_drive_key_held_twice_inside_one_file(module, tmp_path, selected):
+def test_merge_refuses_a_key_held_twice_inside_one_file(module, tmp_path, selected, where):
     tool = importlib.import_module(module)
     seen = selected(module)
-    a = _held_twice(tmp_path)
-    # the premise of this control, asserted: the decoder has already
-    # collapsed the key, so a check on the PARSED rows cannot see two
-    assert json.loads(a.read_text())["rows"]["0.5"]["refused"].endswith("later")
+    a, key = _held_twice(tmp_path, where)
+    if where == "rows":
+        # the premise of the drive-key control, asserted: the decoder has
+        # already collapsed the key, so a check on the PARSED rows cannot
+        # see two -- this file read as one row per drive on the pre-fix tree
+        assert json.loads(a.read_text())["rows"][key]["refused"].endswith("later")
     out = tmp_path / "out.json"
     with pytest.raises(tool.Refused) as e:
         tool._run(["--merge", str(a), "--out", str(out)])
     reason = str(e.value)
-    assert "'0.5'" in reason and a.name in reason, reason
+    assert repr(key) in reason and a.name in reason, reason
     assert not seen, "a refused merge must not reach the selection"
     assert not out.exists()
 

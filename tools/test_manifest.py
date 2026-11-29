@@ -24,6 +24,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -519,9 +520,25 @@ def test_analyse_refuses_measurements_that_share_a_name(tmp_path, n):
     runs, jobs = tmp_path / "runs", tmp_path / "jobs"
     render_rec = mf.render("T1", {"hz": 440.0}, lambda: _tone(), runs_dir=runs)
     same = [_good_measurement(value=12.3 * (i + 1)) for i in range(n)]
-    with pytest.raises(mf.Refused, match=rf"'decay'.*\b{n}\b") as e:
+    with pytest.raises(mf.Refused, match="'decay'") as e:
         mf.analyse(render_rec, same, analyser="demo", analyser_version="v1",
                    config={}, jobs_dir=jobs)
+    assert re.search(rf"\b{n}\b", str(e.value)), str(e.value)
+    assert not any(jobs.glob("**/analysis.json"))
+
+
+def test_analyse_refuses_names_that_are_one_key_by_pythons_rules(tmp_path):
+    """The rule-8 adversary that does NOT get through: `True` and `1` are
+    distinct names to a reader and ONE dict key to Python, so they are a
+    repeat by the same count. (`1` and `'1'` are two keys that meet on disk
+    as the JSON key "1"; that input is not refused here -- it fails loudly
+    instead, `_dumps` sorting mixed-type keys raises before anything is
+    written, measured 2026-11-29.)"""
+    runs, jobs = tmp_path / "runs", tmp_path / "jobs"
+    render_rec = mf.render("T1", {"hz": 440.0}, lambda: _tone(), runs_dir=runs)
+    with pytest.raises(mf.Refused, match=r"\b2\b measurements are named 1\b"):
+        mf.analyse(render_rec, [_good_measurement(name=True), _good_measurement(name=1)],
+                   analyser="demo", analyser_version="v1", config={}, jobs_dir=jobs)
     assert not any(jobs.glob("**/analysis.json"))
 
 

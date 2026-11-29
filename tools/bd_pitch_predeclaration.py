@@ -248,6 +248,13 @@ def _check_rule(name: str, rule, out: list):
     except (SyntaxError, ValueError) as e:
         out.append(f"{name}: formula unparsable: {e}")
         return
+    named = [t.get("name") for t in rule.get("terms", [])]
+    dup = sorted({n for n in named if named.count(n) > 1}, key=str)
+    if dup:
+        # keyed by name below, so of two terms named alike only the later
+        # would be read -- and the earlier's source never looked at (#2215)
+        out.append(f"{name}: duplicate term names {dup}; a rule is evaluated by name, "
+                   "so of two terms named alike only the later would be read")
     terms = {t.get("name"): t for t in rule.get("terms", [])}
     if not used:
         out.append(f"{name}: formula {rule['formula']!r} names no term: a bare constant")
@@ -465,16 +472,26 @@ def minimum_improvement_cents(rec: dict, baseline: dict | None) -> float:
         raise Refused(f"the record has no evaluable minimum_improvement rule: {e!r}")
     vals = {}
     for t in terms:
+        # keyed by name, so of two terms named alike the rule was evaluated on
+        # the later alone (#2215): a threshold that moves with the ORDER of
+        # the terms. Refused here, at the blind write; `check()` reports it.
+        name = t["name"]
+        if name in vals:
+            n = sum(1 for other in terms if other.get("name") == name)
+            raise Refused(f"minimum_improvement: the term {name!r} appears {n} times among "
+                          "the rule's terms, and a rule is evaluated by name -- only the "
+                          "later would be read, so the threshold would move with the "
+                          "order of the terms")
         if "baseline_key" in t:
             if baseline is None:
-                raise Refused(f"{t['name']} is read from the baseline JSON, and there is none")
+                raise Refused(f"{name} is read from the baseline JSON, and there is none")
             v = baseline.get(t["baseline_key"]) if isinstance(baseline, dict) else None
             if not _finite(v) or v < 0:
                 raise Refused(f"baseline {t['baseline_key']} = {v!r} is not a finite "
                               "non-negative number")
-            vals[t["name"]] = float(v)
+            vals[name] = float(v)
         else:
-            vals[t["name"]] = float(t["value"])
+            vals[name] = float(t["value"])
     need = eval_formula(rule["formula"], vals)
     if not _finite(need) or need < 0:
         raise Refused(f"the evaluated minimum improvement {need!r} is not a finite "
