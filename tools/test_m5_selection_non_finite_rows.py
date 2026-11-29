@@ -150,7 +150,16 @@ def test_a_candidate_row_refused_at_render_time_is_reported_and_never_read(modul
     doc["rows"][CANDIDATE] = {"refused": "planted render refusal",
                               "M5A": {"errors": {f: float("nan") for f in SHARED + CANDIDATE_ONLY}},
                               "probe": {k: {"upper_wanted_rel_db": float("nan")} for k in PROBES[module]}}
-    verdict = _select(module, doc)["verdicts"][CANDIDATE]
+    selection = _select(module, doc)
+    if module == "measure_m5_saw_drive":
+        # main refuses the whole comparison when any required drive is
+        # refused (incomplete saw-drive comparison); the NaN row is still
+        # never read, so no non-finite refusal can mask the real reason.
+        assert selection["chosen"] is None
+        assert selection["refused"] == ("incomplete saw-drive comparison: "
+                                        f"drive {CANDIDATE} refused (planted render refusal)")
+        return
+    verdict = selection["verdicts"][CANDIDATE]
     assert verdict["admissible"] is False
     assert verdict["reasons"] == ["REFUSED: planted render refusal"]
 
