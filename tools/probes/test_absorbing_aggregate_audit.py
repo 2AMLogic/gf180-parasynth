@@ -109,10 +109,12 @@ def test_control_2251_a_non_utf8_tracked_py_is_refused_by_name_not_dropped(tmp_p
 
 def test_2251_a_tree_whose_tracked_py_are_all_present_is_scanned_whole(tmp_path):
     """The guard does not fire spuriously, and the scan keeps its power: every
-    listed file is returned, and a site in the last one is still found.
-    GREEN on both trees."""
+    listed file is returned, and a site in the last one is still found.  An
+    UNTRACKED `.py` that is present stays out of scope -- the listing is the
+    index, not the disk.  GREEN on both trees."""
     repo, _git = _tracked_py_repo(tmp_path, "a.py", "b.py")
     (repo / "a.py").write_text("def f(e):\n    return max(e.value, 0)\n")
+    (repo / "untracked.py").write_text("x = 1\n")
     rows, files, how = aaa.scan_tree(repo)
     assert files == ["a.py", "b.py"] and how == "git ls-files"
     assert [(r[0], r[3], r[4]) for r in rows] == [("a.py", "max", "e")], rows

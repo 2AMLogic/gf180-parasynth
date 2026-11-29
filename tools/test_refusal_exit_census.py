@@ -711,8 +711,11 @@ def test_control_2251_parse_sources_refuses_on_a_non_utf8_file_by_name(tmp_path,
 def test_2251_a_tree_whose_tracked_py_are_all_present_still_yields_the_full_count(
         tmp_path, census_at):
     """The guard does not fire spuriously: every listed file on disk is every
-    file returned and every non-test file parsed.  GREEN on both trees."""
+    file returned and every non-test file parsed.  An UNTRACKED `.py` that is
+    present stays out of scope -- the listing is the index, not the disk.
+    GREEN on both trees."""
     repo, _git = _tracked_py_repo(tmp_path, "gone.py", "kept.py", "test_x.py")
+    (repo / "untracked.py").write_text("x = 1\n")
     census_at(repo)
     files = census_mod.tracked_python()
     assert files == ["gone.py", "kept.py", "test_x.py"]
