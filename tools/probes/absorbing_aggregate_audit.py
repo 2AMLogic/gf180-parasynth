@@ -35,7 +35,7 @@ see. It is not wired into `make verify` -- under the milestone priority a new
 standing gate would have to name a sound requirement first, and this one's
 population is currently one false positive.
 
-WRONG-THEN-RIGHT (1 of 1, and it is the reason this file is committed)
+WRONG-THEN-RIGHT (2 of 2; the first is the reason this file is committed)
 
 Its first run reported **"0 sites"** against the `origin/main` baseline -- a
 clean tree, apparently. The baseline was a `git archive` export with no
@@ -47,6 +47,16 @@ to a glob and REFUSES rather than reporting when it has no files, per CLAUDE.md
 than report when they fail"). The `--self-test` exists for the same reason: a
 scan that finds nothing is indistinguishable from a scan that cannot find
 anything, unless something makes it find a known case.
+
+Its second wrong answer was the same class one size smaller (#2251): a tracked
+`.py` that `git ls-files` listed but that was not on disk (an `rm` without
+`git rm`, or a sparse checkout) was skipped inside an `except (OSError,
+UnicodeDecodeError): continue`, so the scan reported a clean result over a
+smaller tree while its own `scanned N .py files` line still counted the file.
+Found while closing #2244, not by this audit. `tracked_python` now REFUSES on
+a listed file that is not on disk and `scan_tree` on one it cannot read or
+decode, each naming the file; `tools/probes/test_absorbing_aggregate_audit.py`
+carries the controls, each recorded red on `origin/main` first.
 """
 from __future__ import annotations
 
@@ -142,6 +152,13 @@ def tracked_python(root: pathlib.Path) -> tuple:
     if not files:
         raise SystemExit(f"REFUSED: no .py files under {root}; a scan over an "
                          f"empty population is not a clean result")
+    missing = [f for f in files if not (root / f).exists()]
+    if missing:
+        raise SystemExit(
+            f"REFUSED: {len(missing)} of the {len(files)} tracked .py files under "
+            f"{root} are not on disk (an rm without git rm, or a sparse "
+            f"checkout); a scan over the rest reads exactly like one over the "
+            f"whole tree: " + ", ".join(missing))
     return files, how
 
 
@@ -150,9 +167,16 @@ def scan_tree(root: pathlib.Path) -> tuple:
     rows = []
     for rel in files:
         try:
-            rows += scan_source((root / rel).read_text(encoding="utf-8"), rel)
-        except (OSError, UnicodeDecodeError):
-            continue
+            text = (root / rel).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise SystemExit(f"REFUSED: cannot read {rel} under {root} ({exc}); "
+                             f"a scan over the files that are readable reads "
+                             f"exactly like one over the whole tree") from exc
+        except UnicodeDecodeError as exc:
+            raise SystemExit(f"REFUSED: {rel} under {root} is not UTF-8 ({exc}); "
+                             f"a scan over the files it can decode reads exactly "
+                             f"like one over the whole tree") from exc
+        rows += scan_source(text, rel)
     return rows, files, how
 
 
