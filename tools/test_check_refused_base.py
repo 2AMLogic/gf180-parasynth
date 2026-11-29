@@ -8,6 +8,8 @@ from __future__ import annotations
 import pathlib
 import sys
 
+import pytest
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import check_refused_base as cb                # noqa: E402
 
@@ -151,6 +153,69 @@ def test_the_midi_session_record_is_exempt_in_the_real_tree():
         [cb.repo_root() / "fpga/midi_session.py"], cb.repo_root())
     assert bad == [] and total == 1
     assert exempt == ["fpga/midi_session.py:Refusal()"]
+
+
+# ---- path normalisation (#2290) ----------------------------------------------
+# The canonical-base carve-out is keyed on a path STRING. A repo-relative
+# `--paths tools/refusal.py` is a different string from the absolute canonical
+# one, so before #2290 the base was indexed twice and its relative copy was
+# reported NON-CONFORMING (exit 1): a false positive from a gate tool. Every
+# spelling of one file must be ONE key before the string-keyed dedup, and the
+# fix must close the class (`./`, `..`, a symlink), not the relative form only
+# (rule 8).
+
+def test_a_repo_relative_canonical_path_is_not_reported(monkeypatch):
+    # the issue's control, verbatim; red before #2290 with
+    # ([('tools/refusal.py:Refused(Exception)', 26, 'Refused', 'Exception')], 1, [])
+    monkeypatch.chdir(cb.repo_root())
+    assert cb.nonconforming([pathlib.Path("tools/refusal.py")], cb.repo_root()) \
+        == ([], 0, [])
+
+
+@pytest.mark.parametrize("spelling", [
+    "tools/refusal.py",                 # repo-relative, as typed from the root
+    "./tools/refusal.py",               # dot-slash
+    "tools/../tools/refusal.py",        # a `..` that pathlib keeps in str()
+])
+def test_every_spelling_of_the_canonical_file_exits_0(spelling, monkeypatch,
+                                                       capsys):
+    monkeypatch.chdir(cb.repo_root())
+    assert cb.main(["--paths", spelling]) == 0
+    assert "NON-CONFORMING" not in capsys.readouterr().out
+
+
+def test_a_symlinked_spelling_of_the_canonical_file_is_not_reported(tmp_path):
+    link = tmp_path / "refusal.py"
+    link.symlink_to(cb.repo_root() / "tools/refusal.py")
+    assert link.is_symlink()             # the apparatus: a real symlink
+    assert cb.nonconforming([link], cb.repo_root()) == ([], 0, [])
+
+
+def test_a_symlinked_root_keeps_repo_relative_keys(tmp_path):
+    # the ROOT spelled through a symlink: file keys are now resolved strings,
+    # so key_for must relativise them against the same resolved root the
+    # index used, not the symlink spelling -- otherwise every key flips from
+    # repo-relative to absolute (the midi_session key is asserted relative)
+    link = tmp_path / "repo"
+    link.symlink_to(cb.repo_root(), target_is_directory=True)
+    assert link.is_symlink()
+    bad, total, exempt = cb.nonconforming(
+        [link / "fpga/midi_session.py", link / "tools/refusal.py"], link)
+    assert bad == [] and total == 1
+    assert exempt == ["fpga/midi_session.py:Refusal()"]
+
+
+def test_a_relative_nonconforming_path_is_reported_exactly_once(tmp_path,
+                                                                monkeypatch):
+    # the fix must not suppress a genuine finding: a relative path to a file
+    # that does not conform still bites, and the same file given twice (once
+    # relative, once absolute) is ONE definition, not two
+    monkeypatch.chdir(tmp_path)
+    p = _write(tmp_path, "fix_rel.py", "class Refused(RuntimeError):\n    pass\n")
+    bad, total, exempt = cb.nonconforming(
+        [pathlib.Path("fix_rel.py"), p], cb.repo_root())
+    assert len(bad) == 1 and total == 1 and exempt == []
+    assert bad[0][0].endswith("fix_rel.py:Refused(RuntimeError)")
 
 
 def test_the_committed_tree_is_clean():
