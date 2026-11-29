@@ -69,12 +69,13 @@ hh_probe import render`, so patching the already-imported `hh_probe` module
 before the file executes is the fixture -- what a silent corpus WAV is to
 tools/test_rs_guard_band_refusal.py.
 
-THE SCRATCH PATH. The probe's last statement writes hh_part3.json into a
-hardcoded macOS scratchpad directory (`hh_probe3.py:10-11`) that exists on no
-other host, so a run whose every estimator answers still dies there with
-FileNotFoundError. The child redirects that one path to tmp_path and touches
-nothing else about `os.path`. The constant itself is #1965's, out of #1914's
-scope.
+THE OUTPUT PATH. The probe's last statement writes hh_part3.json to
+`hh_probe.out_dir()` (build/hihat-probes under the repo root, #1965). The child
+redirects that one function to tmp_path, so a run whose every estimator answers
+writes where the test can read it and nothing is left in the repo's build/.
+(Before #1965 the path was a hardcoded macOS scratchpad this test had to
+intercept by `os.path.join`; that constant, and the test's reference to it,
+are gone.)
 
 WRONG-THEN-RIGHT (1, caught by running the estimator, not by reading): the
 first "good" fixture used tau = 0.3 s, from a -25 dB point mis-derived as
@@ -122,12 +123,8 @@ import hh_probe3 as _probe
 from dsp import SR
 from hh_probe import PRE
 
-real_join = os.path.join
-def join(first, *rest):
-    if first == _probe.SCRATCH:
-        return real_join(spec["out"], *rest)
-    return real_join(first, *rest)
-os.path.join = join
+import pathlib
+hh_probe.out_dir = lambda: pathlib.Path(spec["out"])
 
 def signal(recipe, seconds):
     pre = int(PRE * SR)
@@ -181,7 +178,7 @@ def _last_line(text: str) -> str:
             "too few lines in the first window to judge stability",
         ),
     ],
-    ids=["line58-silent-x0", "line59-cut-x1", "line62-no-low-line", "line65-one-line"],
+    ids=["line55-silent-x0", "line56-cut-x1", "line59-no-low-line", "line63-one-line"],
 )
 def test_require_site_refuses_with_exit_2_and_names_itself(
     tmp_path, calls, site, reason
