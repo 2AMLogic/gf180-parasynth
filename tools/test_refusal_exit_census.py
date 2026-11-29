@@ -901,10 +901,15 @@ def test_subclass_pass_honours_a_documented_homonym_exclusion_per_file(monkeypat
     assert _unlisted(src) == [("x.py", "Rejected")]
 
 
-def test_the_homonym_exclusion_ships_empty():
-    """Pinned empty: adding a pair is a documented decision in this file,
-    visible in review, like an entry in sites_outside_set."""
-    assert census_mod.EXCLUDED_HOMONYMS == frozenset()
+def test_the_homonym_exclusion_is_pinned():
+    """Pinned to the documented homonym exclusions: adding a pair is a
+    documented decision in this file, visible in review, like an entry in
+    sites_outside_set.  `fpga/release/qualified_domain.py:Rejected` was re-based
+    onto `refusal.Refused` in #2311 and shares its bare name with the verdict
+    class `tools/check_f1_rtl_record.py:Rejected`."""
+    assert census_mod.EXCLUDED_HOMONYMS == frozenset({
+        ("fpga/release/qualified_domain.py", "Rejected"),
+    })
 
 
 def test_subclass_pass_ignores_scope_toward_reporting():
