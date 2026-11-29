@@ -115,6 +115,7 @@ from __future__ import annotations
 import argparse
 import ast
 import collections
+import os
 import pathlib
 import re
 import subprocess
@@ -166,14 +167,25 @@ class Refused(refusal.Refused, Exception):
 
 
 def tracked_python() -> list[str]:
-    """Every tracked `.py` path.  REFUSES if git cannot answer or the tree is
-    too small to be the whole repository."""
+    """Every tracked `.py` path, by its real name.  REFUSES if git cannot
+    answer or the tree is too small to be the whole repository.
+
+    NUL-delimited (#2244): without `-z`, git prints a path with a space as
+    it is and C-quotes one with a quote, a tab or a newline, and
+    `str.split()` tore `tools/a b.py` into `tools/a` and `b.py` -- the left
+    fragment dropped by the `.py` filter, the right one kept as a path
+    nothing on disk holds, which `parse_sources` then skipped unread.  A
+    quoted name ends in `"`, so it was dropped outright.  The
+    MIN_PY_FILES floor cannot see it: one real file became one phantom, and
+    the count held.  A reader that is wrong only on a name the tree does
+    not hold today passes every test written against the tree;
+    `tools/test_git_path_lists_split.py` builds one."""
     try:
-        out = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True,
-                             text=True, check=True).stdout
+        raw = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True,
+                             check=True).stdout
     except (OSError, subprocess.CalledProcessError) as exc:
         raise Refused(f"git ls-files could not run in {ROOT}: {exc}") from exc
-    files = [f for f in out.split() if f.endswith(".py")]
+    files = [f for f in map(os.fsdecode, raw.split(b"\0")) if f.endswith(".py")]
     if len(files) < MIN_PY_FILES:
         raise Refused(
             f"git ls-files found {len(files)} Python files, under the {MIN_PY_FILES} "

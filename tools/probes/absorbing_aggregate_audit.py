@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import os
 import pathlib
 import subprocess
 import sys
@@ -128,9 +129,19 @@ def scan_source(src: str, rel: str = "<source>") -> list:
 
 
 def tracked_python(root: pathlib.Path) -> tuple:
-    """(relative paths, how they were found). REFUSES on an empty population."""
-    files = subprocess.run(["git", "ls-files", "*.py"], cwd=root,
-                           capture_output=True, text=True).stdout.split()
+    """(relative paths, how they were found). REFUSES on an empty population.
+
+    NUL-delimited (#2244): without `-z`, git prints a path with a space as
+    it is and C-quotes one with a quote, a tab or a newline, and
+    `str.split()` returned `tools/a` and `b.py` for `tools/a b.py` --
+    neither on disk, so `scan_tree` skipped both and the file was never
+    scanned: a clean result over a smaller tree, the shape this audit
+    exists for.  A reader that is wrong only on a name the tree does not
+    hold today passes every test written against the tree;
+    `tools/test_git_path_lists_split.py` builds one."""
+    raw = subprocess.run(["git", "ls-files", "-z", "*.py"], cwd=root,
+                         capture_output=True).stdout
+    files = [os.fsdecode(p) for p in raw.split(b"\0") if p]
     how = "git ls-files"
     if not files:
         # See the module docstring's wrong-then-right note: `git ls-files` in a
