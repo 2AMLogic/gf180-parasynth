@@ -522,19 +522,19 @@ def main(argv=None):
                       if ln.strip()]
     if not manifest_lines:
         print("REFUSED: box manifest MANIFEST.sha256 is empty; no pulled file was verified")
-        return 2
+        return exit_contract.REFUSED
     members = []
     for line in manifest_lines:
         parts = line.split(None, 1)
         if len(parts) != 2:
             print(f"REFUSED: malformed MANIFEST.sha256 line: {line!r}")
-            return 2
+            return exit_contract.REFUSED
         digest, name = parts
         members.append((digest, name.strip().removeprefix("*")))
     names = sorted(name for _, name in members)
     if names != sorted(MANIFEST_FILES):
         print(f"REFUSED: box manifest covers {names}, expected {list(MANIFEST_FILES)}")
-        return 2
+        return exit_contract.REFUSED
     bad = []
     for h, name in members:
         local = evidence / name
@@ -561,7 +561,7 @@ def main(argv=None):
     if problems:
         print("REFUSED: dsp_cells_dump.txt does not cover the cells derived from "
               "the DRC: " + "; ".join(problems))
-        return 2
+        return exit_contract.REFUSED
     print(f"cells dumped      : {len(set(cells))}")
     print(f"missing instances : {dump.count('MISSING ')}")
     print(f"extraction OK, evidence in {evidence}")
