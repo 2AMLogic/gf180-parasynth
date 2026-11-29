@@ -1340,11 +1340,23 @@ def loop_compare(take: dict, results_path: pathlib.Path | None = None) -> dict:
 
     `session_floor` is the median |difference| between the two sessions;
     `take_pairwise` is the median |difference| between two strikes of one loop
-    -- the same statistic, so the ratio compares like with like."""
+    -- the same statistic, so the ratio compares like with like. A metric the
+    verdict rows hold more than once REFUSES: the tolerance table is keyed by it."""
     path = results_path or (REPO / "docs" / "bd-repeatability-results.json")
     res = json.loads(path.read_text(encoding="utf-8"))
     floors = res["session_to_session"]["metrics"]
-    tols = {r["metric"]: r["tolerance"] for r in res["verdicts"]["rows"]}
+    verdict_rows = res["verdicts"]["rows"]
+    tols = {}
+    for r in verdict_rows:
+        # keyed by metric, so of two verdict rows for one metric only the
+        # later's tolerance would be read (#2237): the comparison would silently
+        # be against a number nobody published.
+        if r["metric"] in tols:
+            n = sum(1 for other in verdict_rows if other["metric"] == r["metric"])
+            raise Refused(f"the verdict rows hold metric {r['metric']!r} in {n} rows, and "
+                          "loop_compare reads a metric's tolerance by name: of two only the "
+                          "later would be read")
+        tols[r["metric"]] = r["tolerance"]
     noise = res["self_test"]["editing_noise"]
     out = {}
     for k, m in take["metrics"].items():

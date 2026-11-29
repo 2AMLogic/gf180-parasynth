@@ -13,6 +13,7 @@ tools/r1_harvest_controls.py uses that to prove each test goes red.
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -139,6 +140,72 @@ def test_a_receipt_missing_required_fields_is_refused_not_skipped(tmp_path, caps
     put(tmp_path / "runs", "T-LIVE-MIDI/a", {"trial": {"id": "T-LIVE-MIDI"}})
     with pytest.raises(KeyError):
         h.main(["--runs", str(tmp_path / "runs"), "--to", str(tmp_path / "out")])
+
+
+def _twice(field, first, second):
+    """A receipt whose `field` lists one id twice: `first`, then `second`."""
+    body = receipt()
+    body[field] = [first, second]
+    return body
+
+
+def _overwriting(runs, name, body):
+    """`put`, for a receipt `put_all` already wrote."""
+    (runs / "trials" / name / "receipt.json").write_text(json.dumps(body))
+
+
+def test_a_control_id_listed_twice_is_carried_invalid_with_nothing_summarised(tmp_path, capsys, fake):
+    """#2237. `harvest` keyed a receipt's controls by id blind, so a receipt listing
+    one control id twice -- not caught, then caught -- showed ONE control, caught
+    (measured on origin/main @ 7314c2c9: `{'late160': True}`). Through this
+    tree's `check-receipt` such a receipt is already carried invalid (#283
+    compares the list's multiplicity with the recorded registry); the guard does
+    not depend on that answer, which in `r1_release_trials` is an older tree's.
+    The row is carried, never dropped, and nothing is summarised from a table
+    that cannot be read by id; the problem names the id and its count."""
+    put_all(tmp_path / "runs")
+    _overwriting(tmp_path / "runs", "T-DEADLINE/sim",
+                 _twice("controls", {"id": "late160", "caught": False}, {"id": "late160", "caught": True}))
+    rc = h.main(["--runs", str(tmp_path / "runs"), "--to", str(tmp_path / "out")])
+    out = capsys.readouterr().out
+    rows = {r["name"]: r for r in json.loads((tmp_path / "out" / "summary.json").read_text())["runs"]}
+    r = rows["T-DEADLINE sim"]
+    assert rc == 1 and r["receipt_valid"] is False, (rc, r)
+    assert r["receipt"] and not r.get("missing"), "the run was DROPPED"
+    assert r["controls"] == {} and r["control_reasons"] == {}, r
+    assert any(re.search(r"control 'late160'.*\b2\b", p) for p in r["problems"]), r
+    assert re.search(r"REFUSED.*T-DEADLINE/sim.*control 'late160'.*\b2\b", out), out
+    assert all(x["receipt_valid"] is not False for n, x in rows.items() if n != "T-DEADLINE sim")
+
+
+def test_a_child_id_listed_twice_is_carried_invalid_with_nothing_summarised(tmp_path, fake):
+    """The children table is keyed the same way; the census's regex missed it
+    (a nested-brace value). Same guard."""
+    put_all(tmp_path / "runs")
+    _overwriting(tmp_path / "runs", "T-DEADLINE/sim",
+                 _twice("children", {"id": "c1", "verdict": "PASS"}, {"id": "c1", "verdict": "FAIL"}))
+    rc = h.main(["--runs", str(tmp_path / "runs"), "--to", str(tmp_path / "out")])
+    r = {x["name"]: x for x in json.loads((tmp_path / "out" / "summary.json").read_text())["runs"]}
+    assert rc == 1 and r["T-DEADLINE sim"]["receipt_valid"] is False
+    assert r["T-DEADLINE sim"]["children"] == {}, r["T-DEADLINE sim"]
+    assert any(re.search(r"child 'c1'.*\b2\b", p) for p in r["T-DEADLINE sim"]["problems"])
+
+
+def test_a_child_and_a_control_may_share_an_id(tmp_path, capsys, fake):
+    """Disjoint control, and the guard's precision: the two tables are keyed
+    separately, so a child and a control under one id collapse nothing and are
+    not refused. Both are summarised."""
+    put_all(tmp_path / "runs")
+    body = receipt()
+    body["children"] = [{"id": "same", "verdict": "PASS"}]
+    body["controls"] = [{"id": "same", "caught": True}, {"id": "other", "caught": False}]
+    _overwriting(tmp_path / "runs", "T-DEADLINE/sim", body)
+    rc, rows = go(tmp_path, capsys)
+    assert rc == 0
+    assert rows["T-DEADLINE sim"]["controls"] == {"same": True, "other": False}
+    assert rows["T-DEADLINE sim"]["children"] == {
+        "same": {"verdict": "PASS", "metrics": None, "coverage": None}}
+    assert "problems" not in rows["T-DEADLINE sim"]
 
 
 def _assert_missing(row):

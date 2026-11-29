@@ -995,6 +995,10 @@ def properties(fig9, corner_hz, *, defect=None) -> dict:
     #    "it still refuses" is no longer enough on its own -- a refusal that
     #    had gone on naming the resolved input would be reporting a state of
     #    the repository that stopped being true.
+    # Both `present` tables below key `preconditions()` by name, blind. Every
+    # value is the same constant True, so a name `preconditions()` listed twice
+    # would collapse to one entry and every lookup would answer the same:
+    # last-wins is harmless here (#2237).
     fired = lifted = excluded = False
     fired_why = lifted_why = ""
     try:

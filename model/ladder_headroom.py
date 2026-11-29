@@ -507,18 +507,28 @@ def frozen_reference_tracking(device: str, path: str = None) -> dict:
     """One `tracking-*` row out of `docs/reference-compare-results.json`, the
     frozen profile. Never re-rendered: most hosts in this fleet have neither the
     plugins nor `dawdreamer`, and a reference that is re-rendered on demand is
-    not a reference (`tools/refprofile.py`)."""
+    not a reference (`tools/refprofile.py`). A want_hz the row holds in more
+    than one row REFUSES: the profile is keyed by it."""
     path = _PROFILE if path is None else path
     try:
         with open(path) as fh:
             rows = json.load(fh)[f"tracking-{device}"]
     except (OSError, KeyError) as exc:
         raise Refused(f"no frozen tracking row for {device!r} in {path}: {exc}") from exc
-    cuts = [r["want_hz"] for r in rows if r.get("f_osc")]
-    return dict(cuts=cuts,
-                ratio={r["want_hz"]: r["f_osc"] / r["want_hz"] for r in rows if r.get("f_osc")},
-                rms=[r["rms"] for r in rows if r.get("f_osc")],
-                res=rows[0]["res"])
+    measured = [r for r in rows if r.get("f_osc")]
+    ratio = {}
+    for r in measured:
+        # keyed by want_hz, so of two rows at one want_hz only the later would
+        # be read and the earlier never mentioned (#2237): measured on
+        # origin/main, rows at 100/200/100 Hz gave three cuts and two ratios.
+        if r["want_hz"] in ratio:
+            n = sum(1 for other in measured if other["want_hz"] == r["want_hz"])
+            raise Refused(f"the frozen tracking rows hold want_hz {r['want_hz']!r} in {n} rows, "
+                          "and the profile keys them by want_hz: of two only the later would "
+                          "be read")
+        ratio[r["want_hz"]] = r["f_osc"] / r["want_hz"]
+    return dict(cuts=[r["want_hz"] for r in measured], ratio=ratio,
+                rms=[r["rms"] for r in measured], res=rows[0]["res"])
 
 
 # ===========================================================================
