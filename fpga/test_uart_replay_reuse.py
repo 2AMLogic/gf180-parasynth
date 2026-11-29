@@ -187,3 +187,64 @@ def test_the_run_reports_whether_it_was_reused_and_why(tmp_path, fake_sim):
                               "why": fresh["reuse"]["why"]} and fresh["reuse"]["why"]
     again = vub.simulate_replay(cap, out, reuse="auto")
     assert again["reuse"]["reused"] is True and again["reuse"]["why"] == "identical run on disk"
+
+
+# ---- #2213: a run is its outputs ---------------------------------------------------
+@pytest.fixture
+def quiet_sim(monkeypatch):
+    """vvp exits 0 and writes only the uart_*.txt named in `writes`; it also
+    records, per vvp call, which of the four were on disk when it STARTED."""
+    seen, writes = [], set()
+    monkeypatch.setattr(vub, "roms", lambda: [])
+    monkeypatch.setattr(vub.top, "tool", lambda name: f"/stub/{name}")
+    monkeypatch.setitem(SIM_VERSION, "iverilog", SIM_VERSION["iverilog"])
+
+    def run(cmd, **kw):
+        if len(cmd) == 2 and cmd[1] == "-V":
+            version = SIM_VERSION[Path(str(cmd[0])).name] + "\n"
+            return subprocess.CompletedProcess(cmd, 0, version, version)
+        if any(str(c).startswith("+i2s=") for c in cmd):                  # the vvp run
+            outputs = {k: Path(str(c).split("=", 1)[1]) for c in cmd
+                       for k in ("i2s", "wrs", "txd", "samp") if str(c).startswith(f"+{k}=")}
+            seen.append(sorted(k for k, p in outputs.items() if p.exists()))
+            for k, p in outputs.items():
+                if k in writes:
+                    p.write_text(f"{k} 1\n")
+            return subprocess.CompletedProcess(cmd, 0, "tb_uart_bx: ran 900 frames in 1 segments\n", "")
+        return subprocess.CompletedProcess(cmd, 0, "", "")               # the compile
+    monkeypatch.setattr(vub.subprocess, "run", run)
+    return seen, writes
+
+
+def test_a_vvp_that_writes_no_outputs_is_no_run(tmp_path, quiet_sim, capsys):
+    """It used to hash whatever existed (nothing), write a run identity for a
+    run that produced no evidence, and return a truthy run dict."""
+    cap, out = _capture(tmp_path), tmp_path / "rtl"
+    assert vub.simulate_replay(cap, out) is None
+    assert not (out / "run_identity.json").exists()
+    assert "uart_" in capsys.readouterr().out
+
+
+def test_a_vvp_that_leaves_one_output_unwritten_is_no_run(tmp_path, quiet_sim):
+    quiet_sim[1].update(("i2s", "wrs", "txd"))                  # samp never written
+    cap, out = _capture(tmp_path), tmp_path / "rtl"
+    assert vub.simulate_replay(cap, out) is None
+    assert not (out / "run_identity.json").exists()
+
+
+def test_stale_outputs_are_gone_before_vvp_runs(tmp_path, quiet_sim):
+    quiet_sim[1].update(("i2s", "wrs", "txd", "samp"))
+    cap, out = _capture(tmp_path), tmp_path / "rtl"
+    out.mkdir()
+    for k in ("i2s", "wrs", "txd", "samp"):
+        (out / f"uart_{k}.txt").write_text("stale\n")
+    assert vub.simulate_replay(cap, out)
+    assert quiet_sim[0] == [[]]            # vvp started with none of them on disk
+
+
+def test_simulate_refuses_a_vvp_that_wrote_no_outputs_too(tmp_path, quiet_sim):
+    """The scenario bench shares the compile-and-run: the same refusal."""
+    out = tmp_path / "held"
+    assert vub.simulate("held", None, out) is None
+    quiet_sim[1].update(("i2s", "wrs", "txd", "samp"))
+    assert vub.simulate("held", None, out)

@@ -533,3 +533,75 @@ def test_the_controls_can_fail(tmp_path, monkeypatch):
     assert vd.stimulus_binding(cur, inc, sched_rows=rows, record=rec)[0] == "refused"
     monkeypatch.setattr(vd, "schedule_projection", lambda cmds: [c[:4] for c in cmds])   # values ignored
     assert vd.stimulus_binding(cur, inc, sched_rows=rows, record=rec)[0] == "drum-values"
+
+
+# ---- #2213: the Arty UART verdict reads analyze()'s own completeness and counters ----
+# evaluate_arty re-derived the I2S completeness by hand (written before #300 put
+# it in verify_uart_bridge.analyze) and copied only 13 of the 15 counters into
+# its result, so a missing ACK or an X write failed with a BLANK reason -- and
+# was dropped altogether when a deadline failed too.
+ARTY = os.path.join(TRACE, "prod-arty-uart")
+
+
+def _arty_capture(tmp_path, edits=None):
+    d = tmp_path / "arty"
+    d.mkdir()
+    for gz in os.listdir(ARTY):
+        with gzip.open(os.path.join(ARTY, gz), "rb") as src, open(d / gz[:-3], "wb") as dst:
+            shutil.copyfileobj(src, dst)
+    for name, fn in (edits or {}).items():
+        _edit(str(d / name), fn)
+    return d
+
+
+def _judge_arty(d):
+    run, regs = vd.arty_run_from_capture(str(d))
+    assert run is not None, "the retained capture is not this scenario's plan"
+    res = vd.evaluate_arty(run, regs)
+    sched = vd.analyse_sched(res.get("sched_rows", []), vd.chip_go_cycle())
+    return (res,) + vd.verdict(res, sched, vd.chip_go_cycle())
+
+
+def test_the_retained_arty_uart_capture_passes_carrying_every_bridge_counter(tmp_path):
+    res, st, reasons, dl = _judge_arty(_arty_capture(tmp_path))
+    assert st == 0 and reasons == [] and not dl
+    assert res["periods"] == res["periods_required"] > 0
+    assert (res["x_bad"], res["ack_missing"], res["status_bad"]) == (0, 0, 0)
+
+
+def test_missing_acks_are_named_in_the_verdict(tmp_path):
+    res, st, reasons, dl = _judge_arty(_arty_capture(tmp_path, {"uart_txd.txt": lambda L: []}))
+    assert st == 1 and not dl and res["uart_ok"] is False
+    assert "ack_missing 71" in reasons                         # was 'UART contract check failed: '
+
+
+def test_an_x_write_is_named_in_the_verdict(tmp_path):
+    res, st, reasons, dl = _judge_arty(_arty_capture(
+        tmp_path, {"uart_wrs.txt": lambda L: L[:5] + [L[5].replace(" ", " x ", 1)] + L[6:]}))
+    assert st == 1 and "x_bad 1" in reasons
+
+
+def test_a_deadline_failure_no_longer_drops_the_uart_failure(tmp_path):
+    run, regs = vd.arty_run_from_capture(str(_arty_capture(tmp_path, {"uart_txd.txt": lambda L: []})))
+    res = vd.evaluate_arty(run, regs)
+    res["overrun"] = 1
+    st, reasons, dl = vd.verdict(res, vd.analyse_sched(res["sched_rows"], vd.chip_go_cycle()),
+                                 vd.chip_go_cycle())
+    assert st == 1 and dl
+    assert "sticky overrun flag set" in reasons and "ack_missing 71" in reasons
+
+
+def test_a_truncated_arty_i2s_capture_is_no_verdict(tmp_path):
+    """Stays green across the consolidation: the hand-derived check and
+    analyze()'s own must both refuse it."""
+    res, st, reasons, dl = _judge_arty(_arty_capture(tmp_path, {"uart_i2s.txt": lambda L: L[:2000]}))
+    assert st == 2 and not dl and "incomplete" in reasons[0]
+
+
+def test_the_capture_run_dict_carries_the_bench_configuration(tmp_path):
+    import verify_uart_bridge as vub
+    d = _arty_capture(tmp_path)
+    assert "VOICE_PULSE_2X" not in vd.arty_run_from_capture(str(d))[0]["defines"]
+    with vub.with_config(PULSE2X=1):
+        assert "VOICE_PULSE_2X" in vd.arty_run_from_capture(str(d))[0]["defines"]
+    assert "VOICE_PULSE_2X" not in vd.arty_run_from_capture(str(d))[0]["defines"]
