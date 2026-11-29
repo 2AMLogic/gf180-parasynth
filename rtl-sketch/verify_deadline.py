@@ -785,12 +785,14 @@ def monitor_attached(mod, path, rtl_dir=None):
 
 
 def run_spi(scenario, *, osc2x, filter2x, pulse2x, inject, outdir, short, rtl_dir=None):
+    if inject is not None and not inject.strip():
+        raise SystemExit("verify_deadline: REFUSED -- inject names no bug (empty value)")
     cmds, tail, meta = SPI_SCENARIOS[scenario](short)
     os.makedirs(outdir, exist_ok=True)
     vst.write_cmds(os.path.join(outdir, "top_bx_cmds.txt"), cmds)
     defines = (["VOICE_OSC_2X"] if osc2x else []) + (["VOICE_FILTER_2X"] if filter2x else []) \
         + (["VOICE_PULSE_2X"] if pulse2x else [])
-    if inject:
+    if inject is not None:
         defines.append(f"INJECT_BUG_{inject}")
     print(f"verify_deadline: {scenario}: {len(cmds)} writes over the SPI pins "
           f"({sum(1 for c in cmds if c[2] == SEC_V)} voice, {sum(1 for c in cmds if c[2] == SEC_D)} drum), "
@@ -928,6 +930,8 @@ def arty_items():
 
 
 def run_arty(*, inject, outdir, rtl_dir=None, pulse2x=False):
+    if inject is not None and not inject.strip():
+        raise SystemExit("verify_deadline: REFUSED -- inject names no bug (empty value)")
     import verify_uart_bridge as vub
     if pulse2x:
         # R2 (#333): the Arty wrapper in the PULSE2X=1 configuration -- the
@@ -1097,8 +1101,19 @@ def main(argv=None) -> int:
     ap.add_argument("--outdir", default=None)
     ap.add_argument("--json", default=None)
     a = ap.parse_args(argv)
+    # presence, not truthiness (#2270): argparse accepts `--inject ""`, `--mutant=`,
+    # `--analyse-capture "$UNSET"`, and an empty value must not fall through to the
+    # default simulation or resolve to this directory (os.path.abspath(""))
+    if a.inject is not None and not a.inject.strip():
+        ap.error("--inject names no bug (empty value)")
+    if a.mutant is not None and not a.mutant.strip():
+        ap.error("--mutant names no mutant (empty value)")
+    if a.write_mutant is not None and not a.write_mutant.strip():
+        ap.error("--write-mutant names no mutant (empty value)")
+    if a.analyse_capture is not None and not a.analyse_capture.strip():
+        ap.error("--analyse-capture names no capture directory (empty value)")
     capture = None
-    if a.analyse_capture:
+    if a.analyse_capture is not None:
         if not a.record:
             ap.error("--analyse-capture needs --record")
         capture = json.load(open(a.record))
@@ -1107,15 +1122,15 @@ def main(argv=None) -> int:
         a.no_osc2x = not capture["configuration"]["OSC2X"]
         a.no_filter2x = not capture["configuration"]["FILTER2X"]
     osc2x, filter2x = not a.no_osc2x, not a.no_filter2x
-    if not a.scenario and not a.write_mutant:
+    if a.scenario is None and a.write_mutant is None:
         ap.error("--scenario is required")
     go = chip_go_cycle()
-    if a.write_mutant:
+    if a.write_mutant is not None:
         d = make_mutant(a.write_mutant, os.path.abspath(a.outdir or os.path.join(HERE, "build", "deadline")))
         print(os.path.join(d, "voice_dp.v"))
         return 0
-    tag = a.scenario + ("-p2x" if a.pulse2x else "") + (f"-{a.inject}" if a.inject else "") \
-        + (f"-{a.mutant.replace(':', '')}" if a.mutant else "")
+    tag = a.scenario + ("-p2x" if a.pulse2x else "") + (f"-{a.inject}" if a.inject is not None else "") \
+        + (f"-{a.mutant.replace(':', '')}" if a.mutant is not None else "")
     outdir = os.path.abspath(a.outdir or os.path.join(HERE, "build", "deadline", tag))
     if capture is not None:
         res = analyse_capture(os.path.abspath(a.analyse_capture), capture, a)
@@ -1125,10 +1140,10 @@ def main(argv=None) -> int:
         if a.no_osc2x or a.no_filter2x:
             print("verify_deadline: REFUSED -- arty-uart runs OSC2X=1 FILTER2X=1 (the Arty "
                   "images), with PULSE2X=0 (R1) or --pulse2x (the R2 candidate)"); return 2
-        rtl_dir = make_mutant(a.mutant, outdir) if a.mutant else None
+        rtl_dir = make_mutant(a.mutant, outdir) if a.mutant is not None else None
         res = run_arty(inject=a.inject, outdir=outdir, rtl_dir=rtl_dir, pulse2x=a.pulse2x)
     else:
-        rtl_dir = make_mutant(a.mutant, outdir) if a.mutant else None
+        rtl_dir = make_mutant(a.mutant, outdir) if a.mutant is not None else None
         res = run_spi(a.scenario, osc2x=osc2x, filter2x=filter2x, pulse2x=a.pulse2x,
                       inject=a.inject, outdir=outdir, short=a.short, rtl_dir=rtl_dir)
     if res is None:

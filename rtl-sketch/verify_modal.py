@@ -137,14 +137,16 @@ def main(argv=None) -> int:
     ap.add_argument("--tb", default=os.path.join(HERE, "tb_modal_fx.v"))
     ap.add_argument("--outdir", default=os.path.join(HERE, "build"))
     a = ap.parse_args(argv)
+    if a.inject is not None and not a.inject.strip():
+        ap.error("--inject names no bug (empty value)")
     m = ModalFx(nums=NUMS)
     print(f"verify_modal: model ModalFx(coef Q2.{m.CF}, state {m.SB}-bit/{m.SQ} fraction, "
           f"headroom {m.HR}, {m.OB}-bit word, {m.M} modes, {m.NUMS} with numerators, {'rounding' if m.RND else 'floor'})")
     expected, _ = generate(a.outdir)
-    if a.compare_only:
+    if a.compare_only is not None:
         status = compare(expected, a.compare_only, "verify_modal")
     else:
-        defines = [f"INJECT_BUG_MODAL_{a.inject}"] if a.inject else []
+        defines = [f"INJECT_BUG_MODAL_{a.inject}"] if a.inject is not None else []
         print(f"verify_modal: simulating {os.path.relpath(a.rtl, HERE)}{' with ' + defines[0] if defines else ''}")
         out = simulate(a.rtl, a.tb, defines, a.outdir)
         status = 2 if out is None else compare(expected, out, "verify_modal")

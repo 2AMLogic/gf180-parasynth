@@ -387,6 +387,8 @@ def main(argv=None) -> int:
     ap.add_argument("--expect-fail", action="store_true")
     ap.add_argument("--outdir", default=os.path.join(HERE, "build"))
     a = ap.parse_args(argv)
+    if a.inject is not None and not a.inject.strip():
+        ap.error("--inject names no bug (empty value)")
     a.outdir = os.path.abspath(a.outdir)
     os.makedirs(a.outdir, exist_ok=True)
     writes = stimulus()
@@ -397,7 +399,7 @@ def main(argv=None) -> int:
           f"{wide_a} need an address above 0x7F, {wide_d} a datum wider than 24 bits")
     write_stream(os.path.join(a.outdir, "ctl_writes.hex"), writes)
     bits = 48 if a.link == "rev2" else 32
-    defines = [f"INJECT_BUG_{a.inject}"] if a.inject else []
+    defines = [f"INJECT_BUG_{a.inject}"] if a.inject is not None else []
     print(f"verify_ctl: driving the pins of {'spi_ctl.v' if a.link == 'rev2' else 'stubs/spi_ctl_dr7rev1.v'} "
           f"at {bits} bits per transaction{' with ' + defines[0] if defines else ''}")
     out = simulate(a.link, defines, a.outdir, bits)

@@ -216,6 +216,8 @@ def main(argv=None) -> int:
     ap.add_argument("--compare-only", default=None, metavar="FILE")
     ap.add_argument("--outdir", default=os.path.join(HERE, "build"))
     a = ap.parse_args(argv)
+    if a.inject is not None and not a.inject.strip():
+        ap.error("--inject names no bug (empty value)")
     a.outdir = os.path.abspath(a.outdir)  # iverilog runs with cwd=HERE: a relative
     # --outdir would put the .vvp under rtl-sketch/ while the stimulus lands
     # under the caller's CWD (the "Code generator failure: -1" that NO-VERDICTed
@@ -223,10 +225,10 @@ def main(argv=None) -> int:
     print(f"verify_drums: model DrumsFx({dx.N_ENV} envelopes, {dx.N_PATH} paths, bank {dx.N_MODES} modes / "
           f"{dx.N_NUMS} with numerators, headroom {dx.BODY_HR}, {dx.BODY_BITS}-bit body word)")
     expected, n, _ = generate(a.outdir, a.short)
-    if a.compare_only:
+    if a.compare_only is not None:
         status = compare(expected, a.compare_only, "verify_drums")
     else:
-        defines = [f"INJECT_BUG_{a.inject}"] if a.inject else []
+        defines = [f"INJECT_BUG_{a.inject}"] if a.inject is not None else []
         print(f"verify_drums: simulating drum_kit.v{' with ' + defines[0] if defines else ''}"
               f"{f', writes jittered {a.jitter} clocks into the frame' if a.jitter else ''}")
         out = simulate(defines, a.outdir, n, a.jitter)
