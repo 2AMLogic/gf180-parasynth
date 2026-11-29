@@ -43,11 +43,21 @@ SR = 48_000
 
 
 class Refused(refusal.Refused, RuntimeError):
-    """A `probe_points` row that holds no measurement to read (#1628)."""
+    """A `probe_points` row that holds no measurement to read (#1628), or a
+    stated precondition in `decimator_run` / the mix output level (#1693)."""
 
 
 def q15(g: float) -> int:
     return int(round(g * 32768))
+
+
+def _q15_limit() -> int:
+    """The largest |Q15 substep gain| `voice_fx._render_2x` applies without
+    wrapping signed int64. There `hi * gain` has |hi| <= 2**15, and after the
+    >> 15 the 31-tap `np.convolve` sums to at most `sum(|taps|)` times the
+    largest |sample|, so |gain| * sum(|taps|) is what must fit. Read from the
+    model's taps at the call: a retuned decimator moves the bound with it."""
+    return ((1 << 63) - 1) // int(np.abs(vf._DECIM2_TAPS).sum())
 
 
 @contextlib.contextmanager
@@ -117,7 +127,7 @@ def decimator_run(shape: str, note: float, gain_q15: int, n: int = 24_000) -> di
     diff = u - s
     e_sig = float(np.sum(s * s))
     if e_sig <= 0:
-        raise RuntimeError(f"{shape} MIDI {note}: silent decimator output")
+        raise Refused(f"{shape} MIDI {note} gain Q15 {gain_q15}: silent decimator output")
     e_clip = float(np.sum(diff * diff))
     return {"peak": int(np.max(np.abs(u))), "clipped": int(np.count_nonzero(diff)),
             "clip_db": round(10 * math.log10(e_clip / e_sig), 2) if e_clip else None,
@@ -242,6 +252,21 @@ def probe_points(gain: float, notes=(36, 60, 84, 96, 108, 114, 120, 127)) -> dic
     return res
 
 
+def output_dbfs(out, what: str) -> float:
+    """RMS of the sustained output in dBFS, or a refusal when it is under
+    mono_artifact_probe's activity floor. Digital silence is -inf here, never
+    a floored number: a 1e-12 floor printed it as -240.0 and the run exited 0
+    (#1693). The comparison is negated because every IEEE comparison with NaN
+    is False (#134), so `level < floor` would let a NaN level through."""
+    import mono_artifact_probe as mp
+    x = np.asarray(out[12000:], dtype=np.float64) / 32768
+    rms = float(np.sqrt(np.mean(x * x)))
+    level = 20 * math.log10(rms) if rms > 0 else -math.inf
+    if not level >= mp.SILENT_DBFS:
+        raise Refused(f"{what}: silent: {level:.1f} dBFS < activity floor {mp.SILENT_DBFS} dBFS")
+    return level
+
+
 def mix_check(gains, scope="rect", notes=(24, 36, 48, 60, 72, 84, 96, 108, 120, 127)) -> dict:
     """The default preset (saw, saw+7c, square-12) and a three-rectangle mix
     through the pulse2x voice: rail samples at the mixer and the output."""
@@ -264,12 +289,13 @@ def mix_check(gains, scope="rect", notes=(24, 36, 48, 60, 72, 84, 96, 108, 120, 
                 tr = v.trace
                 mixed = np.asarray(tr["mixed"])
                 osc_rail = sum(int(np.count_nonzero(np.abs(np.asarray(x)) >= 32767)) for x in tr["osc"])
+                level = output_dbfs(out, f"mix preset {name} MIDI {nt} gain "
+                                         f"{'base' if g is None else f'{g:.3f}'}")
                 res[f"{'base' if g is None else f'{g:.3f}'}/{name}/{nt}"] = {
                     "osc_rail": osc_rail,
                     "mixer_rail": int(np.count_nonzero(np.abs(mixed) >= 32767)),
                     "output_rail": int(np.count_nonzero((out >= 32767) | (out <= -32768))),
-                    "output_rms_dbfs": round(20 * math.log10(max(float(np.sqrt(np.mean(
-                        (out[12000:].astype(float) / 32768) ** 2))), 1e-12)), 3)}
+                    "output_rms_dbfs": round(level, 3)}
         tot = {k: sum(r[k] for kk, r in res.items() if kk.startswith(f"{'base' if g is None else f'{g:.3f}'}/"))
                for k in ("osc_rail", "mixer_rail", "output_rail")}
         print(f"mix gain {g}: {tot}", flush=True)
@@ -318,6 +344,42 @@ def phrases(gains, scope="rect", drive_comp=None) -> dict:
     return res
 
 
+def _refuse_unrepresentable(gains, drive_comp) -> None:
+    """Refuse a number argparse accepted and the engine cannot represent
+    (#2042), before any mode dispatches. `q15` and `LadderFx.regs_unclamped`
+    are conversion helpers shared with Python callers and stay as they are;
+    the flags are read in `main()`, so the check belongs here.
+
+    `--gains[i]`: `g * 32768` must be finite (nan, +-inf, and the finite 1e308,
+    whose product overflows float64 before `round` sees it) and the Q15 word
+    within `_q15_limit()` (1e15's word leaves int64, numpy raises; 1e14's fits
+    int64 and wraps silently inside `_render_2x`). Every element is checked:
+    `probe` reads `gains[0]` alone.
+
+    `--pulse-drive-comp`: finite, and convertible by the ladder as a drive --
+    `int(round(drive * vpu / VT2 * 65536))` overflows float64 above ~1e303.
+    The multiplier is converted as if it were the drive itself; `phrases`
+    scales the preset's drive (0.75, mono_m5a_score._voice_patch) by it, so
+    the guard is conservative by that factor, and the band it refuses that the
+    preset would have converted, (1.06e303, 1.41e303], is no physical
+    multiplier."""
+    limit = _q15_limit()
+    for i, g in enumerate(gains):
+        if not math.isfinite(g * 32768):
+            raise Refused(f"--gains[{i}] {g!r}: not a finite Q1.15 substep gain")
+        gq = q15(g)
+        if abs(gq) > limit:
+            raise Refused(f"--gains[{i}] {g!r}: Q15 {gq} is beyond the decimator's int64 range (+/-{limit})")
+    if drive_comp is not None:
+        if not math.isfinite(drive_comp):
+            raise Refused(f"--pulse-drive-comp {drive_comp!r}: not a finite ladder-drive multiplier")
+        try:
+            vf.LadderFx(**vf.LADDER_CFG).regs_unclamped(0.0, drive_comp)
+        except OverflowError as why:
+            raise Refused(f"--pulse-drive-comp {drive_comp!r}: the ladder's drive-to-gain conversion "
+                          f"overflows float64") from why
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("mode", choices=("decimator", "fine", "mix", "phrases", "probe"))
@@ -328,6 +390,7 @@ def main(argv=None) -> int:
     ap.add_argument("--out", type=pathlib.Path, required=True)
     a = ap.parse_args(argv)
     try:
+        _refuse_unrepresentable(a.gains, a.pulse_drive_comp)
         if a.mode == "decimator":
             res = decimator_sweep(a.gains)
         elif a.mode == "probe":
