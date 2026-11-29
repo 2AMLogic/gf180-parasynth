@@ -47,7 +47,23 @@ the census guards:
     -- the last print before it, with no return or raise between -- opens on
     REFUSED.  It is not pinned for the reason the totals are not: the sites
     belong to the tools that print them, and a pin that reds on the merges
-    that repair or add one gets trained away.
+    that repair or add one gets trained away;
+  * a fourth, SUBCLASS-COMPLETENESS pass (issue #2162), pinned EMPTY.  The
+    handler and label passes know a refusal handler by the NAMES in
+    REFUSAL_CLASSES, so a refusal class defined as a subclass under a name
+    the set does not hold is invisible to both: its handlers are counted by
+    nobody, and an undeclared status inside one cannot reach
+    sites_outside_set.  WRONG BEFORE IT WAS RIGHT, by omission: the set held
+    `Refused` and seven standalone names, and not `Refusal` -- the name
+    eleven modules give `class Refusal(refusal.Refused, Exception)` -- so
+    eight of their handlers (four exit-2 sites under pnr/orfs/ and tools/,
+    and all four pnr/shuttle/ exit-3 handlers named below for `return
+    REFUSED`) were missing from a table this tool printed as the census,
+    with --check green; `ToleranceUncited` (tools/tone_stage_schematic.py)
+    was one `except` clause away from the same.  The pass lists every class
+    in a scanned file that inherits the family under an unlisted name, and
+    --check is RED while any is listed, so the next one is found by a
+    command rather than by a census that silently shrinks.
 
     python tools/refusal_exit_census.py            # the census
     python tools/refusal_exit_census.py --check    # self-test (pinned answers)
@@ -114,6 +130,36 @@ reads as SILENT to it -- a documented blind spot, not a zero:
     that pass does not count either.  The handler's print is still a label,
     so a handler that prints and falls through to a `return 1` IS seen; a
     handler for any other class (`except OSError:`) is not deferred at all.
+
+The subclass pass reads CLASS STATEMENTS, within one file, by name.  Every
+shape below reads as "named" or "not of the family" to it -- a documented
+blind spot, not a zero, and each is pinned by a control in
+tools/test_refusal_exit_census.py:
+
+  * an alias caught with no class defined: `from refusal import Refused as
+    R; ... except R:` names a class the set knows under a name it does not.
+    The handler pass reads the names in the clause and the subclass pass has
+    no class statement to read, so a `return 4` there reaches no pin.  No
+    scanned file had this shape when the pass landed; the control
+    test_no_scanned_file_catches_a_family_class_through_an_alias reds when
+    one does;
+  * scope.  The pass has no scope walk.  It reads a base's name through
+    every import and module-level alias in the file and reports the class
+    when ANY of them reaches the family, so it can name a class that is not
+    of the family -- a def that rebinds an aliased name to something else
+    and subclasses it there.  That is a visible name to add to
+    EXCLUDED_HOMONYMS with a reason.  It errs that way because the opposite
+    bias, last binding wins, loses the module-level class beside such a def;
+  * a base reached through ANOTHER module's alias: `class Sub(B)` after
+    `from b import B`, where b.py has `B = refusal.Refused`, is read as `B`
+    and not seen.  A base that is another module's CLASS is seen -- the same
+    `Sub(B)` with `class B(Refused)` in b.py -- because every family subclass
+    must itself be in REFUSAL_CLASSES, which is what the pass enforces; and a
+    dotted base is read by its last attribute whatever the module alias in
+    front of it;
+  * a class built without a class statement (`Sub = type("Sub", (Refused,),
+    {})`), or on a base that is a call or a subscript;
+  * test_ files and tools/exit_contract.py, like every other pass.
 """
 
 from __future__ import annotations
@@ -144,10 +190,27 @@ MODULE_LEVEL = "<module>"
 # "REFUSED_TYPES" was removed in #815: the hand-maintained tuple is gone and
 # its two `except` sites catch `refusal.Refused`, which "Refused" (the attr
 # of a `refusal.Refused` handler) already counts.
+#
+# "Refusal" and "ToleranceUncited" were missing until #2162, while the
+# paragraph above called the set taken from the classes actually raised.
+# WRONG BEFORE IT WAS RIGHT: printing a changed table was the only signal,
+# and nobody reads a table for a row that is not there.  Eight handlers of
+# the eleven modules' `class Refusal(refusal.Refused, Exception)` (model/
+# osc_drift_probe.py, pnr/orfs/make_verdict.py, three under pnr/shuttle/,
+# six under tools/) were absent from it and --check was green.  "Refusal"
+# carries no homonym: tools/check_refused_base.py holds every exception
+# class of that name to refusal.Refused, and fpga/midi_session.py's
+# `@dataclass class Refusal:` is a log record that is never caught.
+# "ToleranceUncited" is tools/tone_stage_schematic.py's subclass of its own
+# Refused, raised and caught nowhere yet.  Since #2162 check() reads every
+# class statement in the scanned files (unlisted_refusal_subclasses) and is
+# RED while a subclass of the family carries a name this set does not hold,
+# so the next one is found by a command.
 REFUSAL_CLASSES = frozenset({
     "Refused", "SourceUnavailable", "ScanRefused", "KitRefused",
     "MidiPortRefused", "ControlRefused", "StaleBase",
     "Infeasible", "CalibrationError",
+    "Refusal", "ToleranceUncited",
 })
 
 # WRONG BEFORE IT WAS RIGHT, recorded because the first table this tool printed
@@ -165,6 +228,20 @@ REFUSAL_CLASSES = frozenset({
 #
 # A detector keyed on the class NAME cannot separate them, so the name is
 # excluded and the uart_host site is not counted.
+
+# Family subclasses the subclass pass must not report, as (file, class name):
+# a class that IS of the family by inheritance and is deliberately left out
+# of REFUSAL_CLASSES because its NAME is a homonym, as `Rejected` is -- the
+# handler pass could not tell its handlers from the other class's.  Such a
+# class is named HERE so the pass stops asking for it, with its reason
+# written above its entry the way sites_outside_set entries are.
+#
+# EMPTY.  Keyed on the finding, (file, class name), never on the bare name:
+# a bare-name entry would also hide a real subclass of that name in every
+# other file, which is the silence the pass exists to prevent.  The handler
+# pass reads names, so a homonym's handlers stay uncounted either way; this
+# constant only records that the omission is a decision.
+EXCLUDED_HOMONYMS: frozenset[tuple[str, str]] = frozenset()
 
 
 class Refused(refusal.Refused, Exception):
@@ -365,7 +442,7 @@ def _return_status(value, local: dict[str, int], imported: dict[str, str],
 def parse_sources(files: list[str]) -> dict[str, ast.Module]:
     """Parse each scanned file ONCE.  Parsing is essentially the whole runtime
     of the census (~3 s per pass over the tracked tree), so `census()` parses
-    here and hands the trees to all three passes.  A file that does not
+    here and hands the trees to every pass.  A file that does not
     PARSE (SyntaxError) is skipped, exactly as each pass skipped it before
     and as `test_shared_trees_parse_each_file_once_...` pins.  A file that
     cannot be READ is not skipped (#2251): it REFUSES, naming the file.  The
@@ -551,6 +628,91 @@ def label_census(files: list[str], contract: dict[str, int],
     return dict(by)
 
 
+def _imports_and_classes(tree: ast.Module) -> tuple[dict[str, set[str]], list[ast.ClassDef]]:
+    """One walk per file, minus the leaves (_LEAF_TYPES): the `from X import
+    Y [as Z]` bindings, local name -> every name they bind it to (Z -> Y; a
+    plain import binds Y -> Y), and the class statements that have bases.
+    Every binding, not the last one: the subclass pass has no scope walk
+    (module docstring), so it errs toward reporting."""
+    imported: dict[str, set[str]] = collections.defaultdict(set)
+    classes: list[ast.ClassDef] = []
+    stack: list[ast.AST] = [tree]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.ImportFrom):
+            for a in node.names:
+                imported[a.asname or a.name].add(a.name)
+        elif isinstance(node, ast.ClassDef) and node.bases:
+            classes.append(node)
+        stack.extend(c for c in ast.iter_child_nodes(node) if type(c) not in _LEAF_TYPES)
+    return imported, classes
+
+
+def _assigned_exprs(tree: ast.Module) -> dict[str, list[ast.expr]]:
+    """Module-level `NAME = <expr>`: name -> every expression bound to it."""
+    out: dict[str, list[ast.expr]] = collections.defaultdict(list)
+    for st in tree.body:
+        if isinstance(st, ast.Assign):
+            for t in st.targets:
+                if isinstance(t, ast.Name):
+                    out[t.id].append(st.value)
+    return out
+
+
+def _denoted_names(base: ast.expr, imported: dict[str, set[str]],
+                   assigned: dict[str, list[ast.expr]],
+                   _seen: frozenset[str] = frozenset()) -> set[str]:
+    """The class names a base expression may denote.  A bare name is itself
+    and every name an import binds it to, and follows module-level aliases
+    (each name once, so a ring of aliases ends); a dotted base is its last
+    attribute -- `refusal.Refused`, `bass.Refused` and
+    `pkg.mod.SourceUnavailable` all read as the class they end in.  Anything
+    else, a call or a subscript, denotes nothing this pass can read."""
+    if isinstance(base, ast.Attribute):
+        return {base.attr}
+    if isinstance(base, ast.Name):
+        out = {base.id} | imported.get(base.id, set())
+        if base.id not in _seen:
+            seen = _seen | {base.id}
+            for expr in assigned.get(base.id, ()):
+                out |= _denoted_names(expr, imported, assigned, seen)
+        return out
+    return set()
+
+
+def unlisted_refusal_subclasses(files: list[str], trees: dict[str, ast.Module] | None = None
+                                ) -> list[tuple[str, str]]:
+    """(file, class name) for every class defined in a scanned file that
+    inherits the refusal family -- refusal.Refused, a name in
+    REFUSAL_CLASSES, or another such class in the same file, directly or
+    through a chain -- under a name REFUSAL_CLASSES does not hold.  Sorted,
+    and keyed on (file, name) never on a line, so an edit that only shifts
+    lines cannot red the gate (#868).
+
+    A class with no bases is not read: `@dataclass class Refusal:`
+    (fpga/midi_session.py) is a log record, not an exception.  Resolution is
+    within one file and by name; what that cannot see is in the module
+    docstring, and tools/test_refusal_exit_census.py pins each blind spot."""
+    out: set[tuple[str, str]] = set()
+    for f, tree in _scanned_trees(files, trees):
+        imported, classes = _imports_and_classes(tree)
+        assigned = _assigned_exprs(tree)
+        family: set[str] = set()      # this file's class names that are of the family
+        grew = True
+        while grew:                   # a chain is followed to a fixed point
+            grew = False
+            for node in classes:
+                if node.name in family:
+                    continue
+                if any(_denoted_names(b, imported, assigned) & (REFUSAL_CLASSES | family)
+                       for b in node.bases):
+                    family.add(node.name)
+                    grew = True
+        out |= {(f, name) for name in family
+                if name not in REFUSAL_CLASSES and (f, name) not in EXCLUDED_HOMONYMS}
+    return sorted(out)
+
+
 def census() -> dict:
     files = tracked_python()
     try:
@@ -561,14 +723,16 @@ def census() -> dict:
     no_evidence = _contract_no_evidence(contract_tree)
     _runner_honours_contract(runner_tree)
     contract_ints = _contract_ints(contract_tree)
-    trees = parse_sources(files)  # one read+parse per file, shared by all three passes
+    trees = parse_sources(files)  # one read+parse per file, shared by every pass
     handlers = handler_census(files, contract_ints, trees)
     constants = constant_census(files, trees)
     labels = label_census(files, contract_ints, no_evidence, trees)
+    unlisted = unlisted_refusal_subclasses(files, trees)
     codes = sorted(set(handlers) | set(constants) | set(labels))
     return {
         "n_python_files": len(files),
         "no_evidence": sorted(no_evidence),
+        "unlisted_subclasses": unlisted,
         "codes": {
             c: {
                 "handler_sites": sorted(handlers.get(c, [])),
@@ -622,6 +786,20 @@ def render(res: dict) -> str:
                      f"-- reported, not pinned")
     else:
         lines.append("  none -- no print of REFUSED sits beside a return outside a handler")
+    # The fourth pass names what the two above cannot see: a family subclass
+    # the name set does not hold, so its handlers were counted by nobody.
+    unlisted = [tuple(u) for u in res["unlisted_subclasses"]]
+    lines += ["", "Subclass completeness pass (issue #2162): a class in a scanned file "
+                  "that inherits the refusal family under a name REFUSAL_CLASSES does "
+                  "not hold.  No pass above reads its handlers, and --check is red while "
+                  "any is listed:"]
+    for f, name in unlisted:
+        lines.append(f"  {f}: {name}")
+    if unlisted:
+        lines.append(f"  {len(unlisted)} unlisted")
+    else:
+        lines.append("  none -- every refusal subclass in scanned files is named in "
+                     "REFUSAL_CLASSES")
     return "\n".join(lines)
 
 
@@ -683,6 +861,13 @@ EXPECTED["sites_outside_set"] = []
 
 def check() -> tuple[bool, list[str]]:
     res = census()
+    # The completeness pass's verdict is not optional (issue #2162): a result
+    # with no `unlisted_subclasses` is a census that did not run that pass,
+    # and reading it as "none" would be a green gate with the guard off.
+    if "unlisted_subclasses" not in res:
+        raise Refused("the census reported no unlisted_subclasses: the subclass pass "
+                      "did not run, so whether every refusal subclass is named is "
+                      "not known")
     out, ok = [], True
 
     def cmp(label, got, want):
@@ -717,6 +902,22 @@ def check() -> tuple[bool, list[str]]:
     out.append(f"  {'ok ' if good else 'RED'}  refusal sites outside the declared set are exactly "
                f"the pinned, documented exceptions (file, enclosing function, "
                f"status, count) (got {counted})")
+
+    # The completeness control (issue #2162).  The handler and label passes
+    # know a refusal handler by NAME, so a refusal subclass the set does not
+    # name is invisible to both.  WRONG BEFORE IT WAS RIGHT, by omission:
+    # eleven modules' `class Refusal(refusal.Refused, Exception)` were outside
+    # the set and eight of their handlers were missing from the table above,
+    # in statuses inside the declared set, so no other control moved.  Empty,
+    # and red while anything is listed: the next subclass is found by this
+    # command rather than by a census that silently shrinks.
+    unlisted = [tuple(u) for u in res["unlisted_subclasses"]]
+    good = not unlisted
+    ok = ok and good
+    out.append(f"  {'ok ' if good else 'RED'}  every refusal subclass in scanned files is "
+               f"named in REFUSAL_CLASSES ({len(unlisted)} unlisted)")
+    for f, name in unlisted:
+        out.append(f"         {f}: {name}  -- its handlers are not counted above")
     return ok, out
 
 
