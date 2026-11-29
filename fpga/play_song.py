@@ -211,9 +211,9 @@ def main(argv=None, *, bridge_factory=None) -> int:
     a = ap.parse_args(argv)
 
     try:
-        if a.notes:
+        if a.notes is not None:
             bpm, notes = parse_song(a.notes)
-        elif a.song_file:
+        elif a.song_file is not None:
             with open(a.song_file) as fh:
                 bpm, notes = parse_song(fh.read())
         else:
@@ -241,7 +241,10 @@ def main(argv=None, *, bridge_factory=None) -> int:
     print(f"play_song: {n_notes} notes, {length / uh.SR:.1f} s at {bpm:g} bpm, "
           f"{len(timed)} scheduled events after {len(cmds) - len(timed)} patch writes")
 
-    if a.render:
+    if a.render is not None:
+        if not a.render:
+            print("play_song: REFUSED -- --render needs a WAV path", file=sys.stderr)
+            return 2
         r = render(cmds, length, a.render, image=a.image)
         print(f"play_song: rendered {r['frames'] / uh.SR:.1f} s to {a.render}, "
               f"peak {r['peak']} ({r['peak'] / 32768:.0%} of full scale)")
