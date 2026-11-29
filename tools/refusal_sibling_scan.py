@@ -126,6 +126,14 @@ WHAT THIS SCAN RESOLVES that the #1160 one-off dotted-call grep could not:
     as UNKNOWN, no origin attributed to this module, where it read as the
     stale class and a caller's `except <mod>.Refused` as `covered(exact)`
     while the interpreter let the raise out;
+  * `scan`'s pre-filter keeps a module in the census for a module-level
+    subclass, and for a `Refused` a relative import rebound, as it does for
+    a family name (#2093, #2228): unbinding the name must not drop the
+    raises that stay readable. Each term has its own control, on a tree only
+    that term keeps. The subclass term reaches `class Sub(Refused)` followed
+    by `import x as Refused` -- no relative import there -- where the module
+    was skipped whole: `[]` -> `[covered(exact), candidate-escape]`. The
+    escape is right; the `covered(exact)` is the residual named below;
 
 WHAT IT CANNOT TELL YOU, and why the per-site list is an inventory, not a
 verdict. A dotted call is not necessarily a raising call on the CLI's input
@@ -165,7 +173,9 @@ is decided by tracing the caller with a known-answer input, as #1160 and
     and `refused_origin` is untouched by it, so after `from . import
     Refused` the module's `.Refused` still reads as its local class to a
     handler: an `except <mod>.Refused` covers, in the census, a subclass
-    derived from the local class that the attribute no longer names;
+    derived from the local class that the attribute no longer names. The
+    same after `import x as Refused` (#2228), where the attribute is the
+    imported module and the interpreter cannot evaluate the handler at all;
   * bindings are per scope, not per statement: within a module or within a
     function the LAST import of a name in SOURCE order wins for that whole
     scope, so a call written above a later rebinding of its head is read
