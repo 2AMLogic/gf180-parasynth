@@ -138,11 +138,39 @@ MODULE_LEVEL = "<module>"
 # "REFUSED_TYPES" was removed in #815: the hand-maintained tuple is gone and
 # its two `except` sites catch `refusal.Refused`, which "Refused" (the attr
 # of a `refusal.Refused` handler) already counts.
+#
+# NOT A SECOND HAND LIST (#2337).  This set is every distinct NAME of a class
+# that `tools/check_refused_base.py` resolves to `refusal.Refused` on the
+# tracked, non-test tree, minus a name two classes of opposite meaning share,
+# plus NOT_A_REFUSAL_BUT_NO_EVIDENCE below.  It is still spelled out rather
+# than computed at import, because this census runs on its own and must not
+# parse the tree twice; `tools/test_refusal_exit_census.py` holds the two to
+# each other (`test_refusal_classes_agree_with_check_refused_base`), so a
+# class re-based onto the base without a name here, or a name here for a
+# class that is not on it, is red.  Until #2337 the set under-counted five
+# names that were already on the base (Refusal, NotQualified,
+# ToleranceUncited, Unverified, RegistryError) and named four whose classes
+# were not (ScanRefused, KitRefused, MidiPortRefused, ControlRefused).
 REFUSAL_CLASSES = frozenset({
-    "Refused", "SourceUnavailable", "ScanRefused", "KitRefused",
+    "Refused", "Refusal", "SourceUnavailable", "ScanRefused", "KitRefused",
     "MidiPortRefused", "ControlRefused", "StaleBase",
-    "Infeasible", "CalibrationError",
+    "Infeasible", "CalibrationError", "NotQualified", "ToleranceUncited",
+    "Unverified", "RegistryError", "UnwrapRefused", "RigRefusal",
+    "InventoryRefused", "PreconditionRefused", "ProseNeedsRefused",
+    "UntaggedConstant",
 })
+# Handlers whose class is NOT a refusal and whose exit code is still
+# no-evidence.  `run_case.StaleBase` is a batch-level abort ("Not a per-case
+# refusal", its own docstring; pinned as a non-refusal in
+# check_refused_base.NON_REFUSAL_ALLOWLIST) whose two handlers print REFUSED
+# and exit 2 before any case runs.  The census reads exit codes, so it keeps
+# the name; the agreement test allows exactly these names past "on the base".
+NOT_A_REFUSAL_BUT_NO_EVIDENCE = frozenset({"StaleBase"})
+# A name shared by a class on the base and a class not on it.  The census
+# matches a handler by the class NAME it writes, so it cannot separate the
+# two; the agreement test derives this set from the tree and holds it to
+# exactly the one below.
+AMBIGUOUS_NAMES = frozenset({"Rejected"})
 
 # WRONG BEFORE IT WAS RIGHT, recorded because the first table this tool printed
 # was quotable and wrong.  `Rejected` was in the set above, which made
