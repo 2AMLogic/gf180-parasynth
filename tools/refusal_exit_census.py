@@ -200,6 +200,16 @@ MODULE_LEVEL = "<module>"
 # class statement in the scanned files (unlisted_refusal_subclasses) and is
 # RED while a subclass of the family carries a name this set does not hold,
 # so the next one is found by a command.
+#
+# That command found two on 9693b33a and --check was red on main until
+# #2362 recorded a decision for each: `NotQualified` (tools/refprofile.py)
+# and `Traced` (tools/probes/mono_attack_context_refusal_trace.py).  Neither
+# is in this set on purpose.  Both are of the family by inheritance and
+# neither is a refusal by meaning -- one is a VERDICT, as `Rejected` below,
+# and one is an instrument that records raise sites -- so each is entered in
+# EXCLUDED_HOMONYMS, with its reason there.  Listing a class here says
+# "a precondition is not met, so nothing was measured" about every handler
+# that names it, and that is false for both.
 REFUSAL_CLASSES = frozenset({
     "Refused", "SourceUnavailable", "ScanRefused", "KitRefused",
     "MidiPortRefused", "ControlRefused", "StaleBase",
@@ -225,17 +235,48 @@ REFUSAL_CLASSES = frozenset({
 
 # Family subclasses the subclass pass must not report, as (file, class name):
 # a class that IS of the family by inheritance and is deliberately left out
-# of REFUSAL_CLASSES because its NAME is a homonym, as `Rejected` is -- the
-# handler pass could not tell its handlers from the other class's.  Such a
-# class is named HERE so the pass stops asking for it, with its reason
-# written above its entry the way sites_outside_set entries are.
+# of REFUSAL_CLASSES -- because its NAME is a homonym, as `Rejected` is, the
+# handler pass being unable to tell its handlers from the other class's; or
+# because it is not a refusal by MEANING, so counting its handlers would be
+# a false claim.  Such a class is named HERE so the pass stops asking for
+# it, with its reason written above its entry the way sites_outside_set
+# entries are.
 #
-# EMPTY.  Keyed on the finding, (file, class name), never on the bare name:
-# a bare-name entry would also hide a real subclass of that name in every
+# Keyed on the finding, (file, class name), never on the bare name: a
+# bare-name entry would also hide a real subclass of that name in every
 # other file, which is the silence the pass exists to prevent.  The handler
-# pass reads names, so a homonym's handlers stay uncounted either way; this
-# constant only records that the omission is a decision.
-EXCLUDED_HOMONYMS: frozenset[tuple[str, str]] = frozenset()
+# pass reads names, so an excluded class's handlers stay uncounted either
+# way; this constant only records that the omission is a decision.
+#
+# EMPTY from #2162 until #2362, when the pass reported both entries below.
+# Each rests on a fact about the tree that tools/test_refusal_exit_census.py
+# carries as a control, so the decision is revisited when the fact changes.
+#
+# ("tools/refprofile.py", "NotQualified"): a VERDICT, the category error
+# `Rejected` records above.  `class NotQualified(Refused)` inherits the
+# family only so `except Refused` still receives its words
+# (run_case.capability_refusal); require_capability raises it when the
+# capability was MEASURED and rejected, and its two handlers -- cmd_gate and
+# cmd_run in tools/capability_pack.py -- print "GATE FAIL" and return FAIL.
+# Exit 1 is correct there.  WRONG IF LISTED, twice over: this set would
+# call "nothing was measured" a class whose docstring calls it "the one
+# refusal that IS an answer"; and the day _module_int_assigns reads
+# capability_pack.py's `OK, FAIL, REFUSED = 0, 1, 2` -- an ast.Tuple it
+# skips, which is why listing the name moved no count in the #2362 dry run
+# -- both `return FAIL` verdicts land in sites_outside_set and --check goes
+# RED on two correct exits.
+#
+# ("tools/probes/mono_attack_context_refusal_trace.py", "Traced"): an
+# instrument.  drive_module defines it locally as a subclass of
+# measure_mono_m5a_reference.Refused (its `ref`) that records each raise
+# site, and patches it over that module's `Refused` for one run; the
+# module's own `except Refused:` handlers still catch it, under the name
+# `Refused`, which the handler pass counts.  No `except` clause in the tree
+# names `Traced`, so listing it would claim handlers that do not exist.
+EXCLUDED_HOMONYMS: frozenset[tuple[str, str]] = frozenset({
+    ("tools/refprofile.py", "NotQualified"),
+    ("tools/probes/mono_attack_context_refusal_trace.py", "Traced"),
+})
 
 
 class Refused(refusal.Refused, Exception):

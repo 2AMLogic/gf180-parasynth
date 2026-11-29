@@ -42,6 +42,18 @@ not name.  Its controls were run RED before the pass and the two names landed
 (docs/verification-rules.md rule 1): against the unpatched set it reported
 exactly those twelve (file, class) pairs, and the tree controls reinstate the
 under-count it repairs.
+
+Issue #2362.  That command then found two more on 9693b33a and main was red:
+`NotQualified` (tools/refprofile.py) and `Traced`
+(tools/probes/mono_attack_context_refusal_trace.py).  Decided from source,
+NEITHER is listed in REFUSAL_CLASSES; both are entered in
+EXCLUDED_HOMONYMS, which had shipped empty.  `NotQualified` is a VERDICT --
+its two handlers in tools/capability_pack.py print GATE FAIL and return FAIL
+-- so listing it is the `Rejected` category error; `Traced` is a probe-local
+tracing wrapper no `except` clause names.  The tree controls below are
+parametrized over every decision now, listed or excluded: undoing any one
+turns --check red naming only that class.  Each exclusion also carries the
+tree fact it rests on, so it is revisited when the fact changes.
 """
 from __future__ import annotations
 
@@ -901,10 +913,85 @@ def test_subclass_pass_honours_a_documented_homonym_exclusion_per_file(monkeypat
     assert _unlisted(src) == [("x.py", "Rejected")]
 
 
-def test_the_homonym_exclusion_ships_empty():
-    """Pinned empty: adding a pair is a documented decision in this file,
-    visible in review, like an entry in sites_outside_set."""
-    assert census_mod.EXCLUDED_HOMONYMS == frozenset()
+def test_the_homonym_exclusion_ships_exactly_the_documented_pairs():
+    """Pinned exactly, not "non-empty": a pair is a documented decision in
+    the module, with its reason above it, visible in review like an entry in
+    sites_outside_set -- so nothing slips in beside the two #2362 decided."""
+    assert census_mod.EXCLUDED_HOMONYMS == frozenset(EXCLUDED_DECISIONS.values())
+
+
+# ---- issue #2362: the decisions, and the controls that undo each one.
+
+# The pairs EXCLUDED_HOMONYMS held none of from #2162 until #2362 recorded a
+# decision for each: `NotQualified` is a VERDICT (its handlers return FAIL),
+# `Traced` an instrument no handler names.  Reasons: above the constant.
+EXCLUDED_DECISIONS = {
+    "NotQualified": ("tools/refprofile.py", "NotQualified"),
+    "Traced": ("tools/probes/mono_attack_context_refusal_trace.py", "Traced"),
+}
+
+# Every decision the completeness pass rests on, by the class name it is
+# about, as (how it is recorded, what to undo).  A LISTED name sits in
+# REFUSAL_CLASSES; an EXCLUDED pair in EXCLUDED_HOMONYMS.  The tree controls
+# below run once per entry, so a decision absent from here has no control.
+LISTED, EXCLUDED = "listed", "excluded"
+DECISIONS = {
+    "ToleranceUncited": (LISTED, "ToleranceUncited"),
+    "Refusal": (LISTED, "Refusal"),
+    **{name: (EXCLUDED, pair) for name, pair in EXCLUDED_DECISIONS.items()},
+}
+# The one file each single-file LISTED decision is defined in; `Refusal` is
+# defined in several modules and its list is derived from the trees.
+ONLY_IN = {"ToleranceUncited": "tools/tone_stage_schematic.py"}
+
+
+def _revert(monkeypatch, name):
+    """Undo one decision in the shipped constants, as an edit that drops it
+    would: the name out of the set, or the pair out of the exclusion.
+    Asserts the decision was there to undo, so a control cannot pass
+    vacuously against a tree that never held it."""
+    kind, key = DECISIONS[name]
+    if kind == LISTED:
+        assert key in census_mod.REFUSAL_CLASSES
+        monkeypatch.setattr(census_mod, "REFUSAL_CLASSES",
+                            census_mod.REFUSAL_CLASSES - {key})
+    else:
+        assert key in census_mod.EXCLUDED_HOMONYMS
+        monkeypatch.setattr(census_mod, "EXCLUDED_HOMONYMS",
+                            census_mod.EXCLUDED_HOMONYMS - {key})
+
+
+def test_control_2362_listing_not_qualified_would_count_a_verdict_as_a_refusal(monkeypatch):
+    """Why `NotQualified` is excluded rather than listed (rule 8: the input
+    that defeats the OTHER decision).  tools/capability_pack.py catches it
+    to return FAIL -- a verdict run_all.py renders correctly -- so with the
+    name in REFUSAL_CLASSES the handler pass counts that `return FAIL` as a
+    refusal reported as exit 1, the #804 inversion, and sites_outside_set
+    pins it as a defect: the `Rejected` category error, again.  Excluded, no
+    pass sees a site: the handler is not the handler pass's, and the label
+    pass reads GATE FAIL, not REFUSED.  On the real tree that false count is
+    hidden today only because capability_pack.py declares FAIL in a tuple
+    assignment the pass cannot read (the invariant below); this source
+    declares it the readable way, which is that tree the day the blind spot
+    is repaired."""
+    src = """
+        FAIL = 1
+
+        def run(pack):
+            try:
+                gate(pack)
+            except rp.NotQualified as why:
+                print(f"GATE FAIL  {why}")
+                return FAIL
+            return 0
+    """
+    assert "NotQualified" not in census_mod.REFUSAL_CLASSES
+    assert _handled(src) == []
+    assert _labelled(src) == []
+    monkeypatch.setattr(census_mod, "REFUSAL_CLASSES",
+                        census_mod.REFUSAL_CLASSES | {"NotQualified"})
+    assert _handled(src) == [(1, "run")]
+    assert _labelled(src) == []
 
 
 def test_subclass_pass_ignores_scope_toward_reporting():
@@ -1121,38 +1208,97 @@ def test_invariant_removing_tolerance_uncited_from_the_set_loses_no_handler_yet(
     assert census_mod.handler_census(files, contract, trees) == full
 
 
+@pytest.mark.parametrize("name", sorted(DECISIONS))
 def test_control_removing_either_new_name_reinstates_an_unlisted_subclass(scanned_tree,
-                                                                         monkeypatch):
-    """The pass on the repository tree with each name out of the set.  For
+                                                                         monkeypatch, name):
+    """The pass on the repository tree with one decision undone.  For
     `Refusal`, every module that defines `class Refusal(...)` is reported --
     the list is derived from the trees, not pinned, so a new definition
-    needs no edit here."""
+    needs no edit here.  Every other decision is about one class in one
+    file, and exactly that pair is reported: nothing else moves."""
     files, trees, _, _ = scanned_tree
-    shipped = census_mod.REFUSAL_CLASSES
-    assert {"ToleranceUncited", "Refusal"} <= shipped
-    monkeypatch.setattr(census_mod, "REFUSAL_CLASSES", shipped - {"ToleranceUncited"})
-    assert census_mod.unlisted_refusal_subclasses(files, trees) == \
-        [("tools/tone_stage_schematic.py", "ToleranceUncited")]
-    monkeypatch.setattr(census_mod, "REFUSAL_CLASSES", shipped - {"Refusal"})
+    _revert(monkeypatch, name)
     unlisted = census_mod.unlisted_refusal_subclasses(files, trees)
     defining = sorted(f for f, tree in census_mod._scanned_trees(files, trees)
-                      if any(isinstance(n, ast.ClassDef) and n.name == "Refusal" and n.bases
+                      if any(isinstance(n, ast.ClassDef) and n.name == name and n.bases
                              for n in ast.walk(tree)))
     assert sorted(f for f, _ in unlisted) == defining
-    assert {name for _, name in unlisted} == {"Refusal"}
+    assert {cls for _, cls in unlisted} == {name}
+    only_in = (DECISIONS[name][1][0] if DECISIONS[name][0] == EXCLUDED
+               else ONLY_IN.get(name))
+    if only_in is not None:
+        assert unlisted == [(only_in, name)]
 
 
-@pytest.mark.parametrize("name", ["ToleranceUncited", "Refusal"])
+@pytest.mark.parametrize("name", sorted(DECISIONS))
 def test_control_removing_either_new_name_turns_check_red_on_the_tree(name, monkeypatch):
-    """The acceptance criterion: --check on the repository tree with the name
-    out of the set.  The completeness line is the ONLY red one -- every one
-    of the eight lost handlers sits inside the declared set, so no other pin
-    notices the loss, which is why the pass needed its own."""
-    monkeypatch.setattr(census_mod, "REFUSAL_CLASSES", census_mod.REFUSAL_CLASSES - {name})
+    """The acceptance criterion: --check on the repository tree with one
+    decision undone.  The completeness line is the ONLY red one -- every
+    handler the #2162 names carry sits inside the declared set, and an
+    excluded class has none the pass counts, so no other pin notices the
+    loss, which is why the pass needed its own.  The red block names only
+    the undone class."""
+    _revert(monkeypatch, name)
     ok, lines = census_mod.check()
     assert not ok, "\n".join(lines)
     red = [ln for ln in lines if ln.lstrip().startswith("RED")]
     assert len(red) == 1 and "REFUSAL_CLASSES" in red[0], "\n".join(lines)
+    named = [ln.strip().split("  --")[0] for ln in lines
+             if "its handlers are not counted above" in ln]
+    assert named and all(n.endswith(f": {name}") for n in named), "\n".join(lines)
+    if DECISIONS[name][0] == EXCLUDED:
+        assert named == [f"{DECISIONS[name][1][0]}: {name}"]
+
+
+def test_invariant_on_the_tree_listing_not_qualified_moves_no_handler_site(scanned_tree,
+                                                                          monkeypatch):
+    """NOT a start-red control: an invariant, true today, that explains the
+    #2362 dry run -- listing `NotQualified` left exit 2 at 157 sites.
+    tools/capability_pack.py, the only file that catches it, declares
+    `OK, FAIL, REFUSED = 0, 1, 2` as one tuple assignment, which
+    _module_int_assigns does not read, and imports nothing from
+    exit_contract; so every `return` in it is unresolvable and the file has
+    no handler site at all, whichever way the class is decided.  When this
+    reds the blind spot is repaired: the two `return FAIL` verdicts become
+    exit-1 sites, and only the exclusion keeps --check green -- the control
+    above is that tree in miniature."""
+    files, trees, contract, full = scanned_tree
+    assert census_mod._module_int_assigns(trees["tools/capability_pack.py"]) == {}
+    monkeypatch.setattr(census_mod, "REFUSAL_CLASSES",
+                        census_mod.REFUSAL_CLASSES | {"NotQualified"})
+    assert census_mod.handler_census(files, contract, trees) == full
+
+
+def test_the_tree_fact_the_not_qualified_exclusion_rests_on(scanned_tree):
+    """Rule 8.  `NotQualified` is excluded because every handler of it books
+    a VERDICT: the clause is in tools/capability_pack.py, and what it
+    returns is FAIL.  Reds when a handler appears elsewhere or returns
+    something else -- a handler returning REFUSED would book a measured
+    verdict as no evidence, and either is the moment to revisit the
+    exclusion.  Keyed on (file, function, returned name), never a line
+    (#868)."""
+    sites = []
+    files, trees, _, _ = scanned_tree
+    for f, tree in census_mod._scanned_trees(files, trees):
+        for func, node in census_mod._handlers_in_scope(tree):
+            if "NotQualified" in census_mod._handled_classes(node):
+                sites.append((f, func, [ast.unparse(r.value) for r in ast.walk(node)
+                                        if isinstance(r, ast.Return)]))
+    assert sites == [("tools/capability_pack.py", "cmd_gate", ["FAIL"]),
+                     ("tools/capability_pack.py", "cmd_run", ["FAIL"])], sites
+
+
+def test_the_tree_fact_the_traced_exclusion_rests_on(scanned_tree):
+    """Rule 8.  `Traced` is excluded because no handler names it: it is
+    patched over measure_mono_m5a_reference.Refused to record raise sites,
+    and that module's `except Refused:` clauses -- which the handler pass
+    counts -- are what catch it.  Reds when an `except Traced` appears: the
+    class then has handlers of its own and the exclusion is hiding them."""
+    files, trees, _, _ = scanned_tree
+    caught = [(f, func) for f, tree in census_mod._scanned_trees(files, trees)
+              for func, node in census_mod._handlers_in_scope(tree)
+              if "Traced" in census_mod._handled_classes(node)]
+    assert caught == [], caught
 
 
 def test_no_scanned_file_catches_a_family_class_through_an_alias(scanned_tree):
