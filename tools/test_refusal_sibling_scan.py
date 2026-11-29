@@ -3033,3 +3033,52 @@ def test_with_every_local_class_counted_the_rule_8_control_goes_red(tmp_path):
     got = [s for s in mut.scan(files, idx) if "caller_sub_unguarded.py" in s["site"]]
     assert [(s["callee"], s["classification"]) for s in got] == [
         ("subclass_callee.load_capture", "candidate-escape")], got
+
+
+# ---- empty-scope refusal (#2204) -------------------------------------------
+#
+# `main()` built `scope` from `tracked_files()` and the `SCAN_ROOTS` filter and
+# reported "0 files, 0 cross-module refusal-raising call sites" when that was
+# empty -- a scan that never ran, in the voice of a tree with no sites. Each
+# refusal control here was red against the unfixed tree; the 1-file boundary is
+# pinned so the residual is explicit (a positive floor is out of scope).
+
+import exit_contract                                   # noqa: E402
+
+
+def test_main_refuses_when_tracked_files_is_empty(monkeypatch, capsys):
+    monkeypatch.setattr(rss, "tracked_files", lambda: [])
+    for argv in ([], ["--json"]):
+        assert rss.main(argv) == exit_contract.REFUSED == 2, argv
+        out = capsys.readouterr()
+        assert out.err.startswith("REFUSED:"), argv
+        assert out.out == "", (argv, out.out)     # no "0 files" header, no JSON
+
+
+def test_main_refuses_when_no_tracked_file_is_under_a_scan_root(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(rss, "ROOT", tmp_path)
+    outside = tmp_path / "scratch" / "probe.py"
+    outside.parent.mkdir()
+    outside.write_text("x = 1\n")
+    monkeypatch.setattr(rss, "tracked_files", lambda: [outside])
+    for argv in ([], ["--json"]):
+        assert rss.main(argv) == exit_contract.REFUSED, argv
+        out = capsys.readouterr()
+        assert out.err.startswith("REFUSED:") and "none under SCAN_ROOTS" in out.err, argv
+        assert "1 tracked production .py file" in out.err, argv
+        assert out.out == "", (argv, out.out)
+
+
+def test_one_file_under_a_scan_root_clears_the_empty_guard(tmp_path, monkeypatch, capsys):
+    # rule 8: the input that defeats `not scope` is one file. The callee sits
+    # outside every root, so exactly one file is in scope and the census runs.
+    monkeypatch.setattr(rss, "ROOT", tmp_path)
+    files = [tmp_path / "mod_a.py", tmp_path / "tools" / "probe.py"]
+    files[0].write_text(MOD_A)
+    files[1].parent.mkdir()
+    files[1].write_text(ROOT_PROBE)
+    monkeypatch.setattr(rss, "tracked_files", lambda: files)
+    assert rss.main(["--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["files_scanned"] == 1, out
+    assert [s["classification"] for s in out["sites"]] == ["candidate-escape"], out
