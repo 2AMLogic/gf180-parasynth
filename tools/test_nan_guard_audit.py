@@ -283,6 +283,46 @@ def test_the_report_names_its_tree_and_marks_the_sites_that_have_a_control(capsy
     assert len(unmarked) == sum(1 for v in nga.SITE_VERDICTS.values()
                                 if v[0] == nga.REACHABLE and not v[2])
 
+def test_the_site_gate_names_an_untriaged_site_instead_of_crashing(tmp_path, monkeypatch, capsys):
+    """CONTROL. `--sites --check` on a tree with a comparison the table has no
+    entry for names the key to add and exits 1; it does not traceback (#2358).
+    The count above the report subscripted SITE_VERDICTS blind, so the gate
+    died before it reached the gap it already knew how to print. Plain
+    `--sites` lists each such site as `<no verdict>` and still exits 0, and a
+    fully triaged tree prints the summary line it always did."""
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "tool.py").write_text(TOOL)
+    monkeypatch.setattr(nga, "SITE_VERDICTS", {})
+    gap_a = (f"GAP      UNTRIAGED tools/tool.py:{L_A} [A] if abs(a - b) > tol:\n"
+             "    add an entry to tools/nan_guard_audit.py::SITE_VERDICTS keyed\n"
+             "    ('tools/tool.py', 'A', 'if abs(a - b) > tol:')")
+    gap_b = (f"GAP      UNTRIAGED tools/tool.py:{L_B} [B] if x > X_BOUND:\n"
+             "    add an entry to tools/nan_guard_audit.py::SITE_VERDICTS keyed\n"
+             "    ('tools/tool.py', 'B', 'if x > X_BOUND:')")
+    summary = "  verdicts: 0 REACHABLE, 0 UNREACHABLE, 0 UNDETERMINED, 2 <no verdict>   table: 0 entries"
+
+    assert nga.sites_main(True, None, root=tmp_path) == 1
+    out = capsys.readouterr().out
+    assert gap_a in out and gap_b in out, out
+    assert "2 gap(s) against tools/nan_guard_audit.py::SITE_VERDICTS" in out
+    assert summary in out
+    assert f"tools/tool.py:{L_A} [A] <no verdict>  \n" in out
+    assert f"tools/tool.py:{L_B} [B] <no verdict>  \n" in out
+
+    assert nga.sites_main(False, None, root=tmp_path) == 0
+    out = capsys.readouterr().out
+    assert "GAP " not in out
+    assert summary in out
+    assert f"tools/tool.py:{L_A} [A] <no verdict>  \n" in out
+
+    monkeypatch.setattr(nga, "SITE_VERDICTS", {
+        KEY_A: nga._v(nga.UNREACHABLE, "integer"), KEY_B: nga._v(nga.UNREACHABLE, "integer")})
+    assert nga.sites_main(True, None, root=tmp_path) == 0
+    out = capsys.readouterr().out
+    assert "<no verdict>" not in out
+    assert "  verdicts: 0 REACHABLE, 2 UNREACHABLE, 0 UNDETERMINED   table: 2 entries" in out
+    assert "every in-scope site has a verdict" in out
+
 # ---------------------------------------------------------------------------
 # #2014: builtin max() / min() a NaN can be dropped by
 # ---------------------------------------------------------------------------
