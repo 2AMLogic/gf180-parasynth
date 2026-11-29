@@ -9,6 +9,10 @@ stop it? (#134)
                                                   # verdict (#1929); --ref origin/main to read
                                                   # main, not the checkout
     python3 tools/nan_guard_audit.py --sites --check  # exit 1 on an untriaged or stale site
+    python3 tools/nan_guard_audit.py --aggregates  # every builtin max()/min() with a
+                                                  # non-literal argument and its verdict
+                                                  # (#2014); --ref reads another tree
+    python3 tools/nan_guard_audit.py --aggregates --check  # exit 1 on an untriaged or stale site
 
 WHY THIS EXISTS
 
@@ -65,6 +69,11 @@ import tarfile
 import tokenize
 from typing import NamedTuple
 
+TOOLS = pathlib.Path(__file__).resolve().parent
+if str(TOOLS) not in sys.path:
+    sys.path.insert(0, str(TOOLS))
+import vacuous_guard_audit as vga  # noqa: E402  -- the function walk every audit here shares
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 #: The four files #134 names, in its own order.
@@ -105,6 +114,11 @@ BOUNDARIES = (
     ("model/reference_rigs.py", "render_midi_note",
      "the plugin host's output buffer -- a plugin in a wrong state (unlicensed, "
      "un-set-up, denormal-blowup) is exactly where non-finite audio comes from"),
+    ("model/reference_rigs.py", "_PedalboardPlugin.render",
+     "the OTHER plugin host's output buffer, the same boundary as "
+     "`render_midi_note` under `pedalboard` -- and the one that went unchecked "
+     "until #2106, so that a non-finite pedalboard render reached the rig's "
+     "battery unasserted"),
 )
 
 #: What a refusal looks like in this repository.
@@ -743,6 +757,11 @@ class Site(NamedTuple):
     def key(self) -> tuple:
         return (self.path, self.shape, self.text)
 
+    @property
+    def label(self) -> str:
+        """What a gap message quotes for the site."""
+        return self.text
+
 
 def is_test_path(path: str) -> bool:
     name = path.rsplit("/", 1)[-1]
@@ -771,14 +790,15 @@ def _inside(row: int, col: int, spans) -> bool:
     return any((sr, sc) <= (row, col) < (er, ec) for sr, sc, er, ec in spans)
 
 
-def py_sources(ref: str | None = None, root: pathlib.Path = ROOT) -> dict[str, str]:
-    """path -> source for every .py under SITE_ROOTS.
+def py_sources(ref: str | None = None, root: pathlib.Path = ROOT,
+               roots: tuple = SITE_ROOTS) -> dict[str, str]:
+    """path -> source for every .py under `roots`.
 
     `ref=None` reads the working tree. A ref is read with `git archive`, never
     from a checkout: a fact about main is read from origin/main (CLAUDE.md)."""
     if ref is None:
         out = {}
-        for d in SITE_ROOTS:
+        for d in roots:
             for p in sorted((root / d).rglob("*.py")):
                 out[p.relative_to(root).as_posix()] = p.read_text(
                     encoding="utf-8", errors="replace")
@@ -787,7 +807,7 @@ def py_sources(ref: str | None = None, root: pathlib.Path = ROOT) -> dict[str, s
         raise SystemExit(f"REFUSED: {ref} is not a revision in {root}")
     # `git archive` refuses the whole call if one pathspec matches nothing, so
     # only the roots this tree has are asked for.
-    have = [d for d in SITE_ROOTS
+    have = [d for d in roots
             if _git(root, "ls-tree", "-d", "--name-only", ref, "--", d).strip()]
     if not have:
         return {}
@@ -827,22 +847,29 @@ def comparison_sites(sources: dict[str, str]) -> tuple[list[Site], list[str]]:
     return sites, untokenised
 
 
-def triage_gaps(sites: list[Site], root: pathlib.Path = ROOT) -> list[str]:
-    """`--sites --check`'s entire content: what the table gets wrong about the
-    tree. An empty list is the all-clear; anything else is a gap with its fix."""
+def _key_text(key: tuple) -> str:
+    return "(" + ", ".join(repr(part) for part in key) + ")"
+
+
+def triage_gaps(sites: list, root: pathlib.Path = ROOT, table: dict | None = None,
+                table_name: str = "SITE_VERDICTS", what: str = "comparison") -> list[str]:
+    """`--sites --check`'s entire content, and `--aggregates --check`'s: what a
+    verdict table gets wrong about the tree. An empty list is the all-clear;
+    anything else is a gap with its fix."""
+    table = SITE_VERDICTS if table is None else table
     gaps = []
     live = {s.key for s in sites if s.in_scope}
     for s in sites:
-        if s.in_scope and s.key not in SITE_VERDICTS:
-            gaps.append(f"UNTRIAGED {s.path}:{s.lineno} [{s.shape}] {s.text}\n"
-                        f"    add an entry to tools/nan_guard_audit.py::SITE_VERDICTS keyed\n"
-                        f"    ({s.path!r}, {s.shape!r}, {s.text!r})")
-    for key in sorted(SITE_VERDICTS):
+        if s.in_scope and s.key not in table:
+            gaps.append(f"UNTRIAGED {s.path}:{s.lineno} [{s.shape}] {s.label}\n"
+                        f"    add an entry to tools/nan_guard_audit.py::{table_name} keyed\n"
+                        f"    {_key_text(s.key)}")
+    for key in sorted(table):
         if key not in live:
             gaps.append(f"STALE verdict names a line that is no longer a site: {key}\n"
-                        "    the comparison was edited, moved or deleted; re-triage or drop "
-                "the entry")
-    for key, (verdict, _why, control) in sorted(SITE_VERDICTS.items()):
+                        f"    the {what} was edited, moved or deleted; re-triage or drop "
+                        "the entry")
+    for key, (verdict, _why, control) in sorted(table.items()):
         if verdict not in VERDICTS:
             gaps.append(f"BAD-VERDICT {verdict!r} (not one of {VERDICTS}): {key}")
         if control is None:
@@ -929,6 +956,727 @@ def sites_main(gate: bool, ref: str | None, root: pathlib.Path = ROOT) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------
+# #2014: every builtin max() / min() a NaN can be dropped by, and what was
+# decided about each
+# ---------------------------------------------------------------------------
+#
+# The third shape. `max()` / `min()` keep their FIRST argument and replace it
+# only when a later one compares greater (or smaller), and a NaN compares with
+# nothing: a NaN that is not the first argument is DROPPED and the aggregate
+# stays finite, merely smaller (or larger) than it should be. #1928 measured
+# one: a non-finite figure-route bound in the decay band turned rule-bind's
+# widest tone bound from 21.3 dB into 14.7 dB and the property PASSED against
+# the smaller number. A NaN that IS the first argument is returned, which is
+# #1929's shape one comparison later.
+#
+# A site is one call, found by an AST walk over `vacuous_guard_audit`'s
+# function walk and keyed by its text, so EDITING a call -- not merely moving
+# it -- asks for a fresh verdict:
+#
+#   * the call is to the BUILTIN `max` / `min`, a bare name: `np.max` and
+#     friends propagate a NaN and are not this shape, and neither is a
+#     `sorted(...)[0]`;
+#   * at least one argument is not a literal, because a literal cannot be a NaN;
+#   * it sits in a function under AGGREGATE_ROOTS whose name matches
+#     AGGREGATE_NAME -- `vacuous_guard_audit.VERDICT_NAME`, widened as the
+#     filing widened it -- or that is registered in AGGREGATE_REGISTRY. A nested
+#     def is visited as its own function, never as part of the enclosing one.
+#
+# THE FILED COUNT, REPRODUCED, AND THE DIFFERENCE. #2014 filed 48 sites in 16
+# files, 28 of them in 8 files with no finiteness call anywhere, from a walk
+# whose population test -- read back off its own 48 lines -- was "the FIRST
+# argument is a comprehension, an `x.values()` / `.items()`, a `list()` /
+# `abs()` / `float()` call or a subscript". `_filed_population` is that test
+# and the report prints it as a subtotal, so
+# `--aggregates --ref origin/feature/issue-1928` reproduces 48 / 16 and 28 / 8
+# at 52d756ac -- e2d1bae7 plus #1928's two commits, the tree the filing
+# counted, 2026-11-28 -- and at 616b8d63, origin/main the day this was
+# written: 48 sites in 16 files, 20 in the 8 files with a finiteness call
+# and 28 in the 8 without. That test did not count a bare name, although the
+# filing's method lists one, and a bare name is where most of this shape
+# lives: a population held in a local (`max(err)`), a running accumulator's
+# other operand (`worst = max(worst, abs(db - ref))`), a non-literal argument
+# after a first one that is not a population (`max(math.log2(lo / p) ..., ...)`).
+# The rule here counts them: with `rebalance` registered, 118 sites in 33
+# files on each of those trees -- the filed 48, `rebalance`'s own `min()`
+# (a first-argument population the filed walk missed only because nothing in
+# the function's name matches), and 68 beyond both (counts as of 177e38a3, which added
+# `xdist_run_table.render_summary`'s three).
+#
+# WHAT THE GATE IS BLIND TO, stated rather than left to be found:
+#
+#   * THE NAME FILTER. A function that refuses but is named for neither a
+#     verdict nor a property (`rebalance`, `measure`, `capture`) is not
+#     visited unless registered, and the report counts what that hides on
+#     every run under NOT GATED. The filter is the filed walk's; every function
+#     is the audit's job (`vacuous_guard_audit.py`), not a per-site table's.
+#   * An alias: `builtins.max`, `from builtins import max as biggest`, or a
+#     local rebinding is not a bare `max` / `min`.
+#   * `model/` and `fpga/`: the filing scanned `tools/` only, so the gate does.
+#   * Whether a verdict is TRUE. Reading the operands is the human half, as it
+#     is for `audit_file`; each entry cites the guard that stops the NaN or the
+#     path it takes, by `file:line` on the tree the verdict was written against.
+
+AGGREGATES = ("max", "min")
+AGGREGATE_ROOTS = ("tools",)
+AGGREGATE_NAME = re.compile(vga.VERDICT_NAME.pattern[:-1]
+                            + r"|propert|score|report|summar|rank|decide)", re.I)
+#: The filing's per-file heuristic, which lists `is_finite_number` as well.
+AGGREGATE_FINITE_NAMES = FINITENESS_NAMES + ("is_finite_number",)
+_POPULATION_VIEWS = ("values", "items")
+_POPULATION_CALLS = ("list", "abs", "float")
+
+#: Functions the name filter misses whose max() / min() still decides a number
+#: that ships. `(file, qualified name, why it is verdict-shaped)`.
+AGGREGATE_REGISTRY = (
+    ("tools/cymbal_band_balance.py", "rebalance",
+     "its min() is the anchor every band of the ablation is scaled by, and "
+     "nothing in the name says so"),
+)
+
+
+def _filed_population(arg: ast.expr) -> bool:
+    """The filed walk's population test, on the FIRST argument: a comprehension;
+    `x.values()` / `x.items()`; `list()` / `abs()` / `float()`; a subscript.
+    Not a bare name, which is the difference this module counts."""
+    if isinstance(arg, (ast.GeneratorExp, ast.ListComp, ast.SetComp, ast.DictComp)):
+        return True
+    if isinstance(arg, ast.Call):
+        if isinstance(arg.func, ast.Attribute) and arg.func.attr in _POPULATION_VIEWS:
+            return True
+        return isinstance(arg.func, ast.Name) and arg.func.id in _POPULATION_CALLS
+    return isinstance(arg, ast.Subscript)
+
+
+def _call_text(src: str, call: ast.Call) -> str:
+    """The call as written, whitespace collapsed. Not `ast.unparse`: its quote
+    style differs between Python versions, and a version bump would turn every
+    key in the table stale."""
+    segment = ast.get_source_segment(src, call) or ast.unparse(call)
+    return " ".join(segment.split())
+
+
+class Aggregate(NamedTuple):
+    path: str
+    lineno: int
+    shape: str
+    func: str
+    text: str
+    filed: bool
+    named: str
+    is_test: bool
+    in_probes: bool
+
+    @property
+    def in_scope(self) -> bool:
+        return self.named != "refuses" and not (self.is_test or self.in_probes)
+
+    @property
+    def key(self) -> tuple:
+        return (self.path, self.shape, self.func, self.text)
+
+    @property
+    def label(self) -> str:
+        """What a gap message quotes for the site."""
+        return f"{self.func}: {self.text}"
+
+
+def aggregate_sites(sources: dict[str, str],
+                    roots: tuple = AGGREGATE_ROOTS) -> tuple[list[Aggregate], list[str]]:
+    """Every builtin max() / min() with a non-literal argument in a function
+    under `roots` that is named for a verdict, registered, or refuses -- and
+    the files that did not parse. Only the first two kinds are in scope; the
+    third is counted so the name filter's blind spot is a number."""
+    sites: list[tuple] = []
+    unparsed: list[str] = []
+    registered = {(path, func) for path, func, _why in AGGREGATE_REGISTRY}
+    prefixes = tuple(f"{d}/" for d in roots)
+    for path, src in sorted(sources.items()):
+        if not path.endswith(".py") or not path.startswith(prefixes):
+            continue
+        try:
+            tree = ast.parse(src)
+        except (SyntaxError, ValueError) as exc:
+            unparsed.append(f"{path} ({type(exc).__name__})")
+            continue
+        is_test, in_probes = is_test_path(path), path.startswith("tools/probes/")
+        for fn in vga._functions(tree):
+            if AGGREGATE_NAME.search(fn.node.name):
+                named = "name"
+            elif (path, fn.qual) in registered:
+                named = "registered"
+            elif any(vga._is_refusal_stmt(n) or isinstance(n, ast.Raise)
+                     for n in vga._own_nodes(fn.node)):
+                named = "refuses"
+            else:
+                continue
+            for n in vga._own_nodes(fn.node):
+                if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                        and n.func.id in AGGREGATES):
+                    continue
+                if not n.args or all(isinstance(a, ast.Constant) for a in n.args):
+                    continue
+                sites.append((path, n.lineno, n.col_offset, Aggregate(
+                    path, n.lineno, n.func.id, fn.qual, _call_text(src, n),
+                    _filed_population(n.args[0]), named, is_test, in_probes)))
+    # `_own_nodes` empties a stack, so a function's calls come out backwards;
+    # the report reads in source order.
+    sites.sort(key=lambda t: t[:3])
+    return [site for _path, _line, _col, site in sites], unparsed
+
+
+#: The triage, in `SITE_VERDICTS`' own `(verdict, why, control)` shape and its
+#: own vocabulary, keyed `(path, builtin, qualified function, call text)`. One
+#: entry covers every occurrence of its key: `holdout.py`'s seven
+#: `max(worst, FAIL)` are one verdict.
+#:
+#: 118 sites, 101 keys, on origin/main @ 616b8d63 with #2019 merged and this
+#: branch's two guards, 2026-11-28, plus `xdist_run_table.render_summary`'s three,
+#: which landed on main after that tree (2c0677b4) and were triaged against 177e38a3.
+#: 50 of the sites pass the filed walk's own test (the filed 48, `rebalance`'s
+#: and `max(walls)`'s); the other 68 are what that test
+#: dropped. A `file:line` cites the tree the verdict was written against --
+#: origin/main as above -- and this branch's two guards come after it, shifting
+#: the lines from cymbal_band_balance.py:736 and cymbal_tone_render.py:292 down.
+#:
+#:   12 REACHABLE, 10 keys     7 repaired here behind two refusals, 2 with a
+#:                             repair in flight on #1928, 3 filed as #2081
+#:   45 UNREACHABLE, 39 keys   an integer, a literal beside a first-position
+#:                             value, a token grammar with no nan spelling, a
+#:                             guard that raises first, or a value nothing reads
+#:   61 UNDETERMINED, 52 keys  57 a value computed in process with no record or
+#:                             file between the computation and the call, 4 frame
+#:                             numbers read off a plan's JSON rows without a
+#:                             cast; each says what would settle it
+#:
+#: WRONG BEFORE RIGHT (101 keys): 1 was first judged unreachable and then found
+#: reachable -- `cymbal_tone_render.verdict`'s four, passed over on a reading
+#: of `verdict(ours, ref)`'s signature (two dicts, in-process) before
+#: `fischer_curves()` was read and turned out to be a `json.loads`. One
+#: hypothesis was confirmed FALSE rather than true: #2014 absorbed #2019's
+#: guess that its `targets()` guard closes `cymbal_vca_clip.verdict`'s four; it
+#: does not, because those populations are `sweep()`'s rows. They are
+#: unreachable for a different reason, and the entry says which.
+AGGREGATE_VERDICTS: dict[tuple, tuple] = {
+    # --- REACHABLE, repaired here: a reader refuses before anything aggregates
+    ('tools/cymbal_band_balance.py', 'min', 'rebalance', 'min(ceiling[b] / want[b] for b in BANDS)'):
+        _v(REACHABLE,
+           ("`want[b]` carries `gaps[b]['gap_db']`, which is `gap_db()` -> `relative_db()` -> "
+            "`schematic_tone_term()`'s `float(entry['db'])` off sn-p13-vr4.json, a json.loads with no "
+            "finiteness assertion on this tree (#1870's finding; PR #1950 guards the reader). The "
+            "`cal` half cannot: `calibrate()`'s render is `output_fx`'s int16 clip cast to float "
+            "(cymbal_candidate.py:677, drums_fx.py:627), and one run returned six finite energies. "
+            "Measured without the guard: a NaN SHORT level left `common_scale_db` at -8.88 for -35.38 "
+            "and came back as NaN."),
+           control='tools/test_cymbal_band_balance.py::test_the_ablation_refuses_a_non_finite_level_or_gap_before_min_drops_it'),
+    ('tools/cymbal_tone_render.py', 'max', 'verdict', 'max(abs(v) for v in d_hed.values())'):
+        _v(REACHABLE,
+           ("the EDT half of the `d_hml` entry: `d_hed` is a ratio of ours to "
+            "`ref[dec]['h_edt10_ratio']`, the same reader's `H.edt10_ms`; same measured false pass, "
+            "same repair at the reader."),
+           control='tools/test_cymbal_tone_render.py::test_the_record_reader_refuses_a_non_finite_cell_naming_the_setting_and_field'),
+    ('tools/cymbal_tone_render.py', 'max', 'verdict', 'max(abs(v) for v in d_hml.values())'):
+        _v(REACHABLE,
+           ("`d_hml` is ours less `ref[dec]['h_minus_l_anchored_db']`, and `ref` is "
+            "`fischer_curves()`'s H_minus_L_db off fischer.json, a json.loads that admitted a NaN or "
+            "Infinity literal. Measured: a NaN cell at TONE 75 removed that position's difference "
+            "from `h_minus_l_worst_db` and the column passed with worst_db 0.0. Repaired here at the "
+            "reader, before `verdict()` aggregates."),
+           control='tools/test_cymbal_tone_render.py::test_the_record_reader_refuses_a_non_finite_cell_naming_the_setting_and_field'),
+    ('tools/cymbal_tone_render.py', 'max', 'verdict', 'max(v["h_edt10_worst_rel"] for v in cols.values())'):
+        _v(REACHABLE,
+           ("the worst over the DECAY columns of the `d_hed` entry's own result; same reader, same "
+            "repair. `h-edt-tracks-808` is the property that reads it."),
+           control='tools/test_cymbal_tone_render.py::test_the_record_reader_refuses_a_non_finite_cell_naming_the_setting_and_field'),
+    ('tools/cymbal_tone_render.py', 'max', 'verdict', 'max(v["h_minus_l_worst_db"] for v in cols.values())'):
+        _v(REACHABLE,
+           ("the worst over the DECAY columns of the `d_hml` entry's own result; same reader, same "
+            "repair. `h-minus-l-tracks-808` is the property that reads it."),
+           control='tools/test_cymbal_tone_render.py::test_the_record_reader_refuses_a_non_finite_cell_naming_the_setting_and_field'),
+    # --- REACHABLE, repair already on another branch
+    ('tools/cymbal_band_balance.py', 'max', 'properties', 'max(abs(v["gap_db"]) for v in g.values())'):
+        _v(REACHABLE,
+           ("rule-bind's `biggest`. Repair in flight: #1928 (PR #2017), which asserts both routes' "
+            "`gap_db` and `bound_db` finite before these two calls.")),
+    ('tools/cymbal_band_balance.py', 'max', 'properties', 'max(v["bound_db"] for v in figg.values())'):
+        _v(REACHABLE,
+           ("rule-bind's `widest`. Repair in flight: #1928 (PR #2017), which measured a non-finite "
+            "figure-route bound turning this from 21.3 dB into 14.7 dB and asserts both fields before "
+            "these two calls.")),
+    # --- REACHABLE, filed as one follow-up
+    ('tools/check_m1a_selection.py', 'max', 'check', 'max(pairs, key=lambda p: abs(p[0] - p[1]))'):
+        _v(REACHABLE,
+           ("`pairs` is the record's `diagnostics.events[*].attack_10_90_ms.{model,reference}`, a "
+            "json.loads that refuses decode errors only -- the reader #2019 marked for this same "
+            "function (L149). A NaN key is never the greatest, so that event stops being 'its own "
+            "worst event'. Filed with the follow-up, #2081.")),
+    ('tools/cymbal_low_tail.py', 'max', 'summarise', 'max(v, key=v.get)'):
+        _v(REACHABLE,
+           "the `argmax` half of the entry above; same file, same reader, same follow-up (#2081)."),
+    ('tools/cymbal_low_tail.py', 'min', 'summarise', 'min(v, key=v.get)'):
+        _v(REACHABLE,
+           ("`v` is the result file's `windows.<w>.fischer.<k>.rho.<band>.<depth>`, a json.loads "
+            "(L960) whose `is not None` test (L891) admits a NaN; a NaN key is never the least, so "
+            "`argmin` names another 808. Filed with the follow-up, #2081.")),
+    # --- UNREACHABLE: the entry cites the type, the grammar, the guard or the absence of a reader
+    ('tools/analyse_m1a_phase_cycle.py', 'max', 'summarise', 'max(binned)'):
+        _v(UNDETERMINED,
+           ("computed in process: `binned` is `_pmean` of each window's `levels_dbfs` (L175); whether "
+            "the level estimator can emit a non-finite value was not analysed. What would settle it: "
+            "a NaN in one window's `levels_dbfs` and `range_db` read beside it.")),
+    ('tools/analyse_m1a_phase_cycle.py', 'min', 'summarise', 'min(binned)'):
+        _v(UNDETERMINED,
+           "the other end of `range_db`; same population as `max(binned)`."),
+    ('tools/bd_glide_phase_sweep.py', 'max', 'range_report', 'max(abs(r["sin"]), abs(r["cos"]))'):
+        _v(UNREACHABLE,
+           ("`sin` / `cos` are `pt.glide_cents()` of `pt.trajectory()`, which refuses a non-finite "
+            "signal (pitch_trajectory.py:113) and a non-finite envelope (L175); `glide_cents` is "
+            "`log2` of the mean of that trajectory's finite frequencies over a finite `late`, and "
+            "`log2` raises on a non-positive one. A refused cell is a string and is excluded at L128.")),
+    ('tools/bd_glide_phase_sweep.py', 'max', 'range_report', 'max(err)'):
+        _v(UNREACHABLE,
+           "the list L129 builds, element by element; whatever holds of L129 holds here."),
+    ('tools/capture_m1a_phase_cycle.py', 'max', 'click_report', 'max(8, int(CLICK_PERIODS * sr / f0))'):
+        _v(UNREACHABLE,
+           "integer: `int(...)` against a literal (L151)."),
+    ('tools/capture_m1a_phase_cycle.py', 'max', 'click_report', 'max(CLICK_K * mad, CLICK_FLOOR_DB)'):
+        _v(UNREACHABLE,
+           ("first position: a non-finite `mad` would be RETURNED, not dropped, and what it then "
+            "meets is `res > thr` (L159), which is #1929's shape and outside both of its regexes; the "
+            "second argument is a module constant.")),
+    ('tools/capture_m1a_phase_cycle.py', 'max', 'sum_check', 'max(am.rms(r), 1e-30)'):
+        _v(UNREACHABLE,
+           ("first position, and the other argument is a literal: a NaN here is returned, not "
+            "dropped.")),
+    ('tools/crash_rate.py', 'max', 'batch_report', 'max((r["peak_rss_kb"] for r in runs), default=0)'):
+        _v(UNREACHABLE,
+           ("integer: `peak_rss_kb` is `rep['maxrss'] // _MAXRSS_TO_KB` (L213), `ru_maxrss` off "
+            "`os.wait4`, or the literal 0 (L220).")),
+    ('tools/cymbal_m_origin.py', 'max', 'verdict', 'max((r["rho_M_-10"] for r in got), default=None)'):
+        _v(UNREACHABLE,
+           ("`rho_M_-10` is `lt.measure`'s `round(times_ms[M][-10] / times_ms[Ln][-10], 4)` "
+            "(cymbal_low_tail.py:338), a ratio of two `j / sr` crossing times or None, and `got` "
+            "keeps the non-None ones (L368).")),
+    ('tools/cymbal_m_origin.py', 'max', 'verdict', "max(r['decay_rel_db'] for r in rows)"):
+        _v(UNREACHABLE,
+           "the same `SWEEP_DB` literal, in the refusal's text."),
+    ('tools/cymbal_m_origin.py', 'min', 'verdict', 'min((r["decay_rel_db"] for r in ok), default=None)'):
+        _v(UNREACHABLE,
+           ("`decay_rel_db` is the swept level `d` out of `SWEEP_DB`, a module literal (L149); "
+            "`main()` passes no levels (L435).")),
+    ('tools/cymbal_m_origin.py', 'min', 'verdict', "min(r['decay_rel_db'] for r in rows)"):
+        _v(UNREACHABLE,
+           "the same `SWEEP_DB` literal, in the refusal's text."),
+    ('tools/cymbal_tone_knob.py', 'max', 'shape_audit', 'max(real)'):
+        _v(UNREACHABLE,
+           ("`real` is one column of `measured` (L520), which `main()` passes as `art_1s` -- a "
+            "`from_artifact()` read that refuses a non-finite cell (L582).")),
+    ('tools/cymbal_tone_knob.py', 'min', 'shape_audit', 'min(real)'):
+        _v(UNREACHABLE,
+           "the other end of the same column; same reader."),
+    ('tools/cymbal_tone_knob.py', 'min', 'verdict', "min(v['measured_span_db'] for v in head['per_column'].values())"):
+        _v(UNREACHABLE,
+           ("`head` is `fit_balance()` of `from_artifact()`'s rows, each refused unless finite "
+            "(L582); the span is a difference of two of them (L473).")),
+    ('tools/cymbal_tone_nodal.py', 'max', 'properties', 'max(g[c][b] for c in CODES)'):
+        _v(UNDETERMINED,
+           ("computed in process: `tone_gain_db(cfg)` over the TONE codes (L587). A dropped NaN "
+            "narrows the band's span, and property 8's `ok` is `max(spans.values()) >= SPAN_MIN_DB`. "
+            "Whether `tone_gain_db()` can emit one was not analysed. What would settle it: a NaN in "
+            "one band's gain and property 8 read beside it.")),
+    ('tools/cymbal_tone_nodal.py', 'max', 'properties', 'max(gain, fixed - track)'):
+        _v(UNDETERMINED,
+           ("the running worst of the difference of the two entries above; property 6's `ok` is `gain "
+            "<= TRACK_TOL_DB`.")),
+    ('tools/cymbal_tone_nodal.py', 'max', 'properties', 'max(math.log2(lo / p) if p < lo else 0.0, math.log2(p / hi) if p > hi else 0.0)'):
+        _v(UNREACHABLE,
+           ("each argument is `math.log2` of a positive ratio, which raises on a non-positive one, or "
+            "the literal 0.0 that a NaN `p` selects (both of its comparisons are False).")),
+    ('tools/cymbal_tone_nodal.py', 'max', 'properties', 'max(network_poles(0.0))'):
+        _v(UNDETERMINED,
+           "the same at the bottom of the wiper (L565); reported as `rotation_hz`."),
+    ('tools/cymbal_tone_nodal.py', 'max', 'properties', 'max(network_poles(1.0))'):
+        _v(UNDETERMINED,
+           "the same at the top of the wiper (L566); reported as `rotation_hz`."),
+    ('tools/cymbal_tone_nodal.py', 'max', 'properties', 'max(network_poles(alpha_of(c, cfg)))'):
+        _v(UNDETERMINED,
+           ("computed in process: `network_poles()`'s pole frequencies over the TONE codes (L563); "
+            "reported as `top_pole_hz`, not judged. Whether the network can yield a non-finite pole "
+            "was not analysed. What would settle it: a NaN from `network_poles()` and `tops` read "
+            "beside it.")),
+    ('tools/cymbal_tone_nodal.py', 'max', 'properties', 'max(shape_error_db(b, alpha_of(c, cfg), _tracked(b, v, c, cfg), v["dc_zeros"], cfg) for c in CODES)'):
+        _v(UNDETERMINED,
+           ("computed in process: `shape_error_db()` over the five TONE codes (L571), property 6's "
+            "`track`. Whether it can emit one was not analysed. What would settle it: a NaN tracking "
+            "error and property 6 read beside it.")),
+    ('tools/cymbal_tone_nodal.py', 'max', 'properties', 'max(spans.values())'):
+        _v(UNDETERMINED,
+           ("the largest of the three spans above, as property 8's `value_db` and in its `ok` (L588, "
+            "L590).")),
+    ('tools/cymbal_tone_nodal.py', 'max', 'properties', 'max(v["per_tone_db"].values())'):
+        _v(UNDETERMINED,
+           "computed in process: `chosen()`'s per-TONE dB (L570), property 6's `fixed`."),
+    ('tools/cymbal_tone_nodal.py', 'max', 'properties', 'max(v["worst_db"] for v in ch.values())'):
+        _v(UNDETERMINED,
+           ("computed in process: `chosen()`'s per-band `worst_db` (L393); property 4's `ok` is "
+            "`worst <= SHAPE_BOUND_DB`. Whether `choose()` can emit one was not analysed. What would "
+            "settle it: a NaN in one band's `worst_db` and property 4 read beside it.")),
+    ('tools/cymbal_tone_nodal.py', 'max', 'properties', 'max(worst_hz, min(abs(p - q) for q in net))'):
+        _v(UNDETERMINED,
+           ("the running worst of the entry below; a dropped NaN leaves the distance of the other "
+            "poles, and property 5's `ok` is `worst_hz <= POLE_TOL_HZ`.")),
+    ('tools/cymbal_tone_nodal.py', 'max', 'properties', 'max(worst_oct, max(math.log2(lo / p) if p < lo else 0.0, math.log2(p / hi) if p > hi else 0.0))'):
+        _v(UNREACHABLE,
+           ("the second argument is the inner max's value (next entry), which is finite or an "
+            "infinity -- and an infinity compares and is kept; the first starts at 0.0.")),
+    ('tools/cymbal_tone_nodal.py', 'min', 'properties', 'min(abs(p - q) for q in net)'):
+        _v(UNDETERMINED,
+           ("computed in process: `p` a pole of `chosen()`'s realisation and `q` one of "
+            "`network_poles()`'s (L528-531). Whether either can emit one was not analysed. What would "
+            "settle it: a NaN pole and property 5 read beside it.")),
+    ('tools/cymbal_tone_nodal.py', 'min', 'properties', 'min(g[c][b] for c in CODES)'):
+        _v(UNDETERMINED,
+           "the other end of the same span."),
+    ('tools/cymbal_tone_nodal.py', 'min', 'properties', 'min(r3["low"]["per_tone_nodal_db_raw"].values())'):
+        _v(UNDETERMINED,
+           ("computed in process: `rev3_realisation()`'s per-TONE error (L398). A NaN in first "
+            "position is returned and property 3 reads False; a dropped one leaves the minimum of the "
+            "rest, and `ok` is `worst_low > SHAPE_BOUND_DB`. Whether the nodal analysis can emit one "
+            "was not analysed. What would settle it: a NaN in one TONE position and property 3 read "
+            "beside it.")),
+    ('tools/cymbal_tone_render.py', 'max', 'print_report', 'max(sh[b][n], 1e-300)'):
+        _v(UNREACHABLE,
+           ("first position, and the other argument is a literal: a NaN share is returned, not "
+            "dropped, and is printed as nan.")),
+    ('tools/cymbal_tone_render.py', 'max', 'superposition_check', 'max(abs(v) for v in err.values())'):
+        _v(UNDETERMINED,
+           ("computed in process: `predict_anchored(shares)` less `measure_render()`'s anchored H - L "
+            "(main, L861); `ok` is `worst <= SUPERPOSITION_TOL_DB`. Whether either can emit one was "
+            "not analysed. What would settle it: a NaN in one predicted share and `superposition` "
+            "read beside it.")),
+    ('tools/cymbal_vca_clip.py', 'max', 'verdict', 'max((r["rho_M_-10"] for r in got), default=None)'):
+        _v(UNREACHABLE,
+           ("NOT for the reason #2019's body guessed: its `_refuse_non_finite` sits in `targets()`, "
+            "which feeds the ranges, while this population is `sweep()`'s rows. Each `rho_M_-10` is "
+            "`lt.measure`'s ratio of two finite crossing times or None (cymbal_low_tail.py:338) and "
+            "each `M_re_Ln` is `math.log10` of a ratio of two band energies (L530), which raises on a "
+            "non-positive one.")),
+    ('tools/cymbal_vca_clip.py', 'max', 'verdict', 'max((r["rho_M_-10"] for r in pg), default=None)'):
+        _v(UNREACHABLE,
+           "the per-position `rho` of the first entry; same rows."),
+    ('tools/cymbal_vca_clip.py', 'max', 'verdict', 'max((r[f"M_re_{REF}"] for r in p), default=None)'):
+        _v(UNREACHABLE,
+           "the per-position `M_re_Ln` of the first entry; same rows."),
+    ('tools/cymbal_vca_clip.py', 'max', 'verdict', 'max((r[f"M_re_{REF}"] for r in usable), default=None)'):
+        _v(UNREACHABLE,
+           "the `M_re_Ln` half of the entry above; same rows, same construction."),
+    ('tools/cymbal_vca_clip.py', 'min', 'verdict', 'min(got, key=miss)'):
+        _v(UNREACHABLE,
+           ("the same rows, and a NaN key would only pick another 'closest' row for the refusal's "
+            "text, which is written when no row is in the box.")),
+    ('tools/cymbal_vca_drive.py', 'max', 'envelope_properties', 'max(per_duty[str(d)]["short"] for d in ENV_DUTY)'):
+        _v(UNDETERMINED,
+           ("computed in process: the short band's per-duty peaks of the `min(worst, d)` entry "
+            "(L1248-1249); property 12's ceiling.")),
+    ('tools/cymbal_vca_drive.py', 'max', 'envelope_properties', 'max(times["short"], 1e-9)'):
+        _v(UNREACHABLE,
+           ("first position, and the other argument is a literal: a NaN time is returned, not "
+            "dropped.")),
+    ('tools/cymbal_vca_drive.py', 'max', 'envelope_properties', 'max(worst_decay, dd)'):
+        _v(UNDETERMINED,
+           "computed in process: the DECAY band's collector peak (L1252); property 11b's `ok`."),
+    ('tools/cymbal_vca_drive.py', 'max', 'properties', 'max(abs(f0 - HH1["f0_hz"]) / HH1["f0_hz"], abs(q - HH1["q"]) / HH1["q"] * (F0_TOL / Q_TOL))'):
+        _v(UNREACHABLE,
+           ("nothing reads it: `rel` is deleted on the next line (L1180 `del rel`) and property 4's "
+            "`ok` recomputes the two comparisons itself.")),
+    ('tools/cymbal_vca_drive.py', 'max', 'properties', 'max(term["chain_db"]["short"], term["bound_db"]["short"])'):
+        _v(UNDETERMINED,
+           ("computed in process: `vca_term_db(cfg)` (L1194); the gap beside it is refused unless "
+            "finite by #2019's `balance_targets()`. A dropped NaN overstates property 7's margin.")),
+    ('tools/cymbal_vca_drive.py', 'max', 'properties', 'max(worst, abs(db - ref))'):
+        _v(UNDETERMINED,
+           ("computed in process: `db` is `bandpass_peak()` of `config()` (L1144) and `ref` a model "
+            "constant; property 1's `ok` is `worst <= PEAK_TOL_DB`. Whether the analytic peak can be "
+            "non-finite was not analysed. What would settle it: a NaN gain from `bandpass_peak()` and "
+            "property 1 read beside it.")),
+    ('tools/cymbal_vca_drive.py', 'max', 'properties', 'max(worst_f0, abs(f0 - tgt) / tgt)'):
+        _v(UNDETERMINED,
+           "computed in process: `bandpass_f0_q()` of `config()` (L1157); property 2's `ok`."),
+    ('tools/cymbal_vca_drive.py', 'max', 'properties', 'max(worst_q, abs(q - 6.0) / 6.0)'):
+        _v(UNDETERMINED,
+           "computed in process: the Q of the same call (L1157); property 3's `ok`."),
+    ('tools/cymbal_vca_drive.py', 'min', 'envelope_properties', 'min(worst, d)'):
+        _v(UNDETERMINED,
+           ("computed in process: `envelope_peaks(cfg, duty)`'s short-band collector peak (L1249); "
+            "property 11's `ok` is `worst >= ENV_PEAK_UNEQUAL_DB`.")),
+    ('tools/holdout.py', 'max', 'check', 'max(worst, FAIL)'):
+        _v(UNREACHABLE,
+           "integer: `OK, FAIL, REFUSED = 0, 1, 2` (L100), and `worst` starts at `OK`."),
+    ('tools/lead_drive_337.py', 'max', 'summarise', 'max(abs(e["pitch"]) for e in events)'):
+        _v(UNDETERMINED,
+           ("computed in process: `pitch_cents_from_midi.model_minus_reference` (`_events`, L105); "
+            "`rule_failures()` (L83).")),
+    ('tools/lead_drive_337.py', 'max', 'summarise', 'max(e["alias"] for e in events)'):
+        _v(UNDETERMINED,
+           ("computed in process: `foldback_db.excess_over_reference_db` out of the probe's metrics "
+            "(`_events`, L104). The harmonic cells beside it ARE asserted finite (L49); this is not. "
+            "Whether the estimator can emit one was not analysed. What would settle it: a NaN alias "
+            "in one event and `rule_failures()` (L81) read beside it.")),
+    ('tools/measure_mono_m1a_reference.py', 'max', 'qualify_attack_basis', 'max(abs(o["error_ms"]) for o in observations)'):
+        _v(UNDETERMINED,
+           ("computed in process: `attack_fit()`'s `attack_10_90_ms` less the known span (L313-314). "
+            "A dropped NaN understates `max_known_error` and the known-signal gate (L320) stays "
+            "green. Whether `attack_fit()` can emit one was not analysed. What would settle it: a NaN "
+            "fit in one case and the gate read beside it.")),
+    ('tools/measure_mono_m1a_reference.py', 'max', 'qualify_attack_basis', 'max(lead_errors)'):
+        _v(UNDETERMINED,
+           ("computed in process: the same timing off a 5 ms window (L349-350); the premise check at "
+            "L352.")),
+    ('tools/measure_mono_m1a_reference.py', 'max', 'qualify_envelope_basis', 'max(abs(v - expected) for v in values)'):
+        _v(UNDETERMINED,
+           ("computed in process: `ref.envelope_timing()`'s `release_t20_ms` off `rms_envelope` of a "
+            "closed-form release (L391-392). A dropped NaN lets the bass window pass the gate at "
+            "L395. Whether `envelope_timing()` can emit one was not analysed. What would settle it: a "
+            "NaN release in one event and the gate read beside it.")),
+    ('tools/measure_mono_m1a_reference.py', 'min', 'qualify_attack_basis', 'min(abs(r["error_ms"]) for r in window_rows)'):
+        _v(UNDETERMINED,
+           ("computed in process: `ref.envelope_timing()`'s attack off a 40 ms RMS window (L332-334); "
+            "the control at L338 must stay red.")),
+    ('tools/measure_mono_m1a_reference.py', 'min', 'qualify_attack_basis', 'min(o["explained_ratio"] for o in observations)'):
+        _v(UNDETERMINED,
+           ("computed in process: `attack_fit()`'s `explained_ratio`, reported as "
+            "`min_explained_ratio`.")),
+    ('tools/measure_partial_balance.py', 'max', 'cmd_validate', 'max(worst, abs(got - truth))'):
+        _v(UNDETERMINED,
+           ("computed in process: `got` is `math.log10` of an amplitude ratio out of `balance_traj()` "
+            "(L151) and `truth` a closed-form finite value; a NaN needs inf/inf or 0/0 in that ratio, "
+            "which log10 passes through. Whether `balance_traj()` can produce one was not analysed. "
+            "What would settle it: a NaN amplitude and the printed worst error read beside it.")),
+    ('tools/measure_repeatability.py', 'max', 'audit', 'max(v)'):
+        _v(UNDETERMINED,
+           ("computed in process: `measure_all()`'s metrics over the TONE settings (L550-551), None "
+            "skipped; the reported `span`.")),
+    ('tools/measure_repeatability.py', 'min', 'audit', 'min(v)'):
+        _v(UNDETERMINED,
+           "the other end of the same span."),
+    ('tools/measure_saw_alias_after_2x.py', 'max', 'assert_report_instrument', 'max(worst, d)'):
+        _v(UNREACHABLE,
+           ("`want['value']` is `float()` of a `-?\\d+\\.\\d+` capture (L380), a grammar with no nan or "
+            "inf spelling; `got` is `inharmonic_fraction_db`'s `log10` of a positive energy ratio "
+            "over a signal `_as_float` vouched for (audio_measure.py:1657), or a Refused.")),
+    ('tools/measure_saw_alias_after_2x.py', 'max', 'verdict', 'max(ms)'):
+        _v(UNREACHABLE,
+           "the other end of the same margins."),
+    ('tools/measure_saw_alias_after_2x.py', 'max', 'verdict', 'max(r["improvement_db"] for r in alias_rows)'):
+        _v(UNREACHABLE,
+           ("`improvement_db` is the difference of two `round(float(est.value), 2)` (L441, L461) with "
+            "the estimator's `ok` required, or None -- which raises here; the value is `log10` of a "
+            "positive energy ratio (audio_measure.py:1657).")),
+    ('tools/measure_saw_alias_after_2x.py', 'min', 'verdict', 'min(ms)'):
+        _v(UNREACHABLE,
+           ("each margin is that same `got` less a `-?\\d+\\.\\d+` token (L501), or None, which L657 "
+            "filters.")),
+    ('tools/measure_saw_alias_after_2x.py', 'min', 'verdict', 'min(r["improvement_db"] for r in alias_rows)'):
+        _v(UNREACHABLE,
+           "the worst end of the same differences."),
+    ('tools/mono_artifact_probe.py', 'max', 'summarize', 'max(v)'):
+        _v(UNDETERMINED,
+           "the other end of the same tallies."),
+    ('tools/mono_artifact_probe.py', 'min', 'summarize', 'min(v)'):
+        _v(UNDETERMINED,
+           ("computed in process: the candidate-less-baseline differences of the probe's measurements "
+            "(`p[prop]`, L737-740) and of the intended level (L741-742), reported as each tally's "
+            "min.")),
+    ('tools/mono_m1a_score.py', 'max', 'qualify_envelope_basis', 'max(abs(v - expected) for v in values)'):
+        _v(UNDETERMINED,
+           ("computed in process: `envelope_timing()`'s `release_t20_ms` off `lead.am.rms_envelope` "
+            "of a closed-form release (L183-185); the gate at L188. Whether `envelope_timing()` can "
+            "emit one was not analysed. What would settle it: a NaN release in one event and the gate "
+            "read beside it.")),
+    ('tools/mono_m5a_score.py', 'max', 'harmonic_summary', 'max(f0_model, f0_reference)'):
+        _v(UNDETERMINED,
+           ("caller arguments: the two fundamental estimates. A NaN in the second is dropped and the "
+            "Nyquist test (L168) admits partials for the other. Whether a caller's f0 can be one was "
+            "not analysed. What would settle it: a NaN f0 from either caller and the partial count "
+            "read beside it.")),
+    ('tools/mono_m5a_score.py', 'max', 'harmonic_summary', 'max(measured)'):
+        _v(UNDETERMINED,
+           ("computed in process: `_harmonic_error()`'s absolute errors (L169); the returned "
+            "`max_abs_error`.")),
+    ('tools/noise_stage_attribution.py', 'max', 'prediction_check', 'max(s["gate_nonlinearity"]["centroid"], s["gate_level"]["centroid"])'):
+        _v(UNDETERMINED,
+           ("computed in process: `attribute()`'s per-stage centroid distance (L285); the "
+            "pre-registered prediction's `holds`. Whether the centroid can be non-finite was not "
+            "analysed. What would settle it: a NaN stage distance and `holds` read beside it.")),
+    ('tools/pekonen_coloration_probe.py', 'max', 'verdict', 'max(ps)'):
+        _v(UNDETERMINED,
+           ("computed in process: `lopo()`'s per-fold fitted pole (L165). A dropped NaN narrows the "
+            "spread and `c` (L185) stays True. Whether `fit_pole()` can emit one was not analysed. "
+            "What would settle it: a NaN pole in one fold and `c` read beside it.")),
+    ('tools/pekonen_coloration_probe.py', 'min', 'verdict', 'min(ps)'):
+        _v(UNDETERMINED,
+           "the other end of the same spread."),
+    ('tools/perceptual_gate.py', 'min', 'crosscheck', 'min(res, key=lambda k: res[k]["worst_ratio"])'):
+        _v(UNDETERMINED,
+           ("computed in process: `verdict()`'s `worst_ratio`, or `math.inf` for a refusal (L956). A "
+            "NaN key keeps its candidate from being named `best`.")),
+    ('tools/pitch_trajectory.py', 'max', '_qualify_glide', 'max(float(np.min(tr.amp[m])), 1e-300)'):
+        _v(UNREACHABLE,
+           ("`tr.amp` is `trajectory()`'s `a`, refused unless `np.all(np.isfinite(a))` (L175); the "
+            "other argument is a literal, and the result meets `not (db >= GLIDE_LATE_MIN_DB)` "
+            "(L207), which is True for a NaN.")),
+    ('tools/r0_capture.py', 'max', 'command_identity', 'max(live_apply)'):
+        _v(UNDETERMINED,
+           ("`apply_frame`, off the same rows (L720-721); whether the writer can emit a non-finite "
+            "one was not analysed. What would settle it: a NaN `apply_frame` in one plan row and "
+            "`command_identity()` read beside it.")),
+    ('tools/r0_capture.py', 'min', 'command_identity', 'min(ev_due)'):
+        _v(UNDETERMINED,
+           ("`due` is a frame number read off the capture plan's JSON rows without a cast (L722-723). "
+            "Whether the plan's writer can emit a non-finite one was not analysed. What would settle "
+            "it: a NaN `due` in one plan row and `command_identity()` read beside it.")),
+    ('tools/run_case.py', 'max', 'lead_report', 'max(0, need - i)'):
+        _v(UNREACHABLE,
+           "the same two integers against a literal."),
+    ('tools/run_case.py', 'max', 'lead_report', 'max(i, 1)'):
+        _v(UNREACHABLE,
+           "the same index against a literal."),
+    ('tools/run_case.py', 'min', 'lead_report', 'min(i, need)'):
+        _v(UNREACHABLE,
+           "integer: `i` is `_onset_index()`'s index and `need` a sum of ints (L1519-1521)."),
+    ('tools/score_ensemble_i2s.py', 'min', 'control_report', 'min(len(injected), len(clean_mix))'):
+        _v(UNREACHABLE,
+           "integer: two lengths."),
+    ('tools/sensitivity.py', 'min', 'refuse_unmeasurable_objective', 'min(objectives)'):
+        _v(UNDETERMINED,
+           ("computed in process: the measured objective of each grid point, as `evaluate()` passes "
+            "it. A NaN not in first position is dropped and the `> 0` test (L222) can pass without "
+            "it. Whether an objective can evaluate to one was not analysed. What would settle it: a "
+            "NaN objective in one grid point and `evaluate()` read beside it.")),
+    ('tools/verify_attack_context_model.py', 'max', 'verify', 'max(rms_max_delta, abs(value - recorded))'):
+        _v(UNREACHABLE,
+           ("`math.isclose(value, recorded, ...)` is asserted on the line above (L132) and is False "
+            "for a NaN on either side, so the assert raises first.")),
+    ('tools/werner_fig9.py', 'max', 'check', 'max(float(np.max(d)) for v in data.values() for _, d in v["curves"])'):
+        _v(UNDETERMINED,
+           ("computed in process: the digitiser's dB curves off the hash-pinned PDF (`read_figure`, "
+            "L518). `np.max` hands a NaN on and this max drops it unless first, so `passive` (L589) "
+            "would read the loudest FINITE point. Whether the digitiser can emit one was not "
+            "analysed. What would settle it: a NaN in one curve and check() read beside it.")),
+    ('tools/werner_fig9.py', 'max', 'check', 'max(hi)'):
+        _v(UNDETERMINED,
+           ("computed in process: the sub-plots' upper axis edges (`axes_hz`, L598), in the same "
+            "property and text.")),
+    ('tools/werner_fig9.py', 'max', 'check', 'max(lo)'):
+        _v(UNDETERMINED,
+           ("computed in process: the sub-plots' lower axis edges (`axes_hz`, L597), in property 3's "
+            "`good` (L599) and its text (L603).")),
+    ('tools/werner_fig9.py', 'max', 'check', 'max(sp["Ht1"], sp["Ht2"])'):
+        _v(UNDETERMINED,
+           ("computed in process: `peak_spread_db` of the two lower bands (L550); property 5's "
+            "`good`.")),
+    ('tools/werner_fig9.py', 'max', 'check', "max(tc['points'], key=lambda r: abs(r['error_db']))"):
+        _v(UNDETERMINED,
+           ("computed in process: `truncation_control()`'s per-point error (L504). This call only "
+            "chooses the point named in the detail text; the verdict is `worst_error_db` (L637), "
+            "taken in a function the name filter does not visit.")),
+    ('tools/werner_fig9.py', 'max', 'report', 'max(f for f, _d, ok in cells if ok)'):
+        _v(UNREACHABLE,
+           ("`f` is a third-octave centre out of `THIRD_OCTAVE_HZ`, a module constant (`tilt_table`, "
+            "L729).")),
+    ('tools/werner_fig9.py', 'min', 'check', 'min(hi)'):
+        _v(UNDETERMINED,
+           "the other end of the same three edges."),
+    ('tools/werner_fig9.py', 'min', 'check', 'min(lo)'):
+        _v(UNDETERMINED,
+           "the other end of the same three edges."),
+    ('tools/xdist_run_table.py', 'max', 'render_summary', 'max(r.peak_tree_rss_mb for r in group)'):
+        _v(UNREACHABLE,
+           ("`peak_tree_rss_mb` is `int(mem[\"peak_tree_rss_mb\"])` (L180), an integer, and an int has "
+            "no NaN spelling; `int()` of a NaN or Infinity raises before the field is stored.")),
+    ('tools/xdist_run_table.py', 'max', 'render_summary', 'max(walls)'):
+        _v(UNREACHABLE,
+           ("`walls` is `job_wall_min` (L211), a difference of two `datetime`s parsed by "
+            "`fromisoformat` (`_t`, L155), divided by a constant. A datetime has no NaN and an "
+            "unparseable stamp raises, so the float is finite or the run refuses. None is filtered "
+            "out by the comprehension at L280.")),
+    ('tools/xdist_run_table.py', 'min', 'render_summary', 'min(walls)'):
+        _v(UNREACHABLE,
+           "the other end of `max(walls)`: the same finite `job_wall_min` population (L211, L280)."),
+}
+
+
+
+def aggregate_gaps(sites: list[Aggregate], root: pathlib.Path = ROOT) -> list[str]:
+    """`--aggregates --check`'s entire content."""
+    return triage_gaps(sites, root, table=AGGREGATE_VERDICTS,
+                       table_name="AGGREGATE_VERDICTS", what="max()/min()")
+
+
+def aggregates_main(gate: bool, ref: str | None, root: pathlib.Path = ROOT) -> int:
+    sources = py_sources(ref, root, AGGREGATE_ROOTS)
+    sites, unparsed = aggregate_sites(sources)
+    scoped = [s for s in sites if s.in_scope]
+    by_verdict = {v: 0 for v in VERDICTS}
+    with_call = {path for path, src in sources.items()
+                 if any(k in src for k in AGGREGATE_FINITE_NAMES)}
+    for s in scoped:
+        verdict = AGGREGATE_VERDICTS.get(s.key)
+        if verdict:
+            by_verdict[verdict[0]] += 1
+    filed = [s for s in scoped if s.filed]
+    beyond = [s for s in scoped if not s.filed]
+    no_call = [s for s in filed if s.path not in with_call]
+    has_call = [s for s in filed if s.path in with_call]
+    print(f"NaN-blind max()/min() sites, read from {tree_label(ref, root)}")
+    behind = _git(root, "rev-list", "--count", "HEAD..origin/main")
+    if behind.isdigit() and int(behind) and ref is None:
+        print(f"!! THIS TREE IS {behind} COMMITS BEHIND origin/main. The lines below describe "
+              "that older tree, not main. Use --ref origin/main.")
+    print(f"  builtin max()/min() with a non-literal argument, in a function named for a "
+          f"verdict or registered: {len(scoped)} sites in "
+          f"{len({s.path for s in scoped})} files")
+    print(f"    the filed walk's own test (first argument a population): {len(filed)} sites in "
+          f"{len({s.path for s in filed})} files = {len(has_call)} sites in "
+          f"{len({s.path for s in has_call})} files with a finiteness call somewhere + "
+          f"{len(no_call)} sites in {len({s.path for s in no_call})} files with none")
+    print(f"    beyond that test: {len(beyond)} sites in {len({s.path for s in beyond})} files")
+    print("  verdicts: " + ", ".join(f"{by_verdict[v]} {v}" for v in VERDICTS)
+          + f"   table: {len(AGGREGATE_VERDICTS)} entries")
+    for s in scoped:
+        verdict, why, control = AGGREGATE_VERDICTS.get(s.key, ("<no verdict>", "", None))
+        mark = " +" if control else ""
+        print(f"{s.path}:{s.lineno} [{s.shape}] {s.func}: {verdict}{mark}  {why}")
+    refusing = [s for s in sites if s.named == "refuses" and not (s.is_test or s.in_probes)]
+    if refusing:
+        funcs = sorted({f"{s.path}:{s.func}" for s in refusing})
+        print(f"\nNOT GATED ({len(refusing)}): in {len(funcs)} functions under "
+              f"{', '.join(AGGREGATE_ROOTS)} that refuse but are named "
+              "for neither a verdict nor a property -- the name filter is the filed walk's. "
+              "Register a function in AGGREGATE_REGISTRY to gate its sites.")
+        print("  " + " ".join(funcs))
+    out = [s for s in sites if s.is_test or s.in_probes]
+    if out:
+        print(f"\nnot in scope, not triaged ({len(out)}): "
+              + " ".join(f"{s.path}:{s.lineno}" for s in out))
+    if unparsed:
+        print(f"\nDID NOT PARSE: {', '.join(unparsed)}")
+    print("\n'+' marks a REACHABLE site whose injected-NaN control exists. A verdict is a reading "
+          "of the arguments, not a proof: each cites its guard or its path.")
+    if not gate:
+        return 0
+    gaps = aggregate_gaps(sites, root)
+    for g in gaps:
+        print(f"GAP      {g}")
+    if gaps:
+        print(f"\n{len(gaps)} gap(s) against tools/nan_guard_audit.py::AGGREGATE_VERDICTS. A "
+              "max()/min() that drops a NaN was added or changed without a verdict.")
+        return 1
+    print("OK       every in-scope site has a verdict and every verdict names a site")
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -939,12 +1687,18 @@ def main(argv=None) -> int:
                          "--sites, assert the per-site verdict table is complete and fresh")
     ap.add_argument("--sites", action="store_true",
                     help="list every shape A/B comparison site with its verdict (#1929)")
+    ap.add_argument("--aggregates", action="store_true",
+                    help="list every builtin max()/min() with a non-literal argument and its "
+                         "verdict (#2014)")
     ap.add_argument("--ref", help="read the sources from this git ref instead of the "
                                    "working tree (e.g. origin/main)")
     args = ap.parse_args(argv)
 
     if args.sites:
         return sites_main(args.check, args.ref)
+
+    if args.aggregates:
+        return aggregates_main(args.check, args.ref)
 
     if args.check:
         gaps = boundary_gaps()
