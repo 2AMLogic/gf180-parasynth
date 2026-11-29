@@ -1097,10 +1097,12 @@ def balance_targets(path=None) -> dict:
     """The gap figures this module is judged against, re-read and pinned.
 
     REFUSES if `../balance/balance.json` is absent, is not a JSON object or
-    lacks `gap_db` or `centre_hz` (#1623), or if its two gap figures have
-    moved from the committed record. The headline here is a comparison
-    against those numbers; quoting it against a number that has since drifted
-    is exactly the failure this repository keeps meeting.
+    lacks `gap_db` or `centre_hz` (#1623), if either of its two gap figures
+    is not a finite number (#1929) -- the drift comparison below is False for
+    a NaN, so one read as "has not drifted" and came back as a gap -- or if
+    the figures have moved from the committed record. The headline here is a
+    comparison against those numbers; quoting it against a number that has
+    since drifted is exactly the failure this repository keeps meeting.
     """
     path = pathlib.Path(path) if path is not None else BALANCE_ARTIFACT
     if not path.is_file():
@@ -1111,6 +1113,12 @@ def balance_targets(path=None) -> dict:
                          refused=PartialRecord)
     want = {"decay": 10.13, "short": 39.79}
     got = {b: float(rec["gap_db"][b]["gap_db"]) for b in want}
+    non_finite = [f"gap_db.{b}.gap_db = {got[b]!r}" for b in want
+                if not math.isfinite(got[b])]
+    if non_finite:
+        raise Refused(f"{path} carries a non-finite gap figure: "
+                      + ", ".join(non_finite)
+                      + "; a gap is a number of dB or it is not a measurement")
     drift = {b: round(got[b] - want[b], 3) for b in want if abs(got[b] - want[b]) > 0.005}
     if drift:
         raise Refused(
@@ -1365,14 +1373,16 @@ def check(cfg_defect=None, *, targets=None) -> tuple[bool, list[str], list[str]]
     ran" (#1819 -- folded into `red`, a refusal printed PASS and made the gate
     green over a control that had not run).
 
-    `refused` covers the clean run and the injected-defect loop. A clean run
-    that REFUSES ends the gate there -- no injected-defect control is
-    evaluated, so none is caught and nothing failed -- and comes back as
-    `refused == [f"{CLEAN_RUN}: <reason>"]` beside its REFUSED row, with `ok`
-    untouched (#2056: it left this function as a traceback, and the shell read
-    exit 1, the status of a comparison that ran and disagreed). The blindness
-    loop below still calls `properties` with no handler, so a `Refused` from
-    one of ITS defects leaves this function as a traceback (#1842).
+    `refused` covers the clean run, the injected-defect loop and the
+    blindness loop. A clean run that REFUSES ends the gate there -- no
+    injected-defect control is evaluated, so none is caught and nothing
+    failed -- and comes back as `refused == [f"{CLEAN_RUN}: <reason>"]` beside
+    its REFUSED row, with `ok` untouched (#2056: it left this function as a
+    traceback, and the shell read exit 1, the status of a comparison that ran
+    and disagreed). Each loop catches its own refusals, and every BLIND defect
+    is also an injected defect, so one that refuses is reported once per loop
+    -- two controls, two entries (#1842: the blindness loop's call had no
+    handler, and its refusal left here as the same traceback).
     """
     lines, ok, refused = [], True, []
     targets = targets if targets is not None else balance_targets()
@@ -1400,8 +1410,13 @@ def check(cfg_defect=None, *, targets=None) -> tuple[bool, list[str], list[str]]
 
     lines.append("  -- blindness, asserted and verified blind --")
     for d, blind in BLIND.items():
-        got = properties(config(d), targets)
-        moved = [n for n in blind if not got[n]["ok"]]
+        try:
+            got = properties(config(d), targets)
+            moved = [n for n in blind if not got[n]["ok"]]
+        except Refused as exc:
+            refused.append(f"{d}: {exc}")
+            lines.append(f"  REFUSED  {d}: {exc}")
+            continue
         lines.append(f"  {'PASS' if not moved else 'FAIL'}  {d} leaves {sorted(blind)} untouched"
                      + (f" -- but moved {moved}" if moved else ""))
         ok = ok and not moved
