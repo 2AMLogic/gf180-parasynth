@@ -137,8 +137,10 @@ ARCHIVED_SWEEPS = {"probe/sweep2": 310, "probe-rect074/sweep": 310, "pulse-level
 
 @pytest.mark.parametrize("rel", sorted(ARCHIVED_SWEEPS))
 def test_the_real_sweeps_hold_no_row_the_line_refuses(rel):
-    """The gate is satisfiable: every row of the archived sweeps measures (their
-    schedules use notes >= 24), so the real schedules do not trip the line."""
+    """The gate is satisfiable: every row of the archived sweeps measures AS
+    RECORDED (their schedules use notes >= 24), so the records do not trip the
+    line. A re-run does: the ten dead note-120/cutoff-400 rows each standard
+    sweep holds now fail the AC and harmonic-energy gates (next test)."""
     archive = p.ROOT / "docs/scorecard/m5-artifacts-333"
     rows = []
     for part in (0, 1):
@@ -147,3 +149,64 @@ def test_the_real_sweeps_hold_no_row_the_line_refuses(rel):
     assert len(rows) == ARCHIVED_SWEEPS[rel]
     assert all(p._output_status(r) == "MEASURED" for r in rows)
     assert p._sweep_refusal_line(rows) is None
+
+
+DEAD_POINT = {"probe/sweep2", "probe-rect074/sweep", "pulse-level-repair/sdrv", "r2-compare/s074"}
+
+
+@pytest.mark.parametrize("rel", sorted(DEAD_POINT))
+def test_the_archived_standard_sweeps_hold_ten_dead_rows_that_read_as_measured(rel):
+    """What the AC and harmonic-energy gates change on a re-run (#2202's hand-off
+    to #282): every archived standard sweep holds ten rows -- note 120 at cutoff
+    400, the schedule's nominal (q 0.5, drive 0.75) and (q 0.9, drive 1.6)
+    points over the five engine/wave pairs -- whose output carries no harmonic
+    energy above the activity floor (intended -99 to -123 dBFS, the ladder
+    having removed a 5.3 kHz note at a 400 Hz cutoff). Each was recorded
+    MEASURED as a note with unwanted -80 to -104 dBFS, seven under -90: among
+    the cleanest rows of the sweep. The records stay as written; these are the
+    rows a fresh run refuses."""
+    archive = p.ROOT / "docs/scorecard/m5-artifacts-333"
+    rows = []
+    for part in (0, 1):
+        rows += json.loads(gzip.decompress((archive / f"{rel}-{part}.json.gz").read_bytes()))["rows"]
+    dead = [r for r in rows if r["stages"]["output"]["intended_dbfs"] < p.SILENT_DBFS]
+    assert len(dead) == 10
+    assert {(r["note"], *r["patch"]["cutoff"]) for r in dead} == {(120, 400, 400)}
+    assert all(p._output_status(r) == "MEASURED" for r in dead)
+    assert sum(r["stages"]["output"]["unwanted_dbfs"] < p.SILENT_DBFS for r in dead) == 7
+
+
+def test_sweep_over_a_stuck_dc_point_exits_refused(tmp_path, capsys, monkeypatch):
+    """#2202's point beside a resolved one: the offset-only output fails
+    ACTIVITY, so the row holds no number, and the REFUSED line names the cause
+    rather than a bare verdict."""
+    rc, rows, lines = _sweep(tmp_path, capsys, monkeypatch,
+                             ("r1", 24, {}), ("r1", 84, dict(cutoff=(40, 40))))
+    good, stuck = rows
+    assert p._output_status(good) == "MEASURED"
+    assert stuck["verdict"] == "FAIL-ACTIVITY" and stuck["stages"] == {}
+    assert "no AC energy" in stuck["reason"]
+    assert rc == exit_contract.REFUSED, f"sweep exited {rc} on a record that holds a stuck-DC row"
+    assert [line for line in lines if line.startswith("REFUSED:")] == [
+        _line(1, 2, f"r1 note 84: {stuck['reason']}")]
+    assert lines[1].endswith("FAIL-ACTIVITY unwanted None dBFS rel None dB")
+
+
+def test_sweep_over_a_dead_stage_exits_refused(tmp_path, capsys, monkeypatch):
+    """The other dead shape, from the shipped schedule: note 120 at cutoff 400,
+    q 0.9, drive 1.6 carries -80 dBFS of sub-LSB wobble, so the output is active
+    and its stage refuses on harmonic energy. measure_point keeps verdict
+    MEASURED (#1770); the sweep still refuses to pass, summarize too."""
+    rc, rows, lines = _sweep(tmp_path, capsys, monkeypatch, ("r1", 24, {}), (
+        "r1", 120, dict(waves=("square",) * 3, cutoff=(400, 400), q=0.9, drive=1.6)))
+    good, dead = rows
+    assert p._output_status(good) == "MEASURED"
+    assert dead["verdict"] == "MEASURED" and dead["activity"]["ok"]
+    refused = dead["stages"]["output"]["refused"]
+    assert "no harmonic energy" in refused
+    assert p._output_status(dead) == f"output REFUSED: {refused}"
+    assert rc == exit_contract.REFUSED, f"sweep exited {rc} on a record whose dead row reads {refused!r}"
+    assert [line for line in lines if line.startswith("REFUSED:")] == [
+        _line(1, 2, f"r1 note 120: output REFUSED: {refused}")]
+    assert [r["reason"] for r in p.summarize([tmp_path / "sweep.json"])["refused"]] == [
+        f"output REFUSED: {refused}"]
