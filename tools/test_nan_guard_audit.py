@@ -477,7 +477,8 @@ def test_the_committed_aggregate_table_is_complete_fresh_and_its_controls_exist(
     """The standing gate of #2014. Every builtin max()/min() with a non-literal
     argument in a function named for a verdict (or registered) on this tree has
     a verdict, every verdict still names a call, every control a verdict cites
-    exists as a test, and every verdict is one of the three words."""
+    exists as a test, every verdict is one of the three words, and every
+    REACHABLE verdict cites its control: none is open (#2218)."""
     sites, unparsed = nga.aggregate_sites(nga.py_sources(roots=nga.AGGREGATE_ROOTS))
     assert unparsed == []
     assert sites, "the search found nothing; it is not running"
@@ -485,10 +486,15 @@ def test_the_committed_aggregate_table_is_complete_fresh_and_its_controls_exist(
     assert {v[0] for v in nga.AGGREGATE_VERDICTS.values()} == set(nga.VERDICTS)
     # the name filter's blind spot is a number on every run, never hidden
     assert any(s.named == "refuses" for s in sites)
-    # a REACHABLE verdict either cites a control or says where its repair is
-    for key, (verdict, why, control) in nga.AGGREGATE_VERDICTS.items():
-        if verdict == nga.REACHABLE and control is None:
-            assert "Repair in flight" in why or "follow-up" in why, key
+    # every REACHABLE verdict cites its injected-NaN control. The branch that
+    # let one through with no control while its `why` said "Repair in flight" or
+    # "follow-up" is what #2218 removed: a disposition is true of one tree, and
+    # the sibling PR that lands the repair does not edit this table, so five
+    # repaired sites stayed recorded as open and their controls stayed outside
+    # the CONTROL-MISSING check.
+    for key, (verdict, _why, control) in nga.AGGREGATE_VERDICTS.items():
+        if verdict == nga.REACHABLE:
+            assert control, key
 
 
 def test_the_aggregate_cli_check_exits_zero_on_this_tree():
@@ -552,6 +558,32 @@ def test_the_aggregate_gate_checks_the_controls_a_verdict_cites(tmp_path, monkey
     assert len(gaps) == 1 and gaps[0].startswith("CONTROL-MISSING tools/test_x.py::test_renamed")
 
 
+def test_a_reachable_aggregate_verdict_with_no_control_is_a_gap(tmp_path, monkeypatch):
+    """CONTROL (verification rule 8). The input that defeated the old gate is a
+    REACHABLE verdict citing no control: `triage_gaps` skipped the
+    CONTROL-MISSING check for it, so once the repair had landed, the control
+    could be renamed or deleted and nothing turned red (#2218). In
+    AGGREGATE_VERDICTS such a verdict is now a gap whatever its `why` says --
+    the "Repair in flight" / "follow-up" wording that used to excuse it
+    included -- and in SITE_VERDICTS, whose #1994 entries are still open, a
+    verdict with no control is still not a gap."""
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "test_x.py").write_text("def test_it_is_red():\n    assert False\n")
+    for why in ("path", "Repair in flight: #1928 (PR #2017)", "Filed with the follow-up, #2081."):
+        table = {KEY_MEASURE: nga._v(nga.REACHABLE, why)}
+        monkeypatch.setattr(nga, "AGGREGATE_VERDICTS", table)
+        gaps = nga.aggregate_gaps(_measure_sites(), root=tmp_path)
+        assert len(gaps) == 1, (why, gaps)
+        assert gaps[0].startswith(f"CONTROL-UNCITED {KEY_MEASURE}"), (why, gaps[0])
+    cited = nga._v(nga.REACHABLE, "path", "tools/test_x.py::test_it_is_red")
+    monkeypatch.setattr(nga, "AGGREGATE_VERDICTS", {KEY_MEASURE: cited})
+    assert nga.aggregate_gaps(_measure_sites(), root=tmp_path) == []
+    monkeypatch.setattr(nga, "SITE_VERDICTS", {
+        KEY_A: nga._v(nga.REACHABLE, "Filed with the follow-up, #1994."),
+        KEY_B: nga._v(nga.UNREACHABLE, "integer")})
+    assert nga.triage_gaps(_sites(), root=NOWHERE) == []
+
+
 def test_the_aggregate_report_names_its_tree_the_filed_subtotal_and_what_it_does_not_gate(capsys):
     assert nga.aggregates_main(False, None) == 0
     out = capsys.readouterr().out
@@ -570,3 +602,5 @@ def test_the_aggregate_report_names_its_tree_the_filed_subtotal_and_what_it_does
     unmarked = [l for l in out.splitlines() if " REACHABLE  " in l]
     assert len(unmarked) == sum(1 for s in live if not nga.AGGREGATE_VERDICTS[s.key][2])
     assert len(marked) + len(unmarked) == len(live) == 12
+    # every REACHABLE site is repaired and cites its control (#2218): all 12 marked
+    assert unmarked == [] and len(marked) == 12
