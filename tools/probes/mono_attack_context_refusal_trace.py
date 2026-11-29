@@ -110,8 +110,8 @@ is `_event_analysis` line N, both in `measure_mono_m5a_reference.py`;
      `empty` with the gate bypassed exits 2 only because numpy's
      "a cannot be empty" is a ValueError and the handler names ValueError.
 
-WRONG THEN RIGHT (5, all in this probe's apparatus, caught by the probe's own
-controls or by reading its table, none by inspecting the code):
+WRONG THEN RIGHT (6, all in this probe's apparatus; 1-5 caught by the probe's
+own controls or by reading its table, 6 by reading the code in review):
   1. The playback rig keyed its repeat counter by a tuple of dicts:
      TypeError, which `_render_segment` wrapped as "Mini V3 render failed",
      so the INJECTED control exited 2 instead of 1 and the probe returned
@@ -126,6 +126,11 @@ controls or by reading its table, none by inspecting the code):
      scale on purpose.
   5. The non-finite sample sat at 1.0 s, outside every analysis window, so
      the estimator rows measured clean audio. Now at 0.3 s, inside the note.
+  6. `--only <subset>` looked the known-good control up among the rows the
+     subset produced, so `--only silence` skipped it and still printed a
+     VERDICT, under a help text that said both controls run. Found by
+     reading the code in review (#2065), not by a control; the committed
+     verdict came from a full run. The control now runs on every subset.
 The verdict was UNREACHABLE_BEHIND_RENDER_GATE on every complete run, and no
 fixture's exit code moved. Fixes 3 and 4 changed attribution: ten module rows
 that had stopped at the clip gate now stop in `_event_analysis`, and the saw
@@ -491,15 +496,20 @@ def _require_capture():
 
 
 def trace(fixtures=None):
-    """Every fixture at every level, plus both controls. `REFUSED` when the
+    """Every fixture at every level, plus both controls. The known-good control
+    (`frozen_capture`) is run and listed even when `fixtures` leaves it out, so
+    a subset run cannot reach a verdict without it (#2065). `REFUSED` when the
     known-good control does not exit 0; `NO-VERDICT` when the injected one is
     not seen; otherwise REACHABLE, UNREACHABLE_BEHIND_RENDER_GATE or
     UNREACHABLE."""
     refused = _require_capture()
     if refused:
         return {"state": "REFUSED", "reason": refused}
+    chosen = dict(fixtures or FIXTURES)
+    if "frozen_capture" not in chosen:
+        chosen = {"frozen_capture": FIXTURES["frozen_capture"], **chosen}
     rows = []
-    for name, fixture in (fixtures or FIXTURES).items():
+    for name, fixture in chosen.items():
         make = fixture["make"]
         rows.append({
             "fixture": name, "why": fixture["why"],
@@ -569,7 +579,9 @@ def format_trace(result):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--json", action="store_true", help="the full record as JSON")
-    ap.add_argument("--only", nargs="*", help="run just these fixtures (both controls still run)")
+    ap.add_argument("--only", nargs="*",
+                    help="run just these fixtures; the known-good control (frozen_capture) is run "
+                         "and listed as well, so both controls run on every subset")
     args = ap.parse_args(argv)
     chosen = {name: FIXTURES[name] for name in args.only} if args.only else None
     result = trace(chosen)
