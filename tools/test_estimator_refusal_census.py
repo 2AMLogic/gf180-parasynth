@@ -27,7 +27,7 @@ STARTED RED (docs/verification-rules.md rule 1). #1782: run against a stub
 whose `Census` reported no origins, no rows and no blind spots, all 53
 controls failed; the stub's run is recorded in the PR. #1925: the new
 controls run against the one-hop census of `78874bcc` (`main` when #1925 was
-built, the worktree's base) in a scratch tree -- 14 red where the fixed point
+built, the worktree's base) in a scratch tree -- 17 red where the fixed point
 makes them green, recorded in the PR. Running the planted code before the census
 existed was worth two fixes to the fixtures themselves -- one caller named
 `refusal.Refused` without importing `refusal`, so its own handler raised a
@@ -215,6 +215,15 @@ import audio_measure as am
 
 class Rig:
     name = "rig"
+
+
+class ProbedRig(Rig):
+    """An `__init__` with a real edge to a refusal: the seed that, at a fixed
+    point, a by-NAME credit of every `super().__init__` would grow into a
+    site in every `class Refused(Exception)` of the tree."""
+    def __init__(self, amp):
+        self.levels = [am.tone_amplitude([0.0] * 4, 440.0).require("init probe 440 Hz")]
+        self.amp = amp
 
 
 class OurLadder(Rig):
@@ -504,6 +513,55 @@ if __name__ == "__main__":
     "c_nan_mixed": _c("import audio_measure as am",
                        body="am.band_energy([1.0] * 8)\n"
                             f"return am.tone_amplitude({SILENT}, 440.0).require('probe 440 Hz')"),
+    # `super().m(...)` is read precisely, never credited by method name: a
+    # `super().__init__` on a base the AST can name (here `refusal.Refused`,
+    # which defines no `__init__`) reaches nothing, though `ProbedRig.__init__`
+    # elsewhere in the tree is an origin. Credited by name, this module would
+    # be a candidate four hops from a refusal; the interpreter says HANDLED
+    "c_super_init": """import sys
+import refusal
+
+
+class Failure(refusal.Refused):
+    def __init__(self, msg):
+        super().__init__(msg)
+
+
+def main():
+    try:
+        raise Failure("nothing measured")
+    except refusal.Refused as e:
+        print(f"REFUSED  {e}")
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+""",
+    # ...and on a base that IS an origin, the precise reading finds it
+    "c_super_resolved": """import sys
+import reference_rigs as rr
+import refusal
+
+
+class MyRig(rr.ProbedRig):
+    def __init__(self, amp):
+        super().__init__(amp)
+
+
+def main():
+    try:
+        MyRig(0.1)
+    except refusal.Refused as e:
+        print(f"REFUSED  {e}")
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+""",
 }
 
 #: what the interpreter does with each planted caller and what the census must
@@ -547,6 +605,9 @@ SHAPES = {
     "c_nan_two_hop": (True, False, False, None, None),
     "c_nan_guarded": (False, False, False, None, None),
     "c_nan_mixed": (True, False, True, "estimate", "require"),
+    # `super().m()` is read precisely, not credited by method name
+    "c_super_init": (False, False, False, None, None),
+    "c_super_resolved": (True, False, True, "super", "one-hop"),
 }
 
 BASE = {"refusal": REFUSAL, "audio_measure": AUDIO_MEASURE, "reference_rigs": REFERENCE_RIGS,
@@ -963,10 +1024,34 @@ def test_the_nan_class_under_a_handler_that_catches_it_is_covered_not_classed(pl
     _, _, new = planted
     row = _row(new, "c_nan_guarded")
     assert not row["nan_class"] and not row["candidate"] and row["n_sites"] == 2, row
+    assert row["family_handlers"], row
     # ...and `main`'s edge to `measure` is guarded, so `main` is no origin
     # and the `__main__` guard's call of it is no site
     assert {s["fn"] for s in row["sites"]} == {"measure", "main"}, row
-    assert row["family_handlers"], row
+
+
+def test_a_super_call_is_read_precisely_and_never_credited_by_method_name(planted):
+    """Rule 8's input for the fixed point (#1925). `ProbedRig.__init__` has a
+    real edge to `Estimate.require`, so at the fixed point it is an origin;
+    `super().__init__` is written in every class of the tree, and a by-NAME
+    credit of it makes them all one blob -- `c_super_init`, whose only call is
+    `super().__init__` on `refusal.Refused` (which defines none), would be a
+    candidate four hops from a refusal while the interpreter says HANDLED.
+    The precise reading resolves `super().m()` to a base of the enclosing
+    class and finds nothing there; on a base that IS an origin it finds it
+    (`c_super_resolved`, how `super`)."""
+    _, _, new = planted
+    assert "reference_rigs.ProbedRig.__init__" in new.one_hop
+    assert "c_super_init.Failure.__init__" not in new.one_hop and "c_super_init.Failure.__init__" not in new.chains
+    assert _row(new, "c_super_init")["sites"] == [] and not _listed(new, "c_super_init")
+    resolved = _site(new, "c_super_resolved", how="super", via="one-hop")
+    assert (resolved["fn"], resolved["callees"], resolved["through"]) == (
+        "__init__", ["reference_rigs.ProbedRig.__init__"], ["audio_measure.Estimate.require"]
+    ), resolved
+    # the constructor `MyRig(0.1)` is not followed into `__init__`: a stated
+    # blind spot, so `main` is no origin here and the module's one site is
+    # the `super()` call
+    assert _row(new, "c_super_resolved")["n_sites"] == 1 and _listed(new, "c_super_resolved")
 
 
 def test_without_the_nan_class_in_the_estimator_module_it_refuses(tmp_path):
@@ -1484,9 +1569,9 @@ def test_main_prints_the_tree_it_read_both_rule_sets_and_the_candidates(
     assert "origin/main" in head and "behind" in head, head
     assert any("CANDIDATES, NOT DEFECTS" in ln for ln in out.splitlines()), out
     assert "rules=direct (the #1763 walk): 3 callers, 0 candidates" in out, out
-    assert ("rules=transitive: 28 callers, 16 candidates (16 new); "
+    assert ("rules=transitive: 29 callers, 17 candidates (17 new); "
             "NaN class 1 module apart, not candidates") in out, out
-    assert "origins 5 direct, 19 one-hop, 32 beyond one hop (to a fixed point; 9 more fully " \
+    assert "origins 5 direct, 20 one-hop, 33 beyond one hop (to a fixed point; 9 more fully " \
         "guarded, not origins)" in out, out
     # the three the walk called covered are the two that raise again and the
     # one that converts: none is a Refused-only boundary the walk could see

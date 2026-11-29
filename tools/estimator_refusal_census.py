@@ -111,13 +111,19 @@ ORIGINAL def), a binding written inside a function (`capture_curve`'s own
 `import reference_rigs as rr`), `module.Class.method(...)` and
 `module.imported_module.f(...)` (`ref.am.harmonic_signature`, through which
 `tools/measure_mono_m1a_reference.py` reaches an estimator and is in no
-#1763 row), a bare name to a def of the same module, and `self.method(...)`
-to the enclosing class or a base of it named in the same module. A call on
-a receiver the AST cannot type -- a local variable, a parameter, a call
+#1763 row), a bare name to a def of the same module, `self.method(...)` to
+the enclosing class or a base of it named in the same module, and
+(#1925) `super().method(...)` to a base of the enclosing class, named in the
+module or through a binding (`preparation_contract.Refused`). A call on a
+receiver the AST cannot type -- a local variable, a parameter, a call
 result -- is credited by METHOD NAME when any def of that name is an
 origin, and flagged `untyped-receiver`: `dev.tone_gain_db(...)`. That is
 the reading that cannot report a false covered; the price is a row to
-triage.
+triage. `self` and `super()` are NOT credited by name: they are read
+precisely, and `super().__init__` is written in every class of the tree --
+credited by name at the fixed point, one `__init__` with a real edge made
+every `__init__` an origin and every `class Refused(Exception)` a site four
+hops from a refusal (9 of the first run's 39 candidates were that).
 
 `--rules direct` IS THE #1763 WALK, exactly, so the known escape can be
 shown ABSENT under it: the estimator module's top-level functions with a
@@ -137,6 +143,11 @@ WHAT IT IS BLIND TO, printed in every run rather than only said here:
     documented opt-outs of the NaN check -- is credited with the check its
     callee takes by default: an estimator that only ever opts out is a NaN
     chain to this census. A row to triage, never a false covered;
+  * a CONSTRUCTOR is not followed into `__init__`: `Foo(...)` is a call to a
+    class, and the index resolves defs. An `__init__` that reaches an
+    estimator is an origin nothing credits but an explicit `super().__init__()`
+    in a subclass; and a `super().m(...)` whose base the AST cannot name is
+    unresolved, as an unresolvable `self.m(...)` is;
   * `contextlib.suppress` is not read at all, an `except` that names a
     TUPLE ALIAS (`FAILURES = (...)`) is not expanded, and a handler is not
     followed into another function. A handler that re-raises CONDITIONALLY
@@ -171,8 +182,9 @@ onto `refusal.Refused` is #1763's recorded design decision) rule 1 is void,
 and a census that silently reported no `.require()` origins would look
 exactly like one that found none.
 
-WRONG BEFORE RIGHT, so a reader can calibrate a row. Three times in this
-file's making, each in a different direction, and none by reading:
+WRONG BEFORE RIGHT, so a reader can calibrate a row. Four times in this
+file's making, each in a different direction; the first three by no one
+reading, the fourth by reading a delta and not by a control:
 
   * the planted callers of `tools/test_estimator_refusal_census.py` were
     run before the census existed. One named `refusal.Refused` in a handler
@@ -187,7 +199,19 @@ file's making, each in a different direction, and none by reading:
   * an optimisation of the module walk broke handler detection -- an `elif`
     swallowed every `except ... as e` -- and reported 17 candidates where
     the walk has 11. Found by diffing the optimised output against the
-    unoptimised one, line for line, before believing either.
+    unoptimised one, line for line, before believing either;
+  * #1925: the fixed point's first run on `78874bcc` reported 39 candidates
+    where the one-hop census had 56, and the delta named 10 the fixed point
+    had "found". Nine were `class Refused(Exception): super().__init__(msg)`
+    in nine modules: `super().__init__` was credited by METHOD NAME with
+    every `__init__` of the tree, one of which (`SelectedFilterPath.__init__`)
+    has a real edge, so at a fixed point every `__init__` was an origin and
+    every `super().__init__()` a site. At one hop that was latent -- no
+    `__init__` was a direct origin -- and the planted tree had no shape that
+    could show it. Found by reading every row of the delta against its
+    sites, not by a control; the control (`c_super_init`) was planted after,
+    and is red on the one-hop census too. `super().m()` is read precisely
+    now, as `self.m()` always was.
 """
 
 from __future__ import annotations
@@ -269,6 +293,13 @@ def _git(*args: str) -> str:
     except Exception:
         return ""
     return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def _is_super(node: ast.AST) -> bool:
+    """The `super()` of a `super().name(...)` call, written with or without
+    arguments."""
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "super")
 
 
 def _reraises(h: ast.ExceptHandler) -> bool:
@@ -759,7 +790,7 @@ class Census:
 
     def resolve_call(self, m: Mod, call: ast.Call) -> tuple[Def | None, str]:
         """(def called, how it was found), or (None, why not). `how`:
-        import, from-import, local, class, re-export, self."""
+        import, from-import, local, class, re-export, self, super."""
         f = call.func
         if isinstance(f, ast.Name):
             ent = m.info.from_import(f.id, call)
@@ -774,6 +805,9 @@ class Census:
         if not isinstance(f, ast.Attribute):
             return None, "not-a-name"
         v = f.value
+        if _is_super(v):
+            d = self._super_method(m, call, f.attr)
+            return (d, "super") if d is not None else (None, "unresolved")
         if isinstance(v, ast.Name):
             stem = m.info.resolve_head(v.id, call)
             if stem is not None:
@@ -822,6 +856,29 @@ class Census:
                 return cur
         return None
 
+    def _super_method(self, m: Mod, at: ast.AST, name: str) -> Def | None:
+        """`super().name(...)`: the def `name` of a base of the enclosing
+        class, as `self.name(...)` is read -- a base named in this module, or
+        one a binding denotes (`preparation_contract.Refused`). Read
+        precisely and NEVER credited by method name (#1925): `super().__init__`
+        is written in every class of the tree, and crediting it with every
+        `__init__` made them one blob at the fixed point -- one `__init__`
+        with a real edge, and every `class Refused(Exception)` in the tree
+        was a site four hops from a refusal. A base the AST cannot name is
+        unresolved, as an unresolvable `self.name(...)` is."""
+        cls = self._enclosing_class(m, at)
+        if cls is None:
+            return None
+        for base in cls.bases:
+            if isinstance(base, ast.Name) and base.id in m.classes:
+                d = self._in_module(m, base.id, name)
+            else:
+                r = self._class_denoted(m, base)
+                d = self._in_module(r[0], r[1], name) if r is not None else None
+            if d is not None:
+                return d
+        return None
+
     def _chain(self, m: Mod, node: ast.AST) -> tuple[Def, ...]:
         """The defs `node` is written in, innermost first."""
         out = []
@@ -860,10 +917,13 @@ class Census:
     def _rooted_at_a_value(self, m: Mod, call: ast.Call) -> bool:
         """Whether a method call's receiver is rooted at something that can
         be an instance: not a module binding (`os.path.join` is not a method
-        call) and not `self`, which `resolve_call` reads precisely."""
+        call), not `self` and not `super()`, which `resolve_call` reads
+        precisely."""
         root = call.func.value
         while isinstance(root, ast.Attribute):
             root = root.value
+        if _is_super(root):
+            return False
         return not (isinstance(root, ast.Name)
                     and (root.id == "self" or m.info.resolve_head(root.id, call) is not None))
 
