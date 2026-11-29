@@ -411,8 +411,23 @@ SITE_VERDICTS = {
     ('tools/cymbal_band_balance.py', 'A',
      'for k, v in pass_db.items() if abs(v - want_pass[k]) > FILTER_TOL_DB'):
         _v(REACHABLE,
-           ('filter_record(): no finiteness call in this function. Repair in flight: #1837 (PR '
-           '#1871).')),
+           ("filter_record(): nothing asserted the Hh1-Hh3 ordinates, or the pass_db levels "
+           'wf.fit_structure returns, finite; abs(nan - want) > tol is False. Stopped by #1837 '
+           '(PR #1871) at tools/cymbal_band_balance.py:268 (every ordinate finite) and :290 '
+           '(every pass band finite), origin/main @ 5de0344c. The :268 half is pinned: with it '
+           'removed and :290 in place, fit_structure raises on the poisoned ordinate and the '
+           'generic catch at :279 refuses without naming the curve. The :290 half is DEFENCE IN '
+           'DEPTH, measured (#2330): no finite-ordinate input reaches it. fit_structure seeds '
+           'gain_db with the plateau of the curve itself and bounds it to [-60, 60], and scipy '
+           'least_squares raises rather than start outside the bounds or on a non-finite '
+           "residual -- refused at :279 as 'could not be read', the other Refused. 2400 seeded "
+           'finite-ordinate variants of Hh1/Hh2/Hh3: 0 returned a non-finite gain_db, and every '
+           'returned one was inside [-60, 60] (tools/probes/pass_db_reachability.py, scipy '
+           '1.18.1, 2026-11-29). No control for this half can be written from an input that '
+           'occurs; tools/test_cymbal_band_balance.py::'
+           'test_finite_ordinates_do_not_reach_the_pass_db_half_of_the_level_guard is the '
+           'tripwire that goes red the day a fit RETURNS a non-finite level, and the control is '
+           'then written from that recipe.')),
     ('tools/cymbal_band_balance.py', 'A', 'and abs(entry["hz"] - CENTRE_HZ[band]) > 1e-6:'):
         _v(REACHABLE,
            ('schematic_tone_term(): no finiteness call in this function. Repair in flight: '
