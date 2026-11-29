@@ -24,6 +24,13 @@ Two shapes reach it, and both are scanned here:
                   issue's scan looked for the first shape only and found 22
                   sites; this shape adds 25 more that no scan had listed.
 
+Both shapes read the label through ONE test, `_leads_with_label`: the text
+leads with `REFUSED`, directly or behind a tool-name prefix -- `tool_x:
+REFUSED -- ...` (#2272).  The first scanner required the string to lead with
+REFUSED and was blind to the prefixed form, which the interpreter treats
+identically; eight live sites sat in it on origin/main @ edb777a5, pinned below
+under #2264 and #2325.
+
 A hit is a SHAPE match, never a verdict.  A site is this defect only if its
 `REFUSED` is reached by a PRECONDITION failing; if a control MEASURED a
 disagreement, 1 is right and the label is the bug.  The trace of the sites
@@ -64,7 +71,9 @@ status is read from control flow, in source order:
 
 WHAT IT CANNOT TELL YOU, stated rather than carried:
 
-  * a label that is not a literal leading with `REFUSED` -- `print(msg)`,
+  * a label that is not a literal leading with `REFUSED`, directly or behind
+    a tool-name prefix that is one literal token -- `print(msg)`,
+    `f"{name}: REFUSED ..."`, `tool x: REFUSED` (a prefix with a space),
     `sys.stderr.write(...)`, a logging call -- is invisible; the scan reads
     the first argument of `print` only;
   * an exit it cannot READ is reported as UNREAD, never as a hit and never as
@@ -109,6 +118,7 @@ import argparse
 import ast
 import collections
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -119,6 +129,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 CONTRACT = pathlib.Path("tools") / "exit_contract.py"
 MIN_PY_FILES = 300
 LABEL = "REFUSED"
+# the label at the start of the text, or behind a tool-name prefix --
+# `tool_x: REFUSED -- ...` (#2272): one token of `[A-Za-z_]`, word characters
+# and dots, then colon-space.  Anchored at the start, so REFUSED merely
+# CONTAINED in a string (`the box was REFUSED by the gate`) is not a label.
+LABEL_AT_START = re.compile(rf"(?:{LABEL}|[A-Za-z_][\w.]*: {LABEL})")
 MODULE_LEVEL = "<module>"
 
 # sentinels for "the print's block does not exit; look one block out" and
@@ -180,7 +195,7 @@ def _label_text(node) -> str | None:
 
 def _leads_with_label(node) -> bool:
     text = _label_text(node)
-    return text is not None and text.lstrip().startswith(LABEL)
+    return text is not None and LABEL_AT_START.match(text.lstrip()) is not None
 
 
 class _Env:
@@ -761,6 +776,32 @@ EXPECTED += [
            "the extremes index is out of range"),
     _entry("tools/probes/dc_t20_gate_qualification.py", "main", "print-exit", 6, "#1841",
            "six of the gate's own controls each set `ok = False`; `return 0 if ok else 1` eight lines on"),
+]
+
+# --- the prefixed label (#2272): `<tool>: REFUSED -- ...`, eight sites on
+# origin/main @ edb777a5 the label test could not see because it required the
+# string to LEAD with REFUSED.  NOT repaired and NOT traced here.  A pin is
+# keyed on (file, function, shape) and says nothing about whether 1 is the
+# defect: a site is reclassified only by driving the path.
+#   * the two `deadline_binding_probe` sites are #2264's; PR #2275 is the
+#     repair, which lands as `print(...)` then `raise SystemExit(REFUSED)` --
+#     a shape this scan reads as 2, so these go stale (a note), never red;
+#   * the other six are #2325's, found by this widening.  The curated count of
+#     two came from a grep over tools/ and model/ that read SystemExit calls
+#     only; it could not see fpga/, rtl-sketch/ or the print shape.
+EXPECTED += [
+    _entry("tools/deadline_binding_probe.py", "perturb", "systemexit-str", 1, "#2264 (PR #2275)",
+           "'REFUSED -- unknown probe': a precondition refusal exiting 1 behind a tool-name prefix"),
+    _entry("tools/deadline_binding_probe.py", "base_rows", "systemexit-str", 1, "#2264 (PR #2275)",
+           "'REFUSED -- committed schedule': a precondition refusal exiting 1 behind a tool-name prefix"),
+    _entry("fpga/release/glide_boundary.py", "wrapper_capture", "systemexit-str", 1, "#2325",
+           "'REFUSED -- {case} is not deliverable': NOT TRACED; reads as a precondition refusal"),
+    _entry("fpga/release/probe_247.py", "load_bench", "systemexit-str", 1, "#2325",
+           "'REFUSED -- no verify_deadline.py under': NOT TRACED; reads as a precondition refusal"),
+    _entry("rtl-sketch/verify_deadline.py", "make_mutant", "systemexit-str", 2, "#2325",
+           "'REFUSED -- unknown mutant' / 'mutant anchor occurs N times': NOT TRACED; reads as a precondition refusal"),
+    _entry("tools/regen_m1a_units.py", "main", "print-exit", 2, "#2325",
+           "'REFUSED -- published numbers moved' / 'reanalysed audio hash differs': NOT TRACED; may be a MEASURED disagreement, where 1 is right"),
 ]
 
 
