@@ -554,3 +554,50 @@ def test_plain_report_refuses_empty_rows_and_preserves_nonempty_outcomes(monkeyp
     assert "2 properties outside tolerance" in out_bad
     assert sr.print_report([bad_row1, bad_row2], "test") == 2
     capsys.readouterr()
+
+
+# ===========================================================================
+# #2258: `--changed ""` is a ref for cmd_changed to refuse, not "no --changed"
+# ===========================================================================
+# `main()` dispatched on `if a.changed:`, so the empty ref argparse accepts
+# (`--changed ""`, `--changed=`) is falsy, skipped `cmd_changed`, and fell
+# through to the FULL measurement `run()`. The evidence is which function was
+# called, never the exit code: the swallowed path also exits 2 (the empty
+# report's refusal, #1479), so `rc == 2` alone is green on the defect too.
+def test_changed_empty_ref_reaches_cmd_changed_and_never_the_run(monkeypatch):
+    run_calls, changed_calls = [], []
+    sentinel = 3  # an exit code no real path of main() produces
+
+    def fake_run():
+        run_calls.append(1)
+        return [], set()
+
+    def fake_cmd_changed(ref):
+        changed_calls.append(ref)
+        return sentinel
+
+    monkeypatch.setattr(sr, "run", fake_run)
+    monkeypatch.setattr(sr, "cmd_changed", fake_cmd_changed)
+
+    # the defect: an empty ref must reach cmd_changed and must not measure anything
+    for argv in (["--changed", ""], ["--changed="]):
+        run_calls.clear()
+        changed_calls.clear()
+        rc = sr.main(argv)
+        assert changed_calls == [""], f"{argv}: never reached cmd_changed"
+        assert run_calls == [], f"{argv}: started the full measurement run() instead"
+        assert rc == sentinel, f"{argv}: main() must return cmd_changed's exit code, got {rc}"
+
+    # a real ref still reaches cmd_changed with its value intact
+    run_calls.clear()
+    changed_calls.clear()
+    assert sr.main(["--changed", "HEAD~1"]) == sentinel
+    assert changed_calls == ["HEAD~1"], changed_calls
+    assert run_calls == [], run_calls
+
+    # with no --changed at all the measurement is still what runs -- and this
+    # is what shows the run recorder above can record
+    run_calls.clear()
+    changed_calls.clear()
+    assert sr.main([]) == 2
+    assert run_calls == [1] and changed_calls == [], (run_calls, changed_calls)
