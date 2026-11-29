@@ -1647,6 +1647,203 @@ def test_held_note_partial_i2s_is_no_verdict_not_pass(repo):
     assert "2026 of 3820" in r["children"][0]["reasons"][0]
 
 
+# ---- #2206: both UART RTL-replay consumers judge the record's own evidence ----
+# fpga/verify_uart_bridge.py analyze(): the counters its `clean` requires to be zero.
+# Restated here so these cases pin tools/trial.py to the producer, not to itself.
+ANALYZE_ERROR_COUNTERS = ("writes_bad", "frame_pred_bad", "frame_no_pred", "x_bad",
+                          "wire_mismatch", "swap", "width", "core_bad", "collisions",
+                          "busy_at_tick", "overrun", "overflow", "frames_no_sample",
+                          "ack_missing", "status_bad")
+ROLLING_ARCHIVE = REAL_ROOT / "fpga/reports/r2/play-digital/phrase-demo/verification.json"
+ROLLING_SPEC = {"interpret": "rolling_record", "fixtures": ["demo"]}
+LIVE_MIDI_RTL_SPEC = {"interpret": "live_midi_record", "id": "session-rtl",
+                      "fixtures": ["coverage", "alternates", "pressure", "sustained"]}
+HELD_NOTE_PASS = {"preset": "default", "note": 45, "legacy_image": False, "replay_status": 0,
+                  "i2s_peak_lsb": 12760, "min_peak_lsb": 1024, "verdict": "PASS",
+                  "periods": 3820, "periods_required": 3820, "truncation_control": {"caught": True}}
+
+
+def _written(d, rec, name):
+    d.mkdir(parents=True)
+    (d / name).write_text(json.dumps(rec))
+    return d
+
+
+def _archived(d, src, name, mutate):
+    """A committed checker record with `mutate` applied, under the name its
+    interpreter reads: no case can pass against a shape the checker never writes."""
+    rec = json.loads(src.read_text())
+    mutate(rec)
+    return _written(d, rec, name)
+
+
+def _rolling(d, mutate):
+    return trial.interpret_rolling_record(
+        ROLLING_SPEC, {"rc": 0},
+        _archived(d, ROLLING_ARCHIVE, "verification.json", mutate), "required")
+
+
+def _live_midi(d, mutate):
+    return trial.interpret_live_midi_record(
+        LIVE_MIDI_RTL_SPEC, {"rc": 0},
+        _archived(d, LIVE_MIDI_ARCHIVE, "verification.json", mutate), "required")
+
+
+def _replay_readers(tmp_path, mutate_each):
+    """Both RTL-replay readers, `mutate_each(record, fixture)` applied to each
+    one's own first fixture (demo / coverage)."""
+    return {"rolling": _rolling(tmp_path / "rolling",
+                                lambda rec: mutate_each(rec, "demo")),
+            "live_midi": _live_midi(tmp_path / "live_midi",
+                                    lambda rec: mutate_each(rec, "coverage"))}
+
+
+def _verdicts(results):
+    return {k: v["verdict"] for k, v in results.items()}
+
+
+def test_clean_committed_replay_records_pass_in_both_consumers(tmp_path):
+    """The baseline every case below starts from: the real records, exit 0."""
+    results = _replay_readers(tmp_path, lambda rec, fx: None)
+    assert _verdicts(results) == dict.fromkeys(results, trial.PASS), results
+
+
+@pytest.mark.parametrize("counter", ANALYZE_ERROR_COUNTERS)
+def test_rtl_replay_error_counter_is_fail_even_under_a_pass_summary(tmp_path, counter):
+    """[red on a54b7c74] The rolling reader judged 3 of analyze()'s 15 error
+    counters and the live-MIDI reader none, so x_bad=5 under a PASS summary
+    passed in both."""
+    results = _replay_readers(
+        tmp_path, lambda rec, fx: rec["rtl"][fx]["comparison"].update({counter: 5}))
+    for read, result in results.items():
+        assert result["verdict"] == trial.FAIL, (read, result)
+        assert f"'{counter}': 5" in result["reasons"][0], (read, result["reasons"])
+
+
+@pytest.mark.parametrize("counter,value", [("overrun", 1), ("x_bad", 5)])
+def test_rolling_honest_replay_fail_is_fail_not_demoted_to_no_verdict(tmp_path, counter, value):
+    """[red on a54b7c74] verify_rolling_playback honestly exits 1 on overrun=1;
+    the reader, blind to that counter, called the hardware failure NO VERDICT."""
+    def mutate(rec):
+        rec["rtl"]["demo"]["comparison"][counter] = value
+        rec["rtl"]["demo"]["state"] = "FAIL"
+        rec["state"] = "FAIL"
+    result = trial.interpret_rolling_record(
+        ROLLING_SPEC, {"rc": 1},
+        _archived(tmp_path / "r", ROLLING_ARCHIVE, "verification.json", mutate), "required")
+    assert result["verdict"] == trial.FAIL
+    assert f"'{counter}': {value}" in result["reasons"][0]
+
+
+def test_rolling_replay_marked_incomplete_is_no_verdict(tmp_path):
+    """[red on a54b7c74] replay_and_analyze writes state NO VERDICT when the
+    comparison is incomplete (duplicate period indices keep periods ==
+    required); the rolling reader, asking only for REFUSED, passed it."""
+    result = _rolling(tmp_path / "r", lambda rec: rec["rtl"]["demo"]["comparison"].update(
+        i2s_incomplete=True))
+    assert result["verdict"] == trial.NO_VERDICT
+    assert any("I2S coverage marked incomplete" in r for r in result["reasons"]), result["reasons"]
+
+
+@pytest.mark.parametrize("state", ["NO VERDICT", "REFUSED"])
+def test_rolling_replay_without_a_verdict_cannot_pass(tmp_path, state):
+    """[red on a54b7c74] A replay the producer left without a verdict (it did
+    not run) passed under a record that still summarized itself PASS."""
+    result = _rolling(tmp_path / "r", lambda rec: rec["rtl"]["demo"].update(
+        state=state, reason="the RTL replay did not run"))
+    assert result["verdict"] == trial.NO_VERDICT
+    assert any(state in r and "did not run" in r for r in result["reasons"]), result["reasons"]
+
+
+@pytest.mark.parametrize("read,sent", [("rolling", 511), ("live_midi", 404)])
+def test_rtl_replay_write_count_disagreement_is_fail(tmp_path, read, sent):
+    """[red on a54b7c74] 10 writes seen of 404 sent was a PASS in the live-MIDI
+    reader."""
+    result = _replay_readers(
+        tmp_path, lambda rec, fx: rec["rtl"][fx]["comparison"].update(writes_seen=10))[read]
+    assert result["verdict"] == trial.FAIL
+    assert f"'writes_seen/sent': '10/{sent}'" in result["reasons"][0], result["reasons"]
+
+
+@pytest.mark.parametrize("sent,seen", [(0, 0), (True, True), (-5, -5)],
+                         ids=["zero", "bool", "negative"])
+def test_rtl_replay_that_sent_no_writes_is_no_verdict(tmp_path, sent, seen):
+    """[red on a54b7c74] A replay that sent nothing compared nothing. The
+    live-MIDI reader never read writes_sent; `True` and -5 are truthy for both."""
+    results = _replay_readers(tmp_path, lambda rec, fx: rec["rtl"][fx]["comparison"].update(
+        writes_sent=sent, writes_seen=seen))
+    for read, result in results.items():
+        assert result["verdict"] == trial.NO_VERDICT, (read, result)
+        assert any("sent no writes" in r for r in result["reasons"]), (read, result["reasons"])
+
+
+def test_live_midi_records_each_replay_for_compare(tmp_path):
+    """[red on a54b7c74] trial.compare() diffs each child's metrics; the live-MIDI
+    reader dropped every RTL replay's, so cross-run RTL drift was invisible."""
+    def receipt(result):
+        return {"trial": {"id": "T-LIVE-MIDI", "criterion_version": 1, "mode": "rtl",
+                          "candidate": None},
+                "identities": {"dag_fingerprint": {"covers_sha256": {}},
+                               "checkers_sha256": {}},
+                "verdict": result["verdict"],
+                "children": [dict(result, id="session-rtl")], "controls": []}
+    a = _live_midi(tmp_path / "a", lambda rec: None)
+    assert set(a["metrics"]) == set(LIVE_MIDI_RTL_SPEC["fixtures"]) | {"latency_sustained"}
+    assert a["metrics"]["coverage"]["writes_sent"] == 404
+    assert not [d for d in trial.compare(receipt(a), receipt(a)) if "metrics" in d]
+
+    def moved(rec):
+        comp = rec["rtl"]["coverage"]["comparison"]
+        comp["worst_strobe_cycle"] += 1
+    b = _live_midi(tmp_path / "b", moved)
+    assert any(d.startswith("session-rtl.metrics") for d in trial.compare(receipt(a), receipt(b)))
+
+
+def _period_interpreters(tmp_path, label, counts):
+    """Each I2S-period reader on its OWN checker's record. `counts` is (periods,
+    periods_required) to write, or None to leave the record as committed."""
+    d = tmp_path / label
+    rec = copy.deepcopy(REAL_DEADLINE)
+    held = dict(HELD_NOTE_PASS)
+    if counts:
+        rec["facts"].update(periods=counts[0], periods_required=counts[1])
+        held.update(periods=counts[0], periods_required=counts[1])
+    (d / "held" / "default").mkdir(parents=True)
+    (d / "held" / "default" / "uart_i2s.txt").write_text("0 12760 12760\n")
+    (d / "held" / "held_note_audible.json").write_text(json.dumps(held))
+
+    def swapped(src, fixture, name):
+        def mutate(rec_):
+            if counts:
+                rec_["rtl"][fixture]["comparison"].update(
+                    periods=counts[0], periods_required=counts[1])
+        return _archived(d / name, src, "verification.json", mutate)
+    return {"deadline": trial.interpret_deadline_record(
+                {}, {"rc": 0}, _written(d / "deadline", rec, "record.json"), "required"),
+            "rolling": trial.interpret_rolling_record(
+                ROLLING_SPEC, {"rc": 0},
+                swapped(ROLLING_ARCHIVE, "demo", "rolling"), "required"),
+            "held_note": trial.interpret_held_note_record({}, {"rc": 0}, d / "held", "required"),
+            "live_midi": trial.interpret_live_midi_record(
+                LIVE_MIDI_RTL_SPEC, {"rc": 0},
+                swapped(LIVE_MIDI_ARCHIVE, "coverage", "live_midi"), "required")}
+
+
+def test_each_period_reader_passes_its_own_clean_record(tmp_path):
+    """The control for the case below: the same fixtures, the records' own counts."""
+    results = _period_interpreters(tmp_path, "clean", None)
+    assert _verdicts(results) == dict.fromkeys(results, trial.PASS), results
+
+
+@pytest.mark.parametrize("periods,required", [(True, 1), (-5, -5), (1.5, 1.5)],
+                         ids=["bool", "negative", "float"])
+def test_i2s_period_counts_must_be_real_positive_integers(tmp_path, periods, required):
+    """[red on a54b7c74] `isinstance(True, int)` holds and `True == 1`; -5 is
+    truthy; 1.5 == 1.5. The four period readers certified PASS on each."""
+    results = _period_interpreters(tmp_path, f"{periods!r}", (periods, required))
+    assert _verdicts(results) == dict.fromkeys(results, trial.NO_VERDICT), results
+
+
 # ---- #313: per-child RTL reuse in the receipt, validated by check-receipt ---------
 def _reusing_rolling(rtl_run):
     rec = _r1_rolling({"sender": "tree", "target": "tree"})

@@ -106,10 +106,8 @@ def rtl_reuse_report(spec: dict, rtl: dict, names) -> tuple:
     for name in names:
         rr = (rtl or {}).get(name)
         if rr is None:
-            # absent: the rolling interpreter gaps a missing fixture ("no RTL
-            # replay recorded for ..."); the live-MIDI one passes only the
-            # replays the record holds, and live_midi_record gaps a missing
-            # fixture the same way
+            # absent: _interpret_rtl_replays gaps a missing fixture ("no RTL
+            # replay recorded for ...") in both readers, so nothing to report here
             continue
         r = rr.get("rtl_run")
         if not isinstance(r, dict) or not isinstance(r.get("reused"), bool):
@@ -232,6 +230,13 @@ def _load_json(path: pathlib.Path):
         return None, f"the checker's record {path.name} is unreadable: {exc}"
 
 
+def _pos_int(v) -> bool:
+    """A count that can be complete: an int > 0. `isinstance(True, int)` holds and
+    `True == 1`, and -5 is truthy, so a bare int test or a bare truthiness test
+    admits both (#2206)."""
+    return isinstance(v, int) and not isinstance(v, bool) and v > 0
+
+
 def interpret_deadline_record(spec, run, out, role):
     """rtl-sketch/verify_deadline.py --json: status PASS/FAIL/REFUSED, facts,
     schedule. Its own convention: 0 PASS, 1 FAIL, 2 REFUSED; under
@@ -258,11 +263,11 @@ def interpret_deadline_record(spec, run, out, role):
         return _result(NO_VERDICT, ["checker REFUSED: " + _format_reasons(rec.get("reasons") or [])],
                        metrics=metrics, **cov, caught=False if role == "control" else None)
     gaps = []
-    if not required:
+    if not _pos_int(required):
         gaps.append(f"no I2S period was required ({required!r}): nothing was compared")
-    elif periods != required:
+    elif not _pos_int(periods) or periods != required:
         gaps.append(f"I2S coverage {periods} of {required} required periods")
-    if required and (facts.get("periods_decoded") or 0) < required:
+    if _pos_int(required) and (facts.get("periods_decoded") or 0) < required:
         gaps.append(f"only {facts.get('periods_decoded')} I2S periods decoded of {required}")
     if not sched.get("frames"):
         gaps.append("the schedule trace holds no frames")
@@ -320,6 +325,72 @@ def interpret_bound_text(spec, run, out, role):
     return _result(verdict, detail, metrics={"tokens": tokens}, **cov)
 
 
+# fpga/verify_uart_bridge.py analyze(): `clean` requires each of these to be zero.
+# Restated because tools/trial.py stays stdlib + tools/-only (no fpga/ import).
+_RTL_BAD_KEYS = ("writes_bad", "frame_pred_bad", "frame_no_pred", "x_bad", "wire_mismatch",
+                 "swap", "width", "core_bad", "collisions", "busy_at_tick", "overrun",
+                 "overflow", "frames_no_sample", "ack_missing", "status_bad")
+_RTL_REPLAY_METRICS = ("periods", "periods_required", "writes_sent", "writes_seen",
+                       "worst_strobe_cycle") + _RTL_BAD_KEYS
+
+
+def _interpret_rtl_replays(rtl, fixtures, metrics, gaps, missed, fails, *, require_due_control):
+    """The one consumer of the `replay_and_analyze` records
+    (fpga/verify_rolling_playback.py) that verify_rolling_playback.py and
+    verify_live_midi.py both write under `rtl`. Each named replay must have
+    compared exactly the periods the stimulus requires, sent and seen the same
+    positive number of writes, and reported no error counter; a replay that
+    says FAIL itself is a fail, one that says anything but PASS or FAIL is a
+    gap. Appends to `gaps` (NO VERDICT), `missed` (a control the replay did not
+    catch) and `fails`, and records `metrics[fixture]`, which trial.compare
+    diffs across runs. Returns ({fixture: periods compared}, {fixture: periods
+    required}) for the coverage block. `require_due_control`: the rolling
+    producer runs a due+1 control per replay (`rr["control"]`); live MIDI runs
+    separate `control-*` replays instead. An absent error counter is not an
+    error: analyze() sets all fifteen before its only clean return, and its
+    early returns are never clean, so such a replay says FAIL or NO VERDICT."""
+    periods, required = {}, {}
+    for fx in fixtures:
+        rr = (rtl or {}).get(fx)
+        if rr is None:
+            gaps.append(f"no RTL replay recorded for {fx}")
+            continue
+        comp = rr.get("comparison") or {}
+        periods[fx], required[fx] = comp.get("periods"), comp.get("periods_required")
+        # #300 review: the required count is derived from the stimulus by the
+        # comparison itself; anything but exactly that many is incomplete
+        if not _pos_int(comp.get("periods_required")):
+            gaps.append(f"RTL replay {fx} states no stimulus-derived required period count")
+        elif comp.get("periods") != comp["periods_required"]:
+            gaps.append(f"RTL replay {fx} I2S coverage {comp.get('periods')} of "
+                        f"{comp['periods_required']} required periods")
+        if comp.get("i2s_incomplete"):
+            gaps.append(f"RTL replay {fx} I2S coverage marked incomplete")
+        if not (rr.get("truncation_control") or {}).get("caught"):
+            missed.append(f"RTL truncation control for {fx} not caught")
+        metrics[fx] = {k: comp.get(k) for k in _RTL_REPLAY_METRICS}
+        state = rr.get("state")
+        if state not in (PASS, FAIL):
+            gaps.append(f"RTL replay {fx} {state}: {rr.get('reason')}")
+            continue
+        if not _pos_int(comp.get("periods")):
+            gaps.append(f"RTL replay {fx} compared {comp.get('periods')!r} I2S periods")
+            continue
+        if not _pos_int(comp.get("writes_sent")):
+            gaps.append(f"RTL replay {fx} sent no writes")
+            continue
+        bad = {k: comp[k] for k in _RTL_BAD_KEYS if comp.get(k)}
+        if comp.get("writes_seen") != comp.get("writes_sent"):
+            bad["writes_seen/sent"] = f"{comp.get('writes_seen')}/{comp.get('writes_sent')}"
+        if bad:
+            fails.append(f"RTL replay {fx}: {bad}")
+        elif state == FAIL:
+            fails.append(f"RTL replay {fx}: {rr.get('detail')}")
+        if require_due_control and not (rr.get("control") or {}).get("caught"):
+            missed.append(f"RTL control due+1 for {fx} not caught")
+    return periods, required
+
+
 def interpret_rolling_record(spec, run, out, role):
     """fpga/verify_rolling_playback.py writes <outdir>/verification.json. Its own
     `state` folds a missed CONTROL into FAIL; this separates a failing candidate
@@ -359,44 +430,8 @@ def interpret_rolling_record(spec, run, out, role):
     has_fixtures = _valid_replay_fixtures(fixtures)
     fixture_list = fixtures if has_fixtures else []
     metrics = {}
-    periods, required_p = {}, {}
-    for fx in fixture_list:
-        rr = (rec.get("rtl") or {}).get(fx)
-        if rr is None:
-            gaps.append(f"no RTL replay recorded for {fx}")
-            continue
-        comp = rr.get("comparison") or {}
-        periods[fx] = comp.get("periods")
-        required_p[fx] = comp.get("periods_required")
-        # #300 review: the required count is derived from the stimulus by the
-        # comparison itself; anything but exactly that many is incomplete
-        if not isinstance(comp.get("periods_required"), int) or not comp["periods_required"]:
-            gaps.append(f"RTL replay {fx} states no stimulus-derived required period count")
-        elif comp.get("periods") != comp["periods_required"]:
-            gaps.append(f"RTL replay {fx} I2S coverage {comp.get('periods')} of "
-                        f"{comp['periods_required']} required periods")
-        if not (rr.get("truncation_control") or {}).get("caught"):
-            missed.append(f"RTL truncation control for {fx} not caught")
-        metrics[fx] = {k: comp.get(k) for k in ("periods", "periods_required", "writes_sent", "writes_seen",
-                                                "frame_pred_bad", "wire_mismatch", "overrun",
-                                                "worst_strobe_cycle")}
-        if rr.get("state") == "REFUSED":
-            gaps.append(f"RTL replay {fx} REFUSED: {rr.get('reason')}")
-            continue
-        if not comp.get("periods"):
-            gaps.append(f"RTL replay {fx} compared {comp.get('periods')!r} I2S periods")
-            continue
-        if not comp.get("writes_sent"):
-            gaps.append(f"RTL replay {fx} sent no writes")
-            continue
-        bad = {k: comp.get(k) for k in ("wire_mismatch", "frame_pred_bad", "writes_bad")
-               if comp.get(k)}
-        if comp.get("writes_seen") != comp.get("writes_sent"):
-            bad["writes_seen/sent"] = f"{comp.get('writes_seen')}/{comp.get('writes_sent')}"
-        if bad:
-            fails.append(f"RTL replay {fx}: {bad}")
-        if not (rr.get("control") or {}).get("caught"):
-            missed.append(f"RTL control due+1 for {fx} not caught")
+    periods, required_p = _interpret_rtl_replays(rec.get("rtl"), fixture_list, metrics,
+                                                 gaps, missed, fails, require_due_control=True)
     reuse, rgaps = rtl_reuse_report(spec, rec.get("rtl"), fixture_list)
     gaps += rgaps
     if reuse:
@@ -462,7 +497,7 @@ def interpret_held_note_record(spec, run, out, role):
     cov = dict(expected={"i2s_periods": req}, observed={"i2s_periods": rec.get("periods"),
                                                         "decoded_i2s_samples": samples})
     metrics.update(periods=rec.get("periods"), periods_required=req)
-    if not isinstance(req, int) or not req or rec.get("periods") != req:
+    if not _pos_int(req) or not _pos_int(rec.get("periods")) or rec.get("periods") != req:
         return _result(NO_VERDICT, [f"I2S coverage {rec.get('periods')} of {req!r} required "
                                     "periods: incomplete evidence"], metrics=metrics,
                        caught=nv_caught, **cov)
@@ -546,26 +581,9 @@ def interpret_live_midi_record(spec, run, out, role):
         missed.append("the record holds no controls")
     metrics = {"latency_sustained": {k: lat.get(k) for k in ("n", "p50_ms", "p95_ms",
                                                             "p99_ms", "max_ms")}}
-    periods, required_p = {}, {}
-    for sc in spec.get("fixtures", []):
-        rr = (rec.get("rtl") or {}).get(sc)
-        if rr is None:
-            gaps.append(f"no RTL replay recorded for {sc}")
-            continue
-        comp = rr.get("comparison") or {}
-        periods[sc] = comp.get("periods")
-        required_p[sc] = comp.get("periods_required")
-        if comp.get("periods") and comp.get("periods") != comp.get("periods_required"):
-            gaps.append(f"RTL replay {sc} I2S coverage {comp.get('periods')} of "
-                        f"{comp.get('periods_required')!r} required periods")
-        if not (rr.get("truncation_control") or {}).get("caught"):
-            missed.append(f"RTL truncation control for {sc} not caught")
-        if not comp.get("periods"):
-            gaps.append(f"RTL replay {sc} compared {comp.get('periods')!r} I2S periods")
-        elif rr.get("state") == "FAIL":
-            fails.append(f"RTL replay {sc}: {rr.get('detail')}")
-        elif rr.get("state") != "PASS":
-            gaps.append(f"RTL replay {sc}: {rr.get('state')} {rr.get('reason')}")
+    periods, required_p = _interpret_rtl_replays(rec.get("rtl"), spec.get("fixtures", []),
+                                                 metrics, gaps, missed, fails,
+                                                 require_due_control=False)
     for name, rr in (rec.get("rtl") or {}).items():
         if name.startswith("control-") and not rr.get("caught_by_i2s"):
             missed.append(f"RTL {name} not caught by the I2S comparison")
