@@ -164,7 +164,7 @@ def test_census_reconciles_against_known_tier3_set():
     table = ROOT / "docs/tier3-empty-records.md"
     assert table.is_file(), "missing tier-3 disposition table"
     paths = re.findall(r"^\| `([^`]+\.py)` · ", table.read_text(), re.M)
-    assert len(paths) == len(set(paths)) == 48, "expected one disposition per audited path"
+    assert len(paths) == len(set(paths)) == 51, "expected one disposition per audited path"
     historical = "fpga/testdata/mutate_pnr_report.py"  # 'if bad:' became 'if survivors:'
     current = non_gated | {path for path, _ in tests}
     assert historical not in current
@@ -300,6 +300,50 @@ def test_unreachable_refusals_and_constant_populations_hold(tmp_path, monkeypatc
     # tools/check_m1a_selection.py: straight-line check() over committed records
     import check_m1a_selection as cms
     assert cms.main([]) == 0
+
+    # tools/check_worklog_18.py: day-header refusal on empty file + 18 constant NUMBERS
+    import check_worklog_18 as cw18
+    assert len(cw18.NUMBERS) == 18
+    empty_wl = tmp_path / "empty_worklog.md"
+    empty_wl.write_text("")
+    assert cw18.main([str(empty_wl)]) == 2
+    header_wl = tmp_path / "header_worklog.md"
+    header_wl.write_text(f"### {cw18.SECTION}\n")
+    assert cw18.main([str(header_wl)]) == 1
+    assert len(cw18.verdicts(cw18.scan(header_wl.read_text()))) == 18
+
+    # tools/ci_verify_fast_timing.py: empty/zero/short windows refuse with exit 2
+    import dataclasses
+    import ci_verify_fast_timing as cvft
+    empty_snap = tmp_path / "empty_timing.json"
+    empty_snap.write_text("[]")
+    assert cvft.main(["--offline", str(empty_snap), "--require-clean"]) == cvft.REFUSED
+    assert cvft.main(["--offline", str(empty_snap), "--require-clean", "--window", "0"]) == cvft.REFUSED
+    one_rec = cvft.JobTiming(
+        run_id=1, attempt=1, event="push", branch="main", sha="deadbeef",
+        created_at="2026-11-28T00:00:00Z", conclusion="success", runner_name="ubuntu",
+        started_at="2026-11-28T00:00:00Z", completed_at="2026-11-28T00:00:10Z",
+        gate_secs=10.0, table=True, overlap_runs=0, error=None, job_id=1,
+        units=[cvft.UnitTiming(slug=cvft.BATCH, state="PASS", rc=0, secs=5.0,
+                               censored=False, n_files=1)],
+    )
+    short_snap = tmp_path / "short_timing.json"
+    short_snap.write_text(json.dumps([dataclasses.asdict(one_rec)]))
+    assert cvft.main(["--offline", str(short_snap), "--require-clean", "--window", "2"]) == cvft.REFUSED
+
+    # tools/cymbal_band_balance.py: empty/short curves refuse before _first_non_finite;
+    # figure_tone_term and properties iterate fixed module constants
+    import cymbal_band_balance as cbb
+    assert len(cbb.FIGURE_TERM_FIELDS) == 5
+    assert len(cbb.BANDS) == 3
+    with pytest.raises(cbb.Refused, match="absent"):
+        cbb.filter_record(tmp_path / "no-such-fig4.json")
+    short_fig4 = tmp_path / "short_fig4.json"
+    short_fig4.write_text(json.dumps({
+        "curves": {k: {"hz": [], "db": []} for k in ("Hbp1", "Hbp2", "Hh1", "Hh2", "Hh3")}
+    }))
+    with pytest.raises(cbb.Refused, match="too few"):
+        cbb.filter_record(short_fig4)
 
     # tools/cymbal_tone_render.py: owned_addresses_check iterates constant 16 SOUND_NAMES
     import cymbal_tone_render as ctr
