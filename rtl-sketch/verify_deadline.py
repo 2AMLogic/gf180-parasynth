@@ -952,10 +952,10 @@ def run_arty(*, inject, outdir, rtl_dir=None, pulse2x=False):
 
 
 def evaluate_arty(run, regs):
-    """Judge one Arty-wrapper capture: fpga/verify_uart_bridge.py's own contract
-    and model comparison, plus the completeness it does not check -- every
-    period of the model interval it compares must have been decoded, once, in
-    order."""
+    """Judge one Arty-wrapper capture: fpga/verify_uart_bridge.py's own contract,
+    model comparison and (#300) I2S completeness -- every period of the model
+    interval it compares decoded once, in order -- with every counter the bench
+    counts carried through to the verdict."""
     import verify_uart_bridge as vub
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
@@ -966,35 +966,27 @@ def evaluate_arty(run, regs):
                uart_detail=detail, evidence=[])
     for k in ("busy_at_tick", "overrun", "overflow", "frames_no_sample", "worst_strobe_cycle",
               "wire_mismatch", "swap", "width", "writes_bad", "frame_pred_bad", "frame_no_pred",
-              "collisions", "periods", "writes_seen", "writes_sent", "core_bad"):
+              "collisions", "x_bad", "ack_missing", "status_bad",
+              "periods", "writes_seen", "writes_sent", "core_bad"):
         res[k] = comp.get(k)
     rows, problems = read_sched(res["sched"]) if os.path.exists(res["sched"]) \
         else ([], [f"no schedule record at {res['sched']}"])
     res["sched_rows"], res["evidence"] = rows, list(problems)
-    # the interval analyze() compares, re-derived from the same contract it uses
-    segs = [(int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4)))
-            for m in vub.RE_SEG.finditer("\n".join(run["report"]))]
-    if len(segs) != 1 or run["reset_frames"]:
-        res["evidence"].append(f"expected one segment and no reset, got {len(segs)} / {run['reset_frames']}")
+    # the capture must be the one-segment, no-reset run this scenario plans
+    segments = len(vub.RE_SEG.findall("\n".join(run["report"])))
+    if segments != 1 or run["reset_frames"]:
+        res["evidence"].append(f"expected one segment and no reset, got {segments} / {run['reset_frames']}")
         return res
-    items = [it for body in run["bodies"] for it in body]
-    rows_flat = [r for rows_ in run["planned"] for r in rows_]
-    expected = vub.expected_execution(items, rows_flat)
-    origin = segs[0][1] >> 8
-    n = max(e[0] - origin for e in expected) + run.get("model_tail", 600)
-    p0 = segs[0][2]
-    i2s = vub._rows(run["files"]["i2s"]) if os.path.exists(run["files"]["i2s"]) else []
-    try:
-        idx = [int(r[0]) for r in i2s]
-    except (ValueError, IndexError):
-        idx = []
-        res["evidence"].append("an I2S row is malformed or undefined")
-    res["evidence"] += i2s_completeness(idx, p0 + n)
-    if comp.get("periods") != n:
-        res["evidence"].append(f"{comp.get('periods')} periods compared, {n} required")
-    if len(rows) < len(idx):
-        res["evidence"].append(f"schedule trace has {len(rows)} frames for {len(idx)} decoded periods")
-    res.update(periods_required=n, periods_decoded=len(idx), coverage=None)
+    # analyze() judges the completeness itself: the periods it compared against
+    # the ones the stimulus requires, and whether every one of them was decoded
+    if comp.get("i2s_incomplete"):
+        res["evidence"].append(f"I2S coverage incomplete: {comp.get('periods')} of "
+                               f"{comp.get('periods_required')} required periods compared")
+    if len(rows) < (comp.get("periods") or 0):
+        res["evidence"].append(f"schedule trace has {len(rows)} frames for "
+                               f"{comp.get('periods')} compared periods")
+    res.update(periods_required=comp.get("periods_required"), periods_decoded=comp.get("periods"),
+               coverage=None)
     return res
 
 
@@ -1017,7 +1009,7 @@ def arty_run_from_capture(outdir, inject=None):
     return dict(outdir=outdir, items=items, bodies=bodies, planned=planned,
                 reset_frames=reset_frames, report=report, files=files,
                 scenario="deadline-arty", inject=inject,
-                defines=["VOICE_OSC_2X", "VOICE_FILTER_2X"]), regs
+                defines=vub.config_defines()), regs
 
 
 # ---- verdict ---------------------------------------------------------------------
@@ -1051,7 +1043,7 @@ def verdict(res, sched, go_cycle, claim_min=100):
         reasons.append(f"{sched['writes_in_compute']} write(s) during computation, "
                        f"{sched['frames_with_write_after_go']} frame(s) with a write at/after go")
     for k in ("overflow", "wire_mismatch", "swap", "width", "writes_bad", "frame_pred_bad",
-              "frame_no_pred", "collisions", "core_bad"):
+              "frame_no_pred", "collisions", "core_bad", "x_bad", "ack_missing", "status_bad"):
         if res.get(k):
             reasons.append(f"{k} {res[k]}")
     if res.get("writes_seen") is not None and res.get("writes_sent") is not None \
@@ -1212,10 +1204,10 @@ def analyse_capture(d, record, a):
         return hashlib.sha256(open(f, "rb").read()).hexdigest()
     if a.scenario == "arty-uart":
         import verify_uart_bridge as vub
-        run, regs = arty_run_from_capture(d, a.inject)
-        if run is None:
-            print(f"verify_deadline: REFUSED -- {d}/uart_cmds.txt is not this scenario's plan"); return None
         with vub.with_config(PULSE2X=int(a.pulse2x)):     # the capture's own configuration
+            run, regs = arty_run_from_capture(d, a.inject)
+            if run is None:
+                print(f"verify_deadline: REFUSED -- {d}/uart_cmds.txt is not this scenario's plan"); return None
             res = evaluate_arty(run, regs)
         names = ["uart_cmds.txt", "transcript.txt", "uart_i2s.txt", "uart_wrs.txt", "uart_wrs.txt.sched",
                  "uart_txd.txt", "uart_samp.txt"]

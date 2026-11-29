@@ -101,6 +101,55 @@ def tcl_script(directory, paths, constraints=XDC, config=CONFIG, top="arty_a7_to
         "write_bitstream -force " + tcl_word(directory / "arty.bit"), "exit", ""])
 
 
+# The counters a verification record's `comparison` must report as integer 0.
+# CORE: every record, the pre-UART SPI ones included. UART: only a record that
+# names a scenario or carries any of them -- an SPI record has no bridge to
+# count and is not re-judged by a key it never had.
+CORE_ZERO_FIELDS = ("wire_mismatch", "swap", "width", "core_bad", "writes_bad",
+                   "frame_pred_bad", "frame_no_pred", "busy_at_tick", "overrun",
+                   "overflow", "frames_no_sample")
+UART_ZERO_FIELDS = ("x_bad", "collisions", "ack_missing", "status_bad")
+
+
+def _is_int(v):
+    # bool is an int subclass: True == 1 and False == 0 satisfy every count and
+    # bound below, so a JSON true/false where a counter belongs is a defect
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def comparison_problems(comparison, *, require_uart=False):
+    """Why a verification record's `comparison` is not a complete, passing
+    numerical comparison, one string per defect; [] when it is. The ONE
+    contract every reader applies: this gate (validate_verification) and
+    fpga/verify_uart_bridge.py's own verdict (analyze)."""
+    get = comparison.get
+    problems = []
+    require_uart = bool(require_uart or get("scenario")
+                        or any(k in comparison for k in UART_ZERO_FIELDS))
+    for k in CORE_ZERO_FIELDS + (UART_ZERO_FIELDS if require_uart else ()):
+        if not (_is_int(get(k)) and get(k) == 0):
+            problems.append(f"{k} is {get(k)!r}, not integer 0")
+    if not (_is_int(get("periods")) and get("periods") >= 1):
+        problems.append(f"periods is {get('periods')!r}, not an integer >= 1")
+    if not (_is_int(get("writes_seen")) and get("writes_seen") >= 1):
+        problems.append(f"writes_seen is {get('writes_seen')!r}, not an integer >= 1")
+    if not (_is_int(get("writes_sent")) and get("writes_sent") == get("writes_seen")):
+        problems.append(f"writes_sent is {get('writes_sent')!r}, not writes_seen "
+                        f"{get('writes_seen')!r}")
+    if not (_is_int(get("worst_strobe_cycle")) and 0 < get("worst_strobe_cycle") < 256):
+        problems.append(f"worst_strobe_cycle is {get('worst_strobe_cycle')!r}, "
+                        f"not an integer in 1..255")
+    if "i2s_incomplete" in comparison or "periods_required" in comparison:
+        # #300: a record carrying the completeness check must be complete, and
+        # carrying half of it is not a pass either
+        if get("i2s_incomplete") is not False:
+            problems.append(f"i2s_incomplete is {get('i2s_incomplete')!r}, not False")
+        if not (_is_int(get("periods_required")) and get("periods") == get("periods_required")):
+            problems.append(f"periods_required is {get('periods_required')!r}, not the "
+                            f"{get('periods')!r} periods compared")
+    return problems
+
+
 def validate_verification(path, paths, config=CONFIG):
     try:
         record = json.loads(path.read_text())
@@ -110,14 +159,10 @@ def validate_verification(path, paths, config=CONFIG):
             or record.get("inject") is not None or record.get("configuration") != config):
         raise ValueError("verification must be a clean pass of the selected configuration")
     comparison = record.get("comparison", {})
-    zero_fields = ("wire_mismatch", "swap", "width", "core_bad", "writes_bad",
-                   "frame_pred_bad", "frame_no_pred", "busy_at_tick", "overrun",
-                   "overflow", "frames_no_sample")
-    if (any(comparison.get(k) != 0 for k in zero_fields)
-            or comparison.get("periods", 0) < 1 or comparison.get("writes_seen", 0) < 1
-            or comparison.get("writes_seen") != comparison.get("writes_sent")
-            or not 0 < comparison.get("worst_strobe_cycle", 256) < 256):
-        raise ValueError("verification has no complete, passing numerical comparison")
+    problems = comparison_problems(comparison, require_uart=bool(record.get("scenario")))
+    if problems:
+        raise ValueError("verification has no complete, passing numerical comparison: "
+                         + "; ".join(problems))
     for source in paths:
         key = str(source.relative_to(ROOT)) if source.is_relative_to(ROOT) else str(source)
         if record.get("source_sha256", {}).get(key) != sha(source):
