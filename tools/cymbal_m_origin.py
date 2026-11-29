@@ -251,6 +251,14 @@ def measured_energies(result: dict) -> dict:
             if "bands" not in m:
                 continue
             e = {b: m["bands"][b]["energy_j"] for b in BANDS}
+            # `json.loads` admits a NaN literal, and min() drops one that is not
+            # first: without this the row passes the floor below and enters the
+            # gap as nan, with one 808 silently gone from the count (#2086).
+            if not all(math.isfinite(v) for v in e.values()):
+                raise Refused(
+                    f"{wname}/{label}: a band energy is not a finite number ("
+                    + ", ".join(f"{b}={v}" for b, v in e.items())
+                    + "); the row cannot enter the gap")
             if min(e.values()) <= 0:
                 continue
             rows[label] = {f"{n}_re_{REF}": round(10 * math.log10(e[n] / e[REF]), 3)

@@ -1024,10 +1024,32 @@ _POPULATION_CALLS = ("list", "abs", "float")
 
 #: Functions the name filter misses whose max() / min() still decides a number
 #: that ships. `(file, qualified name, why it is verdict-shaped)`.
+#:
+#: THE COVERAGE DECISION (#2086), recorded here because this tuple IS the
+#: policy. The gate visits a function that is named for a verdict or
+#: registered; a function that REFUSES but is neither is counted under NOT
+#: GATED and not triaged. The alternative -- visiting every refusing function
+#: (`vacuous_guard_audit.is_verdict_shaped`) -- was measured on origin/main @
+#: c4fd3043 with this tuple holding `rebalance` alone, same roots, same
+#: exclusions, same call predicate (`policy_counts` prints it on every run):
+#: 204 more sites in 79 functions would enter scope, every one UNTRIAGED, so
+#: `--aggregates --check` and `make verify` would go red until someone had
+#: read all 204. Registering the two producers whose numbers reach a shipped
+#: verdict instead gates their sites and leaves 201 sites in 77 functions
+#: counted, not hidden. What would reopen the choice: a NOT GATED function
+#: shown to feed a record, a scorecard or a refusal's text -- register it
+#: here, as `measured_energies` and `truncation_control` are below.
 AGGREGATE_REGISTRY = (
     ("tools/cymbal_band_balance.py", "rebalance",
      "its min() is the anchor every band of the ablation is scaled by, and "
      "nothing in the name says so"),
+    ("tools/cymbal_m_origin.py", "measured_energies",
+     "its min() decides which low-tail rows feed `gap()`'s headline -- the 808 "
+     "count above the chain's bound and the median gap -- and the name says "
+     "neither verdict nor property (#2086)"),
+    ("tools/werner_fig9.py", "truncation_control",
+     "its max() is `worst_error_db`, the number `check()`'s property 6 passes "
+     "or fails on; the filter visits `check` and not the producer (#2086)"),
 )
 
 
@@ -1078,11 +1100,17 @@ class Aggregate(NamedTuple):
 
 
 def aggregate_sites(sources: dict[str, str],
-                    roots: tuple = AGGREGATE_ROOTS) -> tuple[list[Aggregate], list[str]]:
+                    roots: tuple = AGGREGATE_ROOTS,
+                    every_function: bool = False) -> tuple[list[Aggregate], list[str]]:
     """Every builtin max() / min() with a non-literal argument in a function
     under `roots` that is named for a verdict, registered, or refuses -- and
     the files that did not parse. Only the first two kinds are in scope; the
-    third is counted so the name filter's blind spot is a number."""
+    third is counted so the name filter's blind spot is a number.
+
+    `every_function=True` also walks the functions that are none of the
+    three (`named == "neither"`). The gate never asks for them; `policy_counts`
+    does, so that "how many sites does the name filter never see" is counted
+    by the same walk that gates rather than estimated beside it."""
     sites: list[tuple] = []
     unparsed: list[str] = []
     registered = {(path, func) for path, func, _why in AGGREGATE_REGISTRY}
@@ -1104,6 +1132,8 @@ def aggregate_sites(sources: dict[str, str],
             elif any(vga._is_refusal_stmt(n) or isinstance(n, ast.Raise)
                      for n in vga._own_nodes(fn.node)):
                 named = "refuses"
+            elif every_function:
+                named = "neither"
             else:
                 continue
             for n in vga._own_nodes(fn.node):
@@ -1165,6 +1195,20 @@ AGGREGATE_VERDICTS: dict[tuple, tuple] = {
             "Measured without the guard: a NaN SHORT level left `common_scale_db` at -8.88 for -35.38 "
             "and came back as NaN."),
            control='tools/test_cymbal_band_balance.py::test_the_ablation_refuses_a_non_finite_level_or_gap_before_min_drops_it'),
+    ('tools/cymbal_m_origin.py', 'min', 'measured_energies', 'min(e.values())'):
+        _v(REACHABLE,
+            ("the eligibility floor under `gap()`'s headline. `main()` hands the low-tail result "
+             "over with its own `json.loads` (L421), which admits a NaN literal, and nothing "
+             "between it and this call asserts finiteness. Measured on the committed file (2.0 s "
+             "window): a NaN in CY0010's M energy -- first of `e.values()` -- made the floor False "
+             "rather than skipping the row, so it entered with `M_re_Ln = nan`; in Mn or Ln it was "
+             "dropped and the row entered the same way. `gap()` then read `gap_median_db = nan`, "
+             "`gap_min_db = nan` and `n_808_above_bound = 19` for 20: one 808 silently gone from the "
+             "count the bound is argued with. A NaN in `shipped` reached the printed `ours:` line. "
+             "Repaired here, refused before the floor (#2086); #2081's reader repair is in "
+             "`cymbal_low_tail` and does not pass through this `json.loads`."),
+            control='tools/test_cymbal_m_origin.py::'
+                   'test_measured_energies_refuses_a_non_finite_band_energy_before_min_drops_it'),
     ('tools/cymbal_tone_render.py', 'max', 'verdict', 'max(abs(v) for v in d_hed.values())'):
         _v(REACHABLE,
            ("the EDT half of the `d_hml` entry: `d_hed` is a ratio of ours to "
@@ -1576,6 +1620,20 @@ AGGREGATE_VERDICTS: dict[tuple, tuple] = {
            ("computed in process: `truncation_control()`'s per-point error (L504). This call only "
             "chooses the point named in the detail text; the verdict is `worst_error_db` (L637), "
             "taken in a function the name filter does not visit.")),
+    ('tools/werner_fig9.py', 'max', 'truncation_control', 'max(abs(r["error_db"]) for r in rows)'):
+        _v(UNREACHABLE,
+            ("`worst_error_db`, which `check()`'s property 6 compares with `TRUNCATION_TOL_DB` (L637); "
+             "registered because the filter visits `check` and not this producer. Measured on the "
+             "committed evidence (`from_artifact`, a json.loads): every entrance to a NaN `error_db` "
+             "is closed before the call. A NaN in the dB curve, first or not, is handed on by "
+             "`db.max()` (L482), so `keep` is empty and L483 refuses for want of points; a NaN in "
+             "the frequency axis makes the fit's lower bound `hz.min() * 0.2` a NaN "
+             "(werner_fig4.py:702) and `least_squares` raises before a row exists -- a ValueError, "
+             "not a Refused, so loud rather than clean; a NaN among `at_hz` fails the range test at "
+             "L490 and is skipped. `truth` is `np.interp` of two finite arrays and `got` is a fit "
+             "`least_squares` holds inside finite bounds. Pinned by "
+             "`tools/test_werner_fig9.py::test_control_a_non_finite_curve_never_reaches_the_"
+             "truncation_controls_max`.")),
     ('tools/werner_fig9.py', 'max', 'report', 'max(f for f, _d, ok in cells if ok)'):
         _v(UNREACHABLE,
            ("`f` is a third-octave centre out of `THIRD_OCTAVE_HZ`, a module constant (`tilt_table`, "
@@ -1607,6 +1665,71 @@ def aggregate_gaps(sites: list[Aggregate], root: pathlib.Path = ROOT) -> list[st
     """`--aggregates --check`'s entire content."""
     return triage_gaps(sites, root, table=AGGREGATE_VERDICTS,
                        table_name="AGGREGATE_VERDICTS", what="max()/min()")
+
+
+#: Roots the report walks and counts on every run but the gate does not read.
+#: `model/` and `fpga/` were never in `AGGREGATE_ROOTS` (#2014 scanned
+#: `tools/` only), so until #2086 nothing in this repository said how many
+#: NaN-blind `max()` / `min()` calls they hold. They are scanned here, with the
+#: gate's own exclusions, and NOT gated: under the policy in force each would
+#: add its name-matched sites to the table (37 and 22 on origin/main @
+#: c4fd3043), and a verdict is a reading of the arguments. That is a triage
+#: backlog with a number on it, not a gap in the scanner.
+AGGREGATE_SCAN_ROOTS = ("model", "fpga")
+
+#: The two policies #2086 chose between, as the `named` kinds each one gates.
+POLICIES = (
+    ("(2) named for a verdict or registered -- IN FORCE", ("name", "registered")),
+    ("(1) every function that refuses", ("name", "registered", "refuses")),
+)
+
+
+def policy_counts(sources: dict[str, str], roots: tuple = AGGREGATE_ROOTS) -> dict:
+    """The coverage decision's denominators, from the walk that gates.
+
+    One walk, `aggregate_sites` with `every_function=True`, classifies every
+    function under `roots` as named / registered / refuses / neither, and the
+    counts below are read off that -- so "how many sites does the name filter
+    never see" cannot drift from what the gate sees. Tests and tools/probes/
+    are excluded here exactly as they are there. `eligible` is the filed
+    walk's own first-argument test, so a reader can tell a population from a
+    running accumulator's other operand."""
+    sites, unparsed = aggregate_sites(sources, roots, every_function=True)
+    live = [s for s in sites if not (s.is_test or s.in_probes)]
+    by = {k: [s for s in live if s.named == k] for k in ("name", "registered", "refuses", "neither")}
+    out = {"files": len({s.path for s in live}), "discovered": len(live),
+           "eligible": sum(s.filed for s in live), "unparsed": unparsed}
+    for k, ss in by.items():
+        out[k] = len(ss)
+        out[f"{k}_functions"] = len({f"{s.path}:{s.func}" for s in ss})
+        out[f"{k}_eligible"] = sum(s.filed for s in ss)
+    out["gated"], out["ungated"], out["gated_functions"] = {}, {}, {}
+    for label, kinds in POLICIES:
+        ss = [s for s in live if s.named in kinds]
+        out["gated"][label] = len(ss)
+        out["ungated"][label] = len(live) - len(ss)
+        out["gated_functions"][label] = len({f"{s.path}:{s.func}" for s in ss})
+    # what switching to (1) would turn red before anyone had read it
+    out["untriaged_under_1"] = sum(1 for s in by["refuses"] if s.key not in AGGREGATE_VERDICTS)
+    return out
+
+
+def _policy_report(label: str, c: dict) -> list[str]:
+    """`policy_counts` as the lines the report prints."""
+    p2, p1 = (lbl for lbl, _k in POLICIES)
+    return [
+        f"{label}: {c['discovered']} sites in {c['files']} files "
+        f"({c['eligible']} pass the filed population test)",
+        f"    {p2}: gated {c['gated'][p2]} in {c['gated_functions'][p2]} functions, "
+        f"not gated {c['ungated'][p2]}",
+        f"    {p1}: gated {c['gated'][p1]} in {c['gated_functions'][p1]} functions, "
+        f"not gated {c['ungated'][p1]}",
+        f"       what (1) adds over (2): {c['refuses']} sites in {c['refuses_functions']} "
+        f"functions that refuse ({c['refuses_eligible']} eligible), "
+        f"{c['untriaged_under_1']} UNTRIAGED -- the gate would go red on every one",
+        f"       seen by neither policy: {c['neither']} sites in {c['neither_functions']} "
+        f"functions ({c['neither_eligible']} eligible)",
+    ]
 
 
 def aggregates_main(gate: bool, ref: str | None, root: pathlib.Path = ROOT) -> int:
@@ -1651,6 +1774,19 @@ def aggregates_main(gate: bool, ref: str | None, root: pathlib.Path = ROOT) -> i
               "for neither a verdict nor a property -- the name filter is the filed walk's. "
               "Register a function in AGGREGATE_REGISTRY to gate its sites.")
         print("  " + " ".join(funcs))
+    # The decision's denominators print on every run, gate or not: a choice
+    # between two policies is only explicit while both counts are in view.
+    print("\nCOVERAGE DECISION (#2086): the same walk with every function visited, "
+          "tests and tools/probes/ excluded as above")
+    for line in _policy_report("/".join(AGGREGATE_ROOTS), policy_counts(sources)):
+        print("  " + line)
+    for r in AGGREGATE_SCAN_ROOTS:
+        cr = policy_counts(py_sources(ref, root, (r,)), (r,))
+        print(f"  {r}/ (scanned, not gated):")
+        for line in _policy_report(r, cr):
+            print("    " + line)
+        if cr["unparsed"]:
+            print(f"    DID NOT PARSE: {', '.join(cr['unparsed'])}")
     out = [s for s in sites if s.is_test or s.in_probes]
     if out:
         print(f"\nnot in scope, not triaged ({len(out)}): "
