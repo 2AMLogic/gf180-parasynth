@@ -217,7 +217,7 @@ verify:
 ## tools/ or fpga/ wholesale -- is still open. Without them the constraint
 ## bench's start-red on the pre-#315 file, and the publication rung's controls,
 ## would be checks that only ever ran on a developer's machine. 2.5 s measured
-## together, against a 600 s cap.
+## together, against the per-job cap.
 ## fpga/test_publish_binding.py (the publisher's drift-refusing evidence
 ## binding, fpga/ARTY.md) and fpga/test_arty_sd_top.py (the arty_a7_sd_top
 ## pin/MMCM replay) are in the same bundle for the same reason: they sit on the
@@ -253,11 +253,52 @@ verify:
 ## against 97 % of it for main's single 292 s bundle on a 2x runner, and past the
 ## cap entirely for the unsplit version. `run_all.py` runs jobs concurrently with
 ## `min(len(cmds), cpu_count)` workers and these two are submitted FIRST, so they
-## both start at t=0 on the runner's two cores; the remaining jobs queue behind
-## whichever finishes first, so the target's own wall clock does not grow.
+## both start at t=0; the remaining jobs queue behind whichever finishes first,
+## so the target's own wall clock does not grow. (Written as "the runner's two
+## cores". The public-repo `ubuntu-latest` runner has more -- GitHub documents
+## four -- and the 2026-11-29 NO-VERDICT logs show it: all ten short units,
+## 349 s in total, finished inside the 600 s the long pair took, which two
+## cores cannot do.)
 ## Adding a file to either job is fine; adding a 150 s test to one is the thing
 ## that broke this, so put the next expensive file in whichever job is shorter --
 ## which the CI rows above, not the local ones, say is tools/test_run_case.py.
+##
+## THE CAP IS 1200 s PER JOB, PAIRED WITH THE JOB'S OWN CAP -- rungs.yml
+## `m5a-fast` `timeout-minutes: 30` -- and tools/test_m5a_fast_workflow.py
+## asserts the second against the first, because the two fail differently:
+## run_all's per-job cap is a NO-VERDICT line in the summary, a reported result;
+## the job cap is the runner killing the process, no summary and no verdict.
+## Until #2352 the pair was 600 s / 15 min and the batch outgrew it with no code
+## change, because the batch costs ~12.2x the runner's ruler. Eight m5a-fast
+## runs of 2026-11-29 (seconds; a NO-VERDICT's batch figure is the cap it hit,
+## so a lower bound on what it would have taken):
+##   ruler   batch    test_run_case   run
+##    31.9    375.2       235.3       main 46246387094
+##    38.6    486.8       282.7       main 46251556315
+##    39.4    479.4       284.6       main 46243648175
+##    40.0    486.7       292.1       main 46247655333
+##    46.7    580.7       330.3       main 46249909657 -- 97 % of the old cap
+##    49.8   >=600       370.4       PR #2255 46253113580 -- NO-VERDICT
+##    51.4   >=600       365.9       PR #2291 46249829390 -- NO-VERDICT
+##    52.2   >=600       372.1       PR #2074 46252234804 -- NO-VERDICT
+## The 580.7 s row is `main` itself, with no diff involved. The five completed
+## rows put the batch at 11.8-12.6x the ruler (mean 12.2), so the old cap
+## admitted a ruler of only 49 s -- a 52.2 s runner predicts 637 s -- and three
+## of that day's eight runners were past it; 1200 s admits 98 s. The slowest
+## runner these logs have shown is 74.1 s (the 3.1x row above), which predicts
+## 904 s: past 900 s, 75 % of 1200 s. A slower runner than that still reports
+## NO-VERDICT, by design -- the cap is where the gate stops waiting, not a
+## promise about the fleet.
+## The job cap sits 600 s above the per-job cap although setup before `make
+## verify-fast` is only 21-25 s (four jobs' step timestamps, slow runners
+## included), because the gate step's wall clock is not the per-job cap: a
+## short unit that starts last -- the ten short units total 349 s (run
+## 46253113580), so on a four-core runner the last of them starts ~350 s in --
+## and then hangs to the cap ends ~350 s after it. 1200 + 350 + 25 < 1800. A
+## three-core runner would serialise those units further and could still be
+## killed here; that is a red without a summary, not a lost red. Nothing
+## `needs` m5a-fast, so the larger cap delays no other job and costs time only
+## when a unit has already hung.
 ##
 ## tools/test_signoff_klt_version.py (#1095) is the local half of the regrade
 ## job's `evidence envelopes were attested by the pinned klt` step (#1089),
@@ -268,7 +309,7 @@ verify:
 ## because m5a-fast is the job that installs pyyaml and runs this target.
 ## 32 tests, ~1 s measured. `make controls` runs the same file.
 verify-fast:
-	@$(RUN) --timeout 600 --json build/verification/verify-fast.json \
+	@$(RUN) --timeout 1200 --json build/verification/verify-fast.json \
 	  "$(PY) -m pytest tools/test_run_case.py -q" \
 	  "$(PY) -m pytest model/test_filter_rate_chain.py tools/test_rate_conv_2x.py tools/test_mono_m5a_score.py tools/test_measure_m5a_saw_cutoff.py tools/test_score_m5a_i2s.py tools/test_compare_m5a_i2s_candidate.py tools/test_score_drum_i2s.py tools/test_compare_drum_i2s_candidate.py tools/test_verify_m5a_filter2x_i2s.py tools/test_measure_m5a_filter_oversample.py tools/test_measure_m5a_filter_headroom.py tools/test_measure_m5a_pulse_duty.py tools/test_measure_m5a_signal_path.py tools/test_mono_artifact_probe.py tools/test_diagnose_tom_body.py tools/test_measure_m5a_attack_bias.py tools/test_measure_mono_attack_context.py tools/test_measure_mono_m1a_reference.py tools/test_mono_m1a_score.py tools/test_qualify_m1a_attack.py tools/test_measure_m1a_volume_mapping.py tools/test_regen_m1a_units.py tools/test_verify_attack_context_model.py tools/test_check_attack_context_rebind.py tools/test_m5a_fast_workflow.py tools/test_score_ensemble_i2s.py tools/test_compare_ensemble_candidate.py tools/test_compare_candidate_tails.py tools/test_result_destination.py tools/test_run_all.py tools/test_refusal_exit_census.py tools/test_manifest.py tools/test_characterize_synth_top.py tools/test_external_claim.py tools/test_check_workflows.py tools/test_setup_ci_verilator.py tools/test_check_attested_hashes.py tools/test_signoff_klt_version.py tools/test_provenance_retention.py tools/test_corpus_path_single_source.py pnr/test_report_synth_area.py pnr/orfs/test_area_provenance.py rtl-sketch/test_m5a_stimulus.py rtl-sketch/test_verify_ctl_blindness.py rtl-sketch/test_verify_drums.py rtl-sketch/test_synth_count.py -q" \
  	  "$(PY) -m pytest fpga/test_selected_preset.py fpga/test_build_selected.py fpga/test_build_arty.py fpga/test_publish_arty.py fpga/test_xdc_bindings.py fpga/test_verify_xdc_binding.py fpga/test_probe_xdc_bindings.py tools/test_check_arty_evidence_binding.py fpga/test_publish_binding.py fpga/test_arty_sd_top.py fpga/test_publish_selected.py fpga/test_uart_host.py fpga/test_uart_host_rolling.py fpga/test_uart_replay_reuse.py tools/test_setup_ci_oss_cad.py fpga/test_spi_host.py fpga/test_midi_session.py fpga/test_late_events.py fpga/test_coremidi_input.py fpga/test_measure_mac_midi_latency.py fpga/test_image_kit.py fpga/test_midi_image_kit.py fpga/test_pads_rom.py fpga/test_build_arty_pads.py fpga/test_named_r1.py fpga/test_named_r2.py fpga/test_verifier_summary_exit.py -q" \
