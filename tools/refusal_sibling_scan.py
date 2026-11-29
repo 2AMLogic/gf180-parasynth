@@ -83,6 +83,28 @@ WHAT THIS SCAN RESOLVES that the #1160 one-off dotted-call grep could not:
     a call to an `async def` is credited by the tries around it and by the
     CLI boundary only when it is written `await <call>`; a bare call reads
     `candidate-escape` with no guard and every origin uncovered.
+  * a SUBCLASS of the module's family, raised under its own name, is a raise
+    of that family (#1956): the raise was keyed on the NAME `Refused`, so a
+    def whose raises were all of a local `class Unbindable(Refused)` read as
+    raising nothing and its callers left the census -- the optimistic
+    direction again. #1843's `f1_level_capture.load_capture` raised only
+    such subclasses and its one caller, guarded at the CLI boundary, vanished
+    (397 -> 396 sites). A class defined at module level with a family name
+    for a base, or an earlier such class, is a family subclass to any depth
+    and resolves to the origin its root family name has: the module's own,
+    or the lender's through a re-export when the family is borrowed. Bases
+    are read as of the class statement, as Python reads them, so a family
+    name rebound by a LATER import does not reach a class defined before
+    it; an import that rebinds the subclass's own name afterwards does --
+    the name is then no longer the class -- and a def's own import of that
+    name binds it there and only there, as for any name.
+  * a RELATIVE from-import is a binding (#2093): `from . import X` rebinds
+    `X` like any import, to a module this scan cannot name. A family
+    subclass, or the family NAME, that it shadows is unbound -- at module
+    level and in a def's own scope alike -- so a later `raise X(...)` reads
+    as UNKNOWN, no origin attributed to this module, where it read as the
+    stale class and a caller's `except <mod>.Refused` as `covered(exact)`
+    while the interpreter let the raise out;
 
 WHAT IT CANNOT TELL YOU, and why the per-site list is an inventory, not a
 verdict. A dotted call is not necessarily a raising call on the CLI's input
@@ -94,6 +116,22 @@ is decided by tracing the caller with a known-answer input, as #1160 and
   * only raises written in the CALLED DEF's own subtree are collected; a
     refusal raised one frame deeper (the def calls a helper that raises)
     is invisible unless the helper is the credited def;
+  * a family subclass is found by its base NAMES, at module level. Not
+    resolved: a dotted base (`class Sub(x.Refused)`), which on this tree is
+    the shape of a family kept under another name (`class
+    Refusal(refusal.Refused)`, whose raise and handlers the census cannot
+    see at all: #2011); a class defined inside a function; a base reached
+    through an assignment alias; and a subclass raised under ANOTHER
+    module's name (`from x import Unbindable`, `x.Unbindable(...)`), which
+    is neither the callee's family name nor a class of the callee's
+    (#2015). Each leaves the raise unread;
+  * what a RELATIVE from-import binds is not resolved (#2093). The import
+    unbinds the names it mentions, so a raise of a family name or subclass
+    it shadowed is UNREAD -- no row -- rather than resolved to the lender;
+    and `refused_origin` is untouched by it, so after `from . import
+    Refused` the module's `.Refused` still reads as its local class to a
+    handler: an `except <mod>.Refused` covers, in the census, a subclass
+    derived from the local class that the attribute no longer names;
   * bindings are per scope, not per statement: within a module or within a
     function the LAST import of a name in SOURCE order wins for that whole
     scope, so a call written above a later rebinding of its head is read
@@ -160,7 +198,10 @@ its raises and handlers the way #1193's module-level borrow had;
 `rtl-sketch/` and `audition/` sat outside the roots; and inside a function
 scope the binding that won was the walk's breadth-first order where this
 list claimed last-import-wins. All three are closed. What #1577 left open
-on purpose is the one ACCEPTED census entry named under handlers above.
+on purpose is the one ACCEPTED census entry named under handlers above. A
+relative from-import bound nothing and left the family name or subclass it
+shadowed standing; closed (#2093), with the two limits above left in the
+list where they sit.
 
 NOT A GATE. Totals are reported, never pinned: the exit-status census
 (`tools/refusal_exit_census.py`) learned that a totals pin reds on every
@@ -202,9 +243,14 @@ def tracked_files() -> list[pathlib.Path]:
 
 
 def _bind(stmt: ast.stmt, imports: dict[str, str],
-          from_imports: dict[str, tuple[str, str]]) -> None:
+          from_imports: dict[str, tuple[str, str]],
+          relative: set[str]) -> list[str]:
     """Record ONE import statement's names in the given bindings, the way a
-    rebinding does: the last import of a name in a scope wins there."""
+    rebinding does: the last import of a name in a scope wins there. Returns
+    the local names it bound. A RELATIVE from-import binds its names too
+    (#2093) -- to a module this scan cannot name, so they resolve to no stem
+    and are kept apart in `relative`."""
+    bound: list[str] = []
     if isinstance(stmt, ast.Import):
         for a in stmt.names:
             stem = a.name.split(".")[0]
@@ -212,15 +258,29 @@ def _bind(stmt: ast.stmt, imports: dict[str, str],
             # a later plain import rebinds the name away from any earlier
             # from-import of it: the last binding wins across BOTH forms
             from_imports.pop(nm, None)
+            relative.discard(nm)
             imports[nm] = stem
+            bound.append(nm)
     elif isinstance(stmt, ast.ImportFrom) and stmt.module and stmt.level == 0:
         stem = stmt.module.split(".")[0]
         for a in stmt.names:
             nm = a.asname or a.name
             imports.pop(nm, None)                 # ... and the reverse
+            relative.discard(nm)
             # the ORIGINAL name is kept (`from x import f as g`):
             # a `g()` call resolves to f's def, not to a missing g
             from_imports[nm] = (stem, a.name)
+            bound.append(nm)
+    elif isinstance(stmt, ast.ImportFrom) and stmt.level >= 1:
+        # `from . import X`, `from .sib import X as Y`, `from .. import X`:
+        # the name is an import's now, whatever class it named before
+        for a in stmt.names:
+            nm = a.asname or a.name
+            imports.pop(nm, None)
+            from_imports.pop(nm, None)
+            relative.add(nm)
+            bound.append(nm)
+    return bound
 
 
 class _Bindings:
@@ -230,6 +290,7 @@ class _Bindings:
     def __init__(self) -> None:
         self.imports: dict[str, str] = {}                  # local name -> module stem
         self.from_imports: dict[str, tuple[str, str]] = {}  # local name -> (stem, original name)
+        self.relative: set[str] = set()                   # names a relative from-import bound: no stem
 
 
 class ModInfo:
@@ -238,11 +299,14 @@ class ModInfo:
         self.tree = ast.parse(path.read_text(), filename=str(path))
         self.imports: dict[str, str] = {}                  # local name -> module stem
         self.from_imports: dict[str, tuple[str, str]] = {}  # local name -> (stem, original name)
+        self.relative: set[str] = set()                   # names a relative from-import bound: no stem
         self.funcs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
         self.refused_origin: str | None = None   # stem whose class our Refused is
         self.refused_names: dict[str, str] = {}  # family name -> stem it last resolved to
+        # module-level class -> the lender stems of the family it subclasses
+        self.family_subclasses: dict[str, frozenset[str]] = {}
         self.has_local_family = False            # a local `class Refused` def (maybe shadowed)
-        self.has_family = False                  # a family name bound anywhere: module level or a def
+        self.has_family = False                  # a family path anywhere: a name, a subclass, a def's own
         self.parents: dict[ast.AST, ast.AST] = {}          # child -> parent, for the scope walk
         self.scopes: dict[ast.AST, _Bindings] = {}         # function node -> its own bindings
         self._read_bindings()
@@ -279,14 +343,38 @@ class ModInfo:
         Refused as R` written inside a def makes `R` a family name in that
         def and the defs nested in it only (#1577). Any binding of the name
         in a nearer scope, family or not, shadows a module-level family of
-        the same name."""
+        the same name -- a def's own relative import included (#2093)."""
         for b in self._enclosing_scopes(at):
             if name in b.imports:
                 return None
+            if name in b.relative:
+                return None                  # bound by a relative import: no lender to name
             ent = b.from_imports.get(name)
             if ent:
                 return ent[0] if ent[1] == FAMILY_NAME else None
         return self.refused_names.get(name)
+
+    def family_subclasses_at(self, name: str, at: ast.AST | None = None) -> frozenset[str]:
+        """The lender stems a module-level class `name` subclasses the family
+        through, where `at` sits; empty when `name` is no such class there.
+        Function scopes are read first, innermost first, as `family_name_at`
+        does: a def's own import of the name binds it there and only there
+        (#1956), a relative one too (#2093)."""
+        for b in self._enclosing_scopes(at):
+            if name in b.imports or name in b.from_imports or name in b.relative:
+                return frozenset()
+        return self.family_subclasses.get(name, frozenset())
+
+    def _family_through(self, base: ast.expr) -> set[str]:
+        """The lender stems a class BASE puts the class being defined in the
+        family of: a family name's lender, or an earlier local subclass's
+        own. Called while the module's bindings are those of the class
+        statement, which is when Python reads a base (#1956)."""
+        txt = ast.unparse(base)
+        fam = self.family_name_at(txt, base)
+        if fam is not None:
+            return {fam}
+        return set(self.family_subclasses.get(txt, ()))
 
     def _enclosing_scopes(self, at: ast.AST | None):
         """The bindings of the function scopes `at` sits in, innermost
@@ -310,10 +398,20 @@ class ModInfo:
     def _read_bindings(self) -> None:
         for node in self.tree.body:
             if isinstance(node, (ast.Import, ast.ImportFrom)):
-                _bind(node, self.imports, self.from_imports)
+                bound = _bind(node, self.imports, self.from_imports, self.relative)
+                # the name is an import's now, whatever class it named before
+                for nm in bound:
+                    self.family_subclasses.pop(nm, None)
                 if isinstance(node, ast.Import):
                     for a in node.names:
                         self.refused_names.pop(a.asname or a.name.split(".")[0], None)
+                if isinstance(node, ast.ImportFrom) and node.level >= 1:
+                    # a RELATIVE from-import rebinds a family name too (#2093):
+                    # to a module this scan cannot name, so the name is no
+                    # family of this module's from here on -- never the stale
+                    # class, which read as a raise of this module's own
+                    for nm in bound:
+                        self.refused_names.pop(nm, None)
                 if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
                     stem = node.module.split(".")[0]
                     for a in node.names:
@@ -328,10 +426,21 @@ class ModInfo:
                             if nm == FAMILY_NAME:
                                 self.refused_origin = stem
                             self.refused_names[nm] = stem
-            elif isinstance(node, ast.ClassDef) and node.name == FAMILY_NAME:
-                self.refused_origin = self.path.stem      # a local class
-                self.refused_names[FAMILY_NAME] = self.path.stem
-                self.has_local_family = True
+            elif isinstance(node, ast.ClassDef):
+                # a local subclass of the family (#1956): read while the
+                # bindings are those of THIS statement, as Python reads the
+                # bases, so only names bound above and classes defined above
+                # are reachable -- which is the fixpoint, in source order
+                fams: set[str] = set()
+                for base in node.bases:
+                    fams |= self._family_through(base)
+                self.family_subclasses.pop(node.name, None)
+                if fams:
+                    self.family_subclasses[node.name] = frozenset(fams)
+                if node.name == FAMILY_NAME:
+                    self.refused_origin = self.path.stem      # a local class
+                    self.refused_names[FAMILY_NAME] = self.path.stem
+                    self.has_local_family = True
             elif isinstance(node, ast.Assign):
                 for t in node.targets:
                     if (isinstance(t, ast.Name) and t.id == FAMILY_NAME
@@ -363,10 +472,17 @@ class ModInfo:
             # breadth-first, so taken in walk order a deeper, earlier import
             # was bound after a shallower, later one and won (#1577)
             for node in sorted(nodes, key=lambda n: (n.lineno, n.col_offset)):
-                _bind(node, b.imports, b.from_imports)
-        self.has_family = bool(self.refused_names) or any(
-            ent[1] == FAMILY_NAME for b in self.scopes.values()
-            for ent in b.from_imports.values())
+                _bind(node, b.imports, b.from_imports, b.relative)
+        # the module's pre-filter in `scan`. A module-level subclass of the
+        # family is a family path as a family name is, and so is the module's
+        # `Refused` bound by a RELATIVE import (#2093): whether that is a
+        # family class is not decidable, and the module's other raises must
+        # not be dropped with it.
+        self.has_family = (bool(self.refused_names) or bool(self.family_subclasses)
+                           or FAMILY_NAME in self.relative
+                           or any(FAMILY_NAME in b.relative or any(
+                               ent[1] == FAMILY_NAME for ent in b.from_imports.values())
+                               for b in self.scopes.values()))
 
 
 def build_index(files: list[pathlib.Path]) -> dict[str, ModInfo]:
@@ -408,10 +524,12 @@ def origin_of(by_stem: dict[str, list[ModInfo]], stem: str,
 
 def raise_origins(mod: ModInfo, fname: str,
                   by_stem: dict[str, list[ModInfo]] | None = None) -> set[str]:
-    """The family origins the named def of `mod` raises itself. Given
-    `by_stem`, a re-exported class resolves to the module that DEFINES it, as
-    `handler_origins` resolves the guard side: both sides must name one class
-    by one origin or a re-export reads as two."""
+    """The family origins the named def of `mod` raises itself: through a
+    family name, or through a module-local subclass of the family raised
+    under its own name (#1956). Given `by_stem`, a re-exported class resolves
+    to the module that DEFINES it, as `handler_origins` resolves the guard
+    side: both sides must name one class by one origin or a re-export reads
+    as two."""
     def defining(stem: str) -> str:
         return (origin_of(by_stem, stem) if by_stem is not None else None) or stem
 
@@ -426,8 +544,13 @@ def raise_origins(mod: ModInfo, fname: str,
                 exc = exc.func
             txt = ast.unparse(exc)
             fam = mod.family_name_at(txt, node)
+            subs = mod.family_subclasses_at(txt, node) if fam is None else ()
             if fam is not None:
                 out.add(defining(fam))
+            elif subs:
+                # a class DEFINED in this module is the definer of what
+                # derives from it, whatever its family name is bound to by now
+                out.update(s if s == mod.path.stem else defining(s) for s in subs)
             elif "." in txt:
                 head = txt.split(".")[0]
                 stem = mod.resolve_head(head, node) or head

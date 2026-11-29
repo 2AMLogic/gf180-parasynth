@@ -28,7 +28,17 @@ census read as no guard -- and the inputs that must not be credited as one. The
 #1718 section plants an `async def` callee, which `funcs` did not register: each
 control RUNS the planted coroutine code first and holds the census row to the
 interpreter's verdict, and each fix is reverted in memory to show that its
-control goes red without it.
+control goes red without it. The #1956 section plants a SUBCLASS of the
+callee's own family raised under its name, which `raise_origins` read as no
+refusal: each row is held to the interpreter's verdict on the planted files,
+the same-named class outside the family is the rule-8 control, and each of
+the fix's three parts is reverted in memory to show which control goes red
+without it. One blind spot the fix leaves is pinned as such: a dotted base.
+The #2093 section plants a RELATIVE from-import shadowing the family name or
+a subclass of it, which bound nothing: the callee is RUN as a member of a real
+package so the import resolves, each row is held to the interpreter's verdict,
+and each part of the fix is reverted in memory. A second blind spot is pinned
+as such: the module's `.Refused` attribute after the rebind.
 """
 from __future__ import annotations
 
@@ -2335,3 +2345,1186 @@ def helper():
 ''')
     assert s["classification"] == "candidate-escape", s
     assert s["uncovered"] == ["mod_a"], s
+
+
+# ---------------------------------------------------------------------------
+# #1956 controls: a SUBCLASS of the family, raised under its own name
+# ---------------------------------------------------------------------------
+# `raise_origins` counted a raise only when its expression was a family NAME
+# or ended in `.Refused`. A def whose raises were all of a module-local
+# subclass of the module's own `Refused` -- `raise Unbindable(...)` after
+# `class Unbindable(Refused)` -- read as raising nothing, and its callers left
+# the census: the optimistic direction, the shape #1573 found for
+# function-level imports. #1843's `f1_level_capture.load_capture` raised only
+# such subclasses and its one caller, guarded by `except refusal.Refused` at
+# the CLI boundary, vanished from the inventory (397 -> 396 sites). At
+# dd0449e0 the real tree holds three such defs
+# (`tone_stage_schematic.verify_source` and `._tolerance_from_sens`,
+# `cymbal_vca_drive.verify_source`) and no cross-module caller of any of
+# them, so every control here plants its shape and RUNS it: each planted file
+# is imported as a real module from the very file the census then reads, and
+# the census row is held to what the interpreter does with the refusal.
+#
+# Rule 8's guard-defeating input is the fix's own cheap imitation: a fix that
+# counted ANY local class would pass every positive control here. The
+# same-name class on a non-family base, raised the same way, must stay out.
+
+SUBCLASS_CALLEE = '''
+import refusal
+
+class Refused(refusal.Refused, Exception):
+    pass
+
+class Unbindable(Refused):                 # a SUBCLASS of the module's own family
+    pass
+
+RAISED = []              # written when a def RUNS: a 'caught' is never a silent callee
+
+def load_capture(p):
+    RAISED.append(p)
+    raise Unbindable(f"cannot bind {p}")   # the def's ONLY raise: of the subclass
+
+def plain(p):
+    RAISED.append(p)
+    raise Refused("plain")
+
+def quiet(p):
+    return p
+'''
+
+NON_FAMILY_CALLEE = '''
+import refusal
+
+class Refused(refusal.Refused, Exception):
+    pass
+
+class Unbindable(Exception):               # the SAME name, NOT of the family
+    pass
+
+RAISED = []
+
+def load_capture(p):
+    RAISED.append(p)
+    raise Unbindable(f"cannot bind {p}")   # the same raise shape, no refusal in it
+
+def plain(p):
+    RAISED.append(p)
+    raise Refused("plain")
+'''
+
+CHAIN_CALLEE = '''
+import refusal
+
+class Refused(refusal.Refused, Exception):
+    pass
+
+class A(Refused):                          # one level under the family
+    pass
+
+class B(A):                                # two levels: a refusal all the same
+    pass
+
+RAISED = []
+
+def load_capture(p):
+    RAISED.append(p)
+    raise B(f"cannot bind {p}")
+
+def one_level(p):
+    RAISED.append(p)
+    raise A("one level")
+'''
+
+# the family BORROWED by from-import, through the #1214 re-exporter
+BORROWED_SUBCLASS_CALLEE = '''
+from relay import Refused                   # re-exported: the class IS mod_a's
+
+class Unbindable(Refused):
+    pass
+
+RAISED = []
+
+def load_capture(p):
+    RAISED.append(p)
+    raise Unbindable(f"cannot bind {p}")
+'''
+
+ALIASED_BORROWED_SUBCLASS_CALLEE = '''
+from relay import Refused as R              # the same borrow, under another name
+
+class Unbindable(R):
+    pass
+
+RAISED = []
+
+def load_capture(p):
+    RAISED.append(p)
+    raise Unbindable(f"cannot bind {p}")
+'''
+
+# the subclass's own name, rebound by a LATER module-level import
+FOREIGN_CLASS = '''
+class Unbindable(Exception):               # the same name, of no family
+    pass
+'''
+
+SHADOWED_SUBCLASS_CALLEE = '''
+import refusal
+from foreign import Unbindable               # BEFORE the class: the class wins
+
+class Refused(refusal.Refused, Exception):
+    pass
+
+class Unbindable(Refused):
+    pass
+
+from foreign import Unbindable               # AFTER the class: the import wins
+
+RAISED = []
+
+def load_capture(p):
+    RAISED.append(p)
+    raise Unbindable(f"cannot bind {p}")
+'''
+
+FAMILY_SHADOWED_SUBCLASS_CALLEE = '''
+import refusal
+from mod_a import Refused as Unbindable      # BEFORE the class: the class wins
+
+class Refused(refusal.Refused, Exception):
+    pass
+
+class Unbindable(Refused):
+    pass
+
+from mod_a import Refused as Unbindable      # AFTER the class: mod_a's class is the name now
+
+RAISED = []
+
+def load_capture(p):
+    RAISED.append(p)
+    raise Unbindable(f"cannot bind {p}")
+'''
+
+# the name is the subclass again in every def but the one that rebinds it
+LOCAL_SHADOW_CALLEE = '''
+import refusal
+
+class Refused(refusal.Refused, Exception):
+    pass
+
+class Unbindable(Refused):
+    pass
+
+RAISED = []
+
+def lent(p):
+    from mod_a import Refused as Unbindable  # the lender's class, in this def only
+    RAISED.append(p)
+    raise Unbindable(p)
+
+def own(p):
+    RAISED.append(p)
+    raise Unbindable(p)                      # the local subclass: this module's family
+
+def not_a_class(p):
+    from mod_a import quiet as Unbindable    # a function of that name, in this def only
+    raise Unbindable(p)
+'''
+
+# a family name rebound AFTER the subclass was derived from it
+FAMILY_REBOUND_CALLEE = '''
+import refusal
+
+class Refused(refusal.Refused, Exception):   # the module's own family, at first
+    pass
+
+class Unbindable(Refused):                   # derives from THAT class, for good
+    pass
+
+from mod_a import Refused                    # the NAME rebinds later; the base does not
+
+RAISED = []
+
+def load_capture(p):
+    RAISED.append(p)
+    raise Unbindable(f"cannot bind {p}")
+'''
+
+# a DOTTED base: the shape of a family kept under another name (#2011). Not
+# resolved by this fix -- pinned here so a change moves it deliberately.
+DOTTED_BASE_CALLEE = '''
+import refusal
+
+class Unbindable(refusal.Refused):           # no family NAME in this module at all
+    pass
+
+RAISED = []
+
+def load_capture(p):
+    RAISED.append(p)
+    raise Unbindable(f"cannot bind {p}")
+'''
+
+PLAY_SUBCLASS_RAISER = '''
+import refusal
+
+class Refused(refusal.Refused, Exception):
+    pass
+
+class Unbindable(Refused):
+    pass
+
+def fetch(p):
+    raise Unbindable("cannot bind")
+'''
+
+PLAY_NON_FAMILY_RAISER = '''
+class Unbindable(Exception):
+    pass
+
+def fetch(p):
+    raise Unbindable("cannot bind")
+'''
+
+CALLER_AMBIG_SUBCLASS = '''
+from play import fetch
+
+def go(p):
+    return fetch(p)                          # WHICH play? the census must not guess
+'''
+
+SUBCLASS_CALLER_UNGUARDED = '''
+import subclass_callee
+
+def go(p):
+    return subclass_callee.load_capture(p)   # unguarded: the site the census lost
+'''
+
+SUBCLASS_CALLER_BASE = '''
+import refusal
+import subclass_callee
+
+def go(p):
+    try:
+        return subclass_callee.load_capture(p)
+    except refusal.Refused as e:             # the common base: every subclass
+        print("REFUSED", e)
+'''
+
+# `{lender}` names the module whose `.Refused` the handler catches
+SUBCLASS_CALLER_EXACT = '''
+import refusal
+import mod_a
+import mod_b
+import subclass_callee
+
+def go(p):
+    try:
+        return subclass_callee.load_capture(p)
+    except {lender}.Refused as e:            # covers exactly {lender}'s class and its subclasses
+        print("REFUSED", e)
+'''
+
+SUBCLASS_CALLER_SIBLING = '''
+import refusal
+import subclass_callee
+
+class Refused(refusal.Refused, Exception):   # the caller's OWN class: a sibling of Unbindable
+    pass
+
+def go(p):
+    try:
+        return subclass_callee.load_capture(p)
+    except Refused as e:
+        print("REFUSED", e)
+'''
+
+SUBCLASS_CALLER_CLI_BASE = '''
+import sys
+import refusal
+import subclass_callee
+
+def go(p):
+    return subclass_callee.load_capture(p)   # unguarded HERE; the guard is the boundary
+
+if __name__ == "__main__":
+    try:
+        sys.exit(go("x"))
+    except refusal.Refused as e:
+        print(f"REFUSED  {e}")
+        sys.exit(2)
+'''
+
+PLAIN_CALLER = '''
+import subclass_callee
+
+def go(p):
+    return subclass_callee.plain(p)          # the module's plain family raise: a site all along
+'''
+
+QUIET_CALLER = '''
+import subclass_callee
+
+def go(p):
+    return subclass_callee.quiet(p)          # no raise at all: no site before or after
+'''
+
+CHAIN_CALLER = '''
+import subclass_callee
+
+def go(p):
+    return subclass_callee.load_capture(p)   # raises B, two levels under the family
+
+def one(p):
+    return subclass_callee.one_level(p)      # raises A
+'''
+
+SUBCLASS_LOCAL_SHADOW_CALLER = '''
+import subclass_callee
+
+def go(p):
+    return subclass_callee.lent(p)           # mod_a's class, through the def's own borrow
+
+def own(p):
+    return subclass_callee.own(p)            # the local subclass
+
+def other(p):
+    return subclass_callee.not_a_class(p)    # a function of that name: no refusal
+'''
+
+
+def _subclass_verdict(monkeypatch, tmp_path: pathlib.Path, caller: str,
+                      fn: str | None = "go") -> str:
+    """What the INTERPRETER does with a planted caller of `subclass_callee`:
+    'caught' when the callee RAISED and the caller came back, 'escaped' when
+    the refusal left it, 'left-as-<class>' when something that is no refusal
+    left it, 'not-run' when the callee never raised -- a defect in the
+    planting, not a verdict. `fn=None` runs the module as `__main__`, the CLI
+    boundary itself, and reads its exit status: the fixture exits 2 from its
+    handler and 0 from a returned value."""
+    import refusal                            # noqa: E402  (tools/ is on sys.path above)
+    for stem in ("mod_a", "mod_b", "relay", "foreign", "subclass_callee"):
+        if (tmp_path / f"{stem}.py").exists():
+            _import(monkeypatch, tmp_path / f"{stem}.py")
+    callee = sys.modules["subclass_callee"]
+    path = tmp_path / f"{caller}.py"
+    if fn is None:
+        monkeypatch.setattr(sys, "dont_write_bytecode", True)
+        spec = importlib.util.spec_from_file_location("__main__", path)
+        mod = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, "__main__", mod)
+        try:
+            spec.loader.exec_module(mod)
+        except SystemExit as e:
+            verdict = "caught" if e.code == 2 else f"exit-{e.code!r}"
+        except refusal.Refused:
+            verdict = "escaped"
+        else:
+            verdict = "no-exit"
+    else:
+        mod = _import(monkeypatch, path)
+        try:
+            getattr(mod, fn)("x")
+        except refusal.Refused:
+            verdict = "escaped"
+        except Exception as e:               # noqa: BLE001  reported, never swallowed
+            verdict = f"left-as-{type(e).__name__}"
+        else:
+            verdict = "caught"
+    return verdict if callee.RAISED else "not-run"
+
+
+def test_a_def_raising_only_a_local_subclass_is_a_site(tmp_path):
+    """The issue's shape, red first: `raise_origins` keyed a raise on the
+    name `Refused`, so `load_capture` -- whose one raise is `Unbindable`, a
+    subclass of the callee's own `Refused` -- read as raising nothing and
+    this unguarded caller was ABSENT from the census. The module-level
+    assertion keeps the control honest about which fix passes it: the class
+    is read as the family's subclass, to the module's own origin, the origin
+    a plain `raise Refused` in the same module has."""
+    files, idx = _local_tree(tmp_path, {"subclass_callee": SUBCLASS_CALLEE,
+                                        "caller_sub_unguarded": SUBCLASS_CALLER_UNGUARDED})
+    got = _sites_for(files, idx, "caller_sub_unguarded")
+    assert len(got) == 1, got
+    assert (got[0]["callee"], got[0]["origins"], got[0]["classification"],
+            got[0]["guard"], got[0]["uncovered"]) == (
+        "subclass_callee.load_capture", ["subclass_callee"], "candidate-escape",
+        "none", ["subclass_callee"]), got[0]
+    info = idx[str(tmp_path / "subclass_callee.py")]
+    assert info.family_subclasses == {"Unbindable": frozenset({"subclass_callee"})}, vars(info)
+
+
+def test_the_module_of_a_subclass_still_reads_its_plain_raises(tmp_path):
+    """The fix changes one reading: a raise of a subclass. The plain family
+    raise in the same module keeps its row, and the quiet def stays quiet."""
+    files, idx = _local_tree(tmp_path, {
+        "subclass_callee": SUBCLASS_CALLEE, "caller_sub_plain": PLAIN_CALLER,
+        "caller_sub_quiet": QUIET_CALLER})
+    plain = _sites_for(files, idx, "caller_sub_plain")
+    assert len(plain) == 1, plain
+    assert (plain[0]["origins"], plain[0]["classification"]) == (
+        ["subclass_callee"], "candidate-escape"), plain[0]
+    assert _sites_for(files, idx, "caller_sub_quiet") == []
+
+
+@pytest.mark.parametrize("caller,fn,python,row", [
+    pytest.param(SUBCLASS_CALLER_UNGUARDED, "go", "escaped",
+                 ("candidate-escape", "none", ["subclass_callee"]), id="unguarded"),
+    pytest.param(SUBCLASS_CALLER_BASE, "go", "caught",
+                 ("covered(base)", "base", []), id="base-guard"),
+    pytest.param(SUBCLASS_CALLER_EXACT.format(lender="subclass_callee"), "go", "caught",
+                 ("covered(exact)", "exact", []), id="the-familys-own-class"),
+    pytest.param(SUBCLASS_CALLER_SIBLING, "go", "escaped",
+                 ("candidate-escape", "local", ["subclass_callee"]), id="sibling-guard"),
+    pytest.param(SUBCLASS_CALLER_CLI_BASE, None, "caught",
+                 ("covered(cli-base)", "none", []), id="cli-base-boundary"),
+])
+def test_the_census_row_of_a_subclass_raise_follows_the_interpreter(
+        tmp_path, monkeypatch, caller, fn, python, row):
+    """Resolved to the module's origin, a subclass raise reads exactly as the
+    plain family raise beside it: covered by the base and by the family's own
+    class (which it derives from), an escape under a sibling's, caught at a
+    base CLI boundary. Each row is what the interpreter did with the planted
+    files, so a resolution to some other origin (the base module's, say)
+    cannot pass: `except subclass_callee.Refused` is `exact` here and would
+    leave that origin uncovered."""
+    files, idx = _local_tree(tmp_path, {"subclass_callee": SUBCLASS_CALLEE,
+                                        "caller_sub": caller})
+    assert _subclass_verdict(monkeypatch, tmp_path, "caller_sub", fn) == python, caller
+    got = _sites_for(files, idx, "caller_sub")
+    assert len(got) == 1, got
+    assert (got[0]["origins"], got[0]["classification"], got[0]["guard"],
+            got[0]["uncovered"]) == (["subclass_callee"], *row), got[0]
+
+
+@pytest.mark.parametrize("callee", [SUBCLASS_CALLEE, NON_FAMILY_CALLEE],
+                         ids=["of-the-family", "outside-the-family"])
+def test_a_local_class_outside_the_family_raised_the_same_way_is_not_counted(
+        tmp_path, monkeypatch, callee):
+    """Rule 8: the input that would satisfy a fix counting ANY local class.
+    `Unbindable(Exception)` beside an intact family, raised by the same
+    def under the same name, must leave the census: what leaves the caller
+    is not a refusal, whichever guard is written. The family's own plain
+    raise is still a site, so the module was not dropped as a whole."""
+    files, idx = _local_tree(tmp_path, {
+        "subclass_callee": callee, "caller_sub_unguarded": SUBCLASS_CALLER_UNGUARDED,
+        "caller_sub_base": SUBCLASS_CALLER_BASE, "caller_sub_plain": PLAIN_CALLER})
+    of_the_family = callee is SUBCLASS_CALLEE
+    info = idx[str(tmp_path / "subclass_callee.py")]
+    assert bool(info.family_subclasses) is of_the_family, vars(info)
+    got = _sites_for(files, idx, "caller_sub_unguarded")
+    assert bool(got) is of_the_family, got
+    assert bool(_sites_for(files, idx, "caller_sub_base")) is of_the_family
+    verdict = _subclass_verdict(monkeypatch, tmp_path, "caller_sub_unguarded")
+    assert verdict == ("escaped" if of_the_family else "left-as-Unbindable"), verdict
+    plain = _sites_for(files, idx, "caller_sub_plain")
+    assert len(plain) == 1 and plain[0]["origins"] == ["subclass_callee"], plain
+
+
+def test_a_subclass_of_a_subclass_is_still_the_family(tmp_path, monkeypatch):
+    """`class B(A)` after `class A(Refused)`: two levels down, and a refusal
+    of the module's family either way. The interpreter is asked first, so
+    the chain is a claim about Python's class relations, not the census's."""
+    files, idx = _local_tree(tmp_path, {"subclass_callee": CHAIN_CALLEE,
+                                        "caller_sub_chain": CHAIN_CALLER})
+    info = idx[str(tmp_path / "subclass_callee.py")]
+    assert info.family_subclasses == {"A": frozenset({"subclass_callee"}),
+                                      "B": frozenset({"subclass_callee"})}, vars(info)
+    assert _subclass_verdict(monkeypatch, tmp_path, "caller_sub_chain") == "escaped"
+    callee = sys.modules["subclass_callee"]
+    assert issubclass(callee.B, callee.A) and issubclass(callee.B, callee.Refused)
+    got = {s["callee"]: s for s in _sites_for(files, idx, "caller_sub_chain")}
+    assert sorted(got) == ["subclass_callee.load_capture", "subclass_callee.one_level"], got
+    for s in got.values():
+        assert (s["origins"], s["classification"], s["uncovered"]) == (
+            ["subclass_callee"], "candidate-escape", ["subclass_callee"]), s
+
+
+@pytest.mark.parametrize("callee", [BORROWED_SUBCLASS_CALLEE, ALIASED_BORROWED_SUBCLASS_CALLEE],
+                         ids=["borrowed", "borrowed-under-an-alias"])
+def test_a_subclass_of_a_reexported_family_resolves_to_the_definer(
+        tmp_path, monkeypatch, callee):
+    """The `defining()` resolution, on a subclass: the callee's family is
+    relay's re-export of mod_a's class, so the subclass's origin is mod_a --
+    the origin a plain `raise Refused` there has. A handler naming mod_a's
+    class covers it and one naming mod_b's, a sibling, does not, because
+    relay.Refused IS mod_a.Refused and the interpreter says so."""
+    files, idx = _local_tree(tmp_path, {
+        "relay": RELAY, "subclass_callee": callee,
+        "caller_sub_lender": SUBCLASS_CALLER_EXACT.format(lender="mod_a"),
+        "caller_sub_sibling": SUBCLASS_CALLER_EXACT.format(lender="mod_b")})
+    lender = _sites_for(files, idx, "caller_sub_lender")
+    assert len(lender) == 1, lender
+    assert (lender[0]["origins"], lender[0]["classification"], lender[0]["guard"]) == (
+        ["mod_a"], "covered(exact)", "exact"), lender[0]
+    sib = _sites_for(files, idx, "caller_sub_sibling")
+    assert len(sib) == 1, sib
+    assert (sib[0]["origins"], sib[0]["classification"], sib[0]["uncovered"]) == (
+        ["mod_a"], "candidate-escape", ["mod_a"]), sib[0]
+    assert _subclass_verdict(monkeypatch, tmp_path, "caller_sub_lender") == "caught"
+    assert _subclass_verdict(monkeypatch, tmp_path, "caller_sub_sibling") == "escaped"
+
+
+@pytest.mark.parametrize("callee,origins,verdict", [
+    pytest.param(SHADOWED_SUBCLASS_CALLEE, None, "left-as-Unbindable",
+                 id="to-a-class-outside-the-family"),
+    pytest.param(FAMILY_SHADOWED_SUBCLASS_CALLEE, ["mod_a"], "escaped",
+                 id="to-a-borrowed-family"),
+])
+def test_a_subclass_name_rebound_by_a_later_import_is_no_longer_the_subclass(
+        tmp_path, monkeypatch, callee, origins, verdict):
+    """Python's last binding wins for a class name as for any other: an
+    import AFTER `class Unbindable(Refused)` rebinds the name, and a later
+    `raise Unbindable(...)` raises what the import bound -- never the
+    subclass, which no longer has a name. The first row is the input that
+    defeats a fix keeping every class it saw; the second, that the family
+    NAME a rebind to a borrowed `Refused` gives is read first, as everywhere
+    else, to the lender."""
+    files, idx = _local_tree(tmp_path, {
+        "foreign": FOREIGN_CLASS, "subclass_callee": callee,
+        "caller_sub_unguarded": SUBCLASS_CALLER_UNGUARDED,
+        "caller_sub_exact": SUBCLASS_CALLER_EXACT.format(lender="mod_a")})
+    assert idx[str(tmp_path / "subclass_callee.py")].family_subclasses == {}
+    assert _subclass_verdict(monkeypatch, tmp_path, "caller_sub_unguarded") == verdict
+    got = _sites_for(files, idx, "caller_sub_unguarded")
+    if origins is None:
+        assert got == [] and _sites_for(files, idx, "caller_sub_exact") == [], got
+        return
+    assert len(got) == 1 and (got[0]["origins"], got[0]["classification"]) == (
+        origins, "candidate-escape"), got[0]
+    exact = _sites_for(files, idx, "caller_sub_exact")
+    assert len(exact) == 1 and (exact[0]["origins"], exact[0]["classification"]) == (
+        origins, "covered(exact)"), exact[0]
+    assert _subclass_verdict(monkeypatch, tmp_path, "caller_sub_exact") == "caught"
+
+
+def test_a_subclass_name_shadowed_inside_one_def_is_the_subclass_only_elsewhere(tmp_path):
+    """The scope rule of #1573/#1577, on a class name: a def's own import of
+    the name binds it there and only there, so `lent` raises mod_a's class
+    and `own`, in the sibling def, the local subclass -- which the
+    module-level assertion shows was not hoisted away by the def's borrow."""
+    files, idx = _local_tree(tmp_path, {"subclass_callee": LOCAL_SHADOW_CALLEE,
+                                        "caller_sub_local": SUBCLASS_LOCAL_SHADOW_CALLER})
+    info = idx[str(tmp_path / "subclass_callee.py")]
+    assert info.family_subclasses == {"Unbindable": frozenset({"subclass_callee"})}, vars(info)
+    got = {s["callee"]: (s["origins"], s["classification"])
+           for s in _sites_for(files, idx, "caller_sub_local")}
+    assert got == {"subclass_callee.lent": (["mod_a"], "candidate-escape"),
+                   "subclass_callee.own": (["subclass_callee"], "candidate-escape")}, got
+
+
+def test_a_family_name_rebound_after_the_subclass_does_not_reach_its_base(tmp_path, monkeypatch):
+    """Bases are read as of the class statement, as Python reads them.
+    `Unbindable(Refused)` derives from the module's FIRST `Refused`; a
+    `from mod_a import Refused` written later rebinds the name and leaves the
+    base alone. So `<mod>.Refused` at the caller is mod_a's class, which the
+    raised subclass does NOT derive from: an exact escape, which the
+    interpreter confirms. Reading the base through the module's final binding
+    would name mod_a's origin and report this site covered."""
+    files, idx = _local_tree(tmp_path, {
+        "subclass_callee": FAMILY_REBOUND_CALLEE,
+        "caller_sub_final": SUBCLASS_CALLER_EXACT.format(lender="subclass_callee"),
+        "caller_sub_mod_a": SUBCLASS_CALLER_EXACT.format(lender="mod_a"),
+        "caller_sub_base": SUBCLASS_CALLER_BASE})
+    info = idx[str(tmp_path / "subclass_callee.py")]
+    assert info.family_subclasses == {"Unbindable": frozenset({"subclass_callee"})}, vars(info)
+    assert info.refused_names == {"Refused": "mod_a"}, info.refused_names
+    for caller, row in (("caller_sub_final", ("candidate-escape", ["subclass_callee"])),
+                        ("caller_sub_mod_a", ("candidate-escape", ["subclass_callee"])),
+                        ("caller_sub_base", ("covered(base)", []))):
+        got = _sites_for(files, idx, caller)
+        assert len(got) == 1 and (got[0]["origins"], got[0]["classification"],
+                                  got[0]["uncovered"]) == (["subclass_callee"], *row), (caller, got)
+    assert _subclass_verdict(monkeypatch, tmp_path, "caller_sub_final") == "escaped"
+    assert _subclass_verdict(monkeypatch, tmp_path, "caller_sub_mod_a") == "escaped"
+    assert _subclass_verdict(monkeypatch, tmp_path, "caller_sub_base") == "caught"
+
+
+@pytest.mark.parametrize("beta", [PLAY_NON_FAMILY_RAISER, PLAIN],
+                         ids=["other-candidate-outside-the-family", "other-candidate-quiet"])
+def test_a_collision_whose_raising_candidate_raises_a_subclass_is_a_site(tmp_path, beta):
+    """The collision branch tests each candidate for a family and for a
+    raising def before emitting a row; a subclass raise must count there as
+    in the single-callee branch, or the site is dropped as unable to refuse
+    under any resolution. Each candidate is read with its own tree."""
+    files = _collision_tree(tmp_path, PLAY_SUBCLASS_RAISER, beta,
+                            "caller_amb_sub", CALLER_AMBIG_SUBCLASS)
+    idx = rss.build_index(files)
+    got = _sites_for(files, idx, "caller_amb_sub")
+    assert len(got) == 1, got
+    assert (got[0]["classification"], got[0]["guard"]) == ("ambiguous-callee", "none"), got[0]
+    assert len(got[0]["candidates"]) == 2, got[0]
+
+
+def test_a_collision_where_no_candidate_raises_a_refusal_is_not_a_site(tmp_path):
+    """The multi-candidate mirror of the rule-8 control: two same-stem
+    candidates whose `fetch` each raise a same-named class outside the
+    family cannot refuse under ANY resolution, so there is no row."""
+    files = _collision_tree(tmp_path, PLAY_NON_FAMILY_RAISER, PLAY_NON_FAMILY_RAISER,
+                            "caller_amb_other", CALLER_AMBIG_SUBCLASS)
+    idx = rss.build_index(files)
+    assert _sites_for(files, idx, "caller_amb_other") == []
+
+
+def test_a_dotted_base_is_not_resolved_and_the_refusal_escapes_unlisted(tmp_path, monkeypatch):
+    """A stated blind spot, pinned. `class Unbindable(refusal.Refused)` has
+    no family NAME for a base, so the class is no family subclass by the
+    rule this fix adds and its raise stays unread: the census holds no row
+    while the interpreter lets the refusal out of the caller. On this tree
+    that is the shape of a family kept under another name (`class
+    Refusal(refusal.Refused, Exception)`), which the census cannot see on
+    the raise or the handler side either; it is filed on its own, not
+    absorbed here."""
+    files, idx = _local_tree(tmp_path, {"subclass_callee": DOTTED_BASE_CALLEE,
+                                        "caller_sub_unguarded": SUBCLASS_CALLER_UNGUARDED})
+    info = idx[str(tmp_path / "subclass_callee.py")]
+    assert info.family_subclasses == {}, vars(info)
+    assert _sites_for(files, idx, "caller_sub_unguarded") == []
+    assert _subclass_verdict(monkeypatch, tmp_path, "caller_sub_unguarded") == "escaped"
+
+
+def test_with_the_subclass_lookup_reverted_the_subclass_site_is_absent_again(tmp_path):
+    """Mutant 1 of 3: `raise_origins` back to reading a family name alone,
+    compiled in memory from the shipped source. The issue's own measurement,
+    re-derived -- `load_capture` raises nothing the census knows, and the
+    unguarded caller is gone -- so the red-first control is red under it and
+    green only through the lookup."""
+    mut = _scanner_with("subs = mod.family_subclasses_at(txt, node) if fam is None else ()",
+                        "subs = ()")
+    files, idx = _local_tree(tmp_path, {"subclass_callee": SUBCLASS_CALLEE,
+                                        "caller_sub_unguarded": SUBCLASS_CALLER_UNGUARDED})
+    mut_idx = mut.build_index(files)
+    # the class IS known to the mutant; only the raise stopped reading it
+    assert mut_idx[str(tmp_path / "subclass_callee.py")].family_subclasses == {
+        "Unbindable": frozenset({"subclass_callee"})}
+    got = [s for s in mut.scan(files, mut_idx) if "caller_sub_unguarded.py" in s["site"]]
+    assert got == [], got
+    assert len(_sites_for(files, idx, "caller_sub_unguarded")) == 1
+
+
+def test_with_the_rebinding_reverted_a_shadowed_subclass_name_is_counted_again(tmp_path):
+    """Mutant 2 of 3: the import no longer unbinds a local subclass's name.
+    `raise Unbindable(...)` after the rebind is no refusal, and the mutant
+    reports the caller a candidate escape -- the rule-8 shadow control red
+    under it: a site invented for a raise Python cannot catch as a refusal."""
+    mut = _scanner_with(
+        "                for nm in bound:\n"
+        "                    self.family_subclasses.pop(nm, None)",
+        "                pass")
+    files = _local_tree(tmp_path, {"foreign": FOREIGN_CLASS,
+                                   "subclass_callee": SHADOWED_SUBCLASS_CALLEE,
+                                   "caller_sub_unguarded": SUBCLASS_CALLER_UNGUARDED})[0]
+    idx = mut.build_index(files)
+    got = [s for s in mut.scan(files, idx) if "caller_sub_unguarded.py" in s["site"]]
+    assert [(s["classification"], s["uncovered"]) for s in got] == [
+        ("candidate-escape", ["subclass_callee"])], got
+
+
+def test_with_every_local_class_counted_the_rule_8_control_goes_red(tmp_path):
+    """Mutant 3 of 3: the fix as its own cheap imitation -- any class defined
+    in the module reads as a subclass of the module's family. The
+    `Unbindable(Exception)` control is red under it: a def that raises no
+    refusal is reported a candidate escape."""
+    mut = _scanner_with(
+        "                if fams:\n"
+        "                    self.family_subclasses[node.name] = frozenset(fams)",
+        "                if True:\n"
+        "                    self.family_subclasses[node.name] = "
+        "frozenset(fams or {self.path.stem})")
+    files = _local_tree(tmp_path, {"subclass_callee": NON_FAMILY_CALLEE,
+                                   "caller_sub_unguarded": SUBCLASS_CALLER_UNGUARDED})[0]
+    idx = mut.build_index(files)
+    got = [s for s in mut.scan(files, idx) if "caller_sub_unguarded.py" in s["site"]]
+    assert [(s["callee"], s["classification"]) for s in got] == [
+        ("subclass_callee.load_capture", "candidate-escape")], got
+
+
+# ---------------------------------------------------------------------------
+# #2093 controls: a RELATIVE from-import rebinds its names like any other
+# ---------------------------------------------------------------------------
+# `_bind` recorded an `ast.ImportFrom` only at `level == 0`, so `from . import
+# X` bound nothing: a family subclass, or the family NAME, that a relative
+# import shadowed kept its entry, and a later `raise X(...)` was attributed to
+# the module's OWN origin. At a caller guarding `except <mod>.Refused` that
+# read `covered(exact)` while the interpreter lets the raise out when the
+# sibling's class is no subclass of the module's: a false COVERED, the
+# direction that hides a refusal rendered as a FAIL. The relative import
+# binds the name to a module this scan cannot name, so the fix makes the
+# raise read as UNKNOWN -- no origin, no row. Each control plants the issue's
+# shape and holds the census to the interpreter: the callee FILE is run as a
+# member of a real package (`pkg`), whose `__init__` holds the classes its
+# `from . import` binds, and the census then reads that very file.
+
+RELATIVE_PKG_INIT = '''
+class NotTheFamily(Exception):                # of no family, under both names
+    pass
+
+Refused = NotTheFamily                        # what `from . import Refused` binds
+
+Unbindable = NotTheFamily                     # what `from . import Unbindable` binds
+'''
+
+# the issue's `fam_mod` shape: the family NAME, shadowed by a relative import
+RELATIVE_FAMILY_CALLEE = '''
+import refusal
+
+class Refused(refusal.Refused, Exception):    # the module's own family, at first
+    pass
+
+from . import Refused                         # the name is now the package's class, of no family
+
+RAISED = []              # written when a def RUNS: a 'caught' is never a silent callee
+
+def load_capture(p):
+    RAISED.append(p)
+    raise Refused(f"cannot bind {p}")         # the def's ONLY raise: of the name as rebound
+'''
+
+# the issue's `sub_mod` shape: a family SUBCLASS's name, shadowed the same way
+RELATIVE_SUBCLASS_CALLEE = '''
+import refusal
+
+class Refused(refusal.Refused, Exception):    # the module's own family, intact
+    pass
+
+class Unbindable(Refused):                    # a SUBCLASS of it, by name until the next line
+    pass
+
+from . import Unbindable                      # the name is now the package's class, of no family
+
+RAISED = []
+
+def load_capture(p):
+    RAISED.append(p)
+    raise Unbindable(f"cannot bind {p}")      # the def's ONLY raise: of the name as rebound
+
+def plain(p):
+    RAISED.append(p)
+    raise Refused("plain")                    # the family's own raise: a site all along
+'''
+
+# the subclass derived BEFORE the family name is rebound: still this module's family
+RELATIVE_LATE_SUBCLASS_CALLEE = '''
+import refusal
+
+class Refused(refusal.Refused, Exception):    # the module's own family, at first
+    pass
+
+class Unbindable(Refused):                    # derives from THAT class, for good
+    pass
+
+from . import Refused                         # the NAME rebinds later; the base does not
+
+RAISED = []
+
+def load_capture(p):
+    RAISED.append(p)
+    raise Unbindable(f"cannot bind {p}")
+
+def plain(p):
+    RAISED.append(p)
+    raise refusal.Refused("plain")            # the base by its dotted name: still read
+'''
+
+RELATIVE_CALLER_UNGUARDED = '''
+import {callee}
+
+def go(p):
+    return {callee}.load_capture(p)           # unguarded
+'''
+
+RELATIVE_CALLER_EXACT = '''
+import {callee}
+
+def go(p):
+    try:
+        return {callee}.load_capture(p)
+    except {callee}.Refused as e:             # {callee}'s class: which the raise may not derive from
+        print("REFUSED", e)
+'''
+
+RELATIVE_CALLER_BASE = '''
+import refusal
+import {callee}
+
+def go(p):
+    try:
+        return {callee}.load_capture(p)
+    except refusal.Refused as e:              # the common base
+        print("REFUSED", e)
+'''
+
+RELATIVE_PLAIN_CALLER = '''
+import {callee}
+
+def go(p):
+    return {callee}.plain(p)                  # a raise that stays readable: a site before and after
+'''
+
+
+def _relative_pkg(tmp_path: pathlib.Path) -> None:
+    """The real package a planted callee's `from . import X` resolves against
+    at runtime: both names are one class OUTSIDE the family."""
+    d = tmp_path / "pkg"
+    d.mkdir(exist_ok=True)
+    (d / "__init__.py").write_text(RELATIVE_PKG_INIT)
+
+
+def _relative_verdict(monkeypatch, tmp_path: pathlib.Path, callee_stem: str,
+                      caller: str, fn: str = "go") -> str:
+    """What the INTERPRETER does with a planted caller of a callee whose
+    relative import must resolve: the callee file is executed as `pkg.<stem>`,
+    a member of the real package beside it, so its `from . import X` binds
+    `pkg.X`; the caller, run under its own stem, finds that very module
+    object under the bare stem the census resolves. 'caught' when the callee
+    RAISED and the caller came back, 'escaped' when a refusal left it,
+    'left-as-<class>' when something that is no refusal left it, 'not-run'
+    when the callee never raised -- a defect in the planting, not a verdict."""
+    import refusal                            # noqa: E402  (tools/ is on sys.path above)
+    for name in [n for n in sys.modules if n == "pkg" or n.startswith("pkg.")]:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    monkeypatch.syspath_prepend(tmp_path)
+    spec = importlib.util.spec_from_file_location(
+        f"pkg.{callee_stem}", tmp_path / f"{callee_stem}.py")
+    callee = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, f"pkg.{callee_stem}", callee)
+    spec.loader.exec_module(callee)
+    # the caller's `import <stem>` must find THIS object: re-run as a
+    # top-level module the file has no package, and the import would fail
+    monkeypatch.setitem(sys.modules, callee_stem, callee)
+    mod = _import(monkeypatch, tmp_path / f"{caller}.py")
+    try:
+        getattr(mod, fn)("x")
+    except refusal.Refused:
+        return "escaped"
+    except Exception as e:                    # noqa: BLE001  reported, never swallowed
+        return f"left-as-{type(e).__name__}"
+    return "caught" if callee.RAISED else "not-run"
+
+
+@pytest.mark.parametrize("caller,fn,python", [
+    pytest.param(RELATIVE_CALLER_BASE, "go", "left-as-NotTheFamily", id="base-guard"),
+    pytest.param(RELATIVE_CALLER_EXACT, "go", "caught", id="exact-guard-on-the-rebound-name"),
+    pytest.param(RELATIVE_CALLER_UNGUARDED, "go", "left-as-NotTheFamily", id="unguarded"),
+])
+def test_a_family_name_shadowed_by_a_relative_import_raises_no_known_origin(
+        tmp_path, monkeypatch, caller, fn, python):
+    """The issue's `fam_mod` shape, red first: `from . import Refused` after
+    `class Refused(...)` left `refused_names` standing, so `load_capture`
+    read as raising this module's own class and the base guard read
+    `covered(base)` -- while the interpreter lets the raise out, since the
+    class the relative import bound is no refusal. The exact guard does catch
+    it, being the same object, so the row it had was right by accident of
+    the stale name. What leaves the caller is no refusal, so the census
+    holds no row for any of the three. The module-level assertion keeps the
+    control honest about which fix passes it: the name is no family of this
+    module's, not resolved to some other lender."""
+    files, idx = _local_tree(tmp_path, {"fam_mod": RELATIVE_FAMILY_CALLEE,
+                                        "caller_rel": caller.format(callee="fam_mod")})
+    _relative_pkg(tmp_path)
+    info = idx[str(tmp_path / "fam_mod.py")]
+    assert info.refused_names == {}, info.refused_names
+    assert rss.raise_origins(info, "load_capture") == set()
+    assert _relative_verdict(monkeypatch, tmp_path, "fam_mod", "caller_rel", fn) == python
+    assert _sites_for(files, idx, "caller_rel") == []
+
+
+@pytest.mark.parametrize("caller,python", [
+    pytest.param(RELATIVE_CALLER_EXACT, "left-as-NotTheFamily",
+                 id="exact-guard-on-the-modules-own-class"),
+    pytest.param(RELATIVE_CALLER_UNGUARDED, "left-as-NotTheFamily", id="unguarded"),
+])
+def test_a_subclass_name_shadowed_by_a_relative_import_is_no_longer_the_subclass(
+        tmp_path, monkeypatch, caller, python):
+    """The issue's `sub_mod` shape, red first: `from . import Unbindable`
+    after `class Unbindable(Refused)` left `family_subclasses` standing, so
+    `load_capture` read as raising this module's family and `except
+    sub_mod.Refused` read `covered(exact)` -- while the interpreter lets the
+    raise out: the class the relative import bound derives from nothing in
+    this module. The plain family raise beside it keeps its row, so the
+    module was not dropped as a whole."""
+    files, idx = _local_tree(tmp_path, {
+        "sub_mod": RELATIVE_SUBCLASS_CALLEE,
+        "caller_rel": caller.format(callee="sub_mod"),
+        "caller_rel_plain": RELATIVE_PLAIN_CALLER.format(callee="sub_mod")})
+    _relative_pkg(tmp_path)
+    info = idx[str(tmp_path / "sub_mod.py")]
+    assert info.family_subclasses == {}, vars(info)
+    assert info.refused_names == {"Refused": "sub_mod"}, info.refused_names
+    assert _relative_verdict(monkeypatch, tmp_path, "sub_mod", "caller_rel") == python
+    assert _sites_for(files, idx, "caller_rel") == []
+    plain = _sites_for(files, idx, "caller_rel_plain")
+    assert len(plain) == 1 and (plain[0]["origins"], plain[0]["classification"]) == (
+        ["sub_mod"], "candidate-escape"), plain
+    assert _relative_verdict(monkeypatch, tmp_path, "sub_mod", "caller_rel_plain") == "escaped"
+
+
+def test_a_subclass_derived_before_the_relative_rebind_keeps_its_row(tmp_path, monkeypatch):
+    """`class Unbindable(Refused)` derives from the local class for good; a
+    `from . import Refused` written later rebinds the family NAME alone. Its
+    raise is still this module's family and must stay in the census -- and
+    would leave it the moment the family name does, since `scan` skips a
+    module `has_family` calls family-less. The pre-filter reads a module-level
+    subclass, and the module's `Refused` bound by a relative import, as a
+    family path; a raise of the base by its dotted name stays readable for
+    the same reason. The interpreter is asked first: each is a refusal that
+    escapes the unguarded caller."""
+    files, idx = _local_tree(tmp_path, {
+        "late_sub": RELATIVE_LATE_SUBCLASS_CALLEE,
+        "caller_rel_late": RELATIVE_CALLER_UNGUARDED.format(callee="late_sub"),
+        "caller_rel_late_plain": RELATIVE_PLAIN_CALLER.format(callee="late_sub")})
+    _relative_pkg(tmp_path)
+    info = idx[str(tmp_path / "late_sub.py")]
+    assert (info.refused_names, dict(info.family_subclasses), info.has_family) == (
+        {}, {"Unbindable": frozenset({"late_sub"})}, True), vars(info)
+    assert _relative_verdict(monkeypatch, tmp_path, "late_sub", "caller_rel_late") == "escaped"
+    got = {s["callee"]: (s["origins"], s["classification"])
+           for s in _sites_for(files, idx, "caller_rel_late")}
+    assert got == {"late_sub.load_capture": (["late_sub"], "candidate-escape")}, got
+    assert _relative_verdict(monkeypatch, tmp_path, "late_sub", "caller_rel_late_plain") == "escaped"
+    plain = _sites_for(files, idx, "caller_rel_late_plain")
+    assert len(plain) == 1 and (plain[0]["origins"], plain[0]["classification"]) == (
+        ["refusal"], "candidate-escape"), plain
+
+
+def test_the_modules_refused_attribute_still_reads_as_its_own_after_the_rebind(
+        tmp_path, monkeypatch):
+    """A stated blind spot, pinned. The fix unbinds the NAME; `refused_origin`
+    -- what `<mod>.Refused` is to a handler -- still names the local class
+    after `from . import Refused` rebound the attribute. So a subclass derived
+    from the local class before the rebind reads `covered(exact)` under
+    `except <mod>.Refused`, which at runtime is the package's class and lets
+    the refusal out. The same stale origin is reachable through `import x as
+    Refused`, where the module was skipped as family-less until `has_family`
+    read its subclass -- so the site was ABSENT, not covered. It is filed on
+    its own, not absorbed here."""
+    files, idx = _local_tree(tmp_path, {
+        "late_sub": RELATIVE_LATE_SUBCLASS_CALLEE,
+        "caller_rel_attr": RELATIVE_CALLER_EXACT.format(callee="late_sub")})
+    _relative_pkg(tmp_path)
+    assert _relative_verdict(monkeypatch, tmp_path, "late_sub", "caller_rel_attr") == "escaped"
+    got = _sites_for(files, idx, "caller_rel_attr")
+    assert [(s["origins"], s["classification"], s["guard"]) for s in got] == [
+        (["late_sub"], "covered(exact)", "exact")], got
+
+
+# the shapes the issue's test plan named, read through `ModInfo` alone: the
+# census side of each, where no runtime planting is needed to know the answer
+RELATIVE_LEVEL_TWO = '''
+import refusal
+
+class Refused(refusal.Refused, Exception): pass
+class Unbindable(Refused): pass
+from .. import Unbindable
+
+def go(p): raise Unbindable(p)
+'''
+
+RELATIVE_ALIASED = '''
+import refusal
+
+class Refused(refusal.Refused, Exception): pass
+class Unbindable(Refused): pass
+from .sib import Unbindable as Refused
+
+def go(p): raise Refused(p)
+def own(p): raise Unbindable(p)
+'''
+
+RELATIVE_IN_A_DEF = '''
+import refusal
+
+class Refused(refusal.Refused, Exception): pass
+class Unbindable(Refused): pass
+
+def name(p):
+    from . import Refused
+    raise Refused(p)
+
+def subclass(p):
+    from . import Unbindable
+    raise Unbindable(p)
+
+def own(p):
+    raise Refused(p)
+def own_sub(p):
+    raise Unbindable(p)
+'''
+
+RELATIVE_THEN_ABSOLUTE = '''
+import refusal
+
+class Refused(refusal.Refused, Exception): pass
+from . import Refused
+from mod_a import Refused                       # the LAST binding wins, as for any name
+
+def go(p): raise Refused(p)
+'''
+
+RELATIVE_BEFORE_THE_CLASS = '''
+import refusal
+
+from . import Refused
+class Refused(refusal.Refused, Exception): pass    # the class is the LAST binding: it wins
+
+def go(p): raise Refused(p)
+'''
+
+
+@pytest.mark.parametrize("label,body,names,subs,origins", [
+    pytest.param("level-two", RELATIVE_LEVEL_TWO, {"Refused": "shape"},
+                 {}, {"go": set()}, id="from-..-import"),
+    pytest.param("aliased", RELATIVE_ALIASED, {}, {"Unbindable": frozenset({"shape"})},
+                 {"go": set(), "own": {"shape"}}, id="from-.sib-import-X-as-Refused"),
+    pytest.param("in-a-def", RELATIVE_IN_A_DEF, {"Refused": "shape"},
+                 {"Unbindable": frozenset({"shape"})},
+                 {"name": set(), "subclass": set(), "own": {"shape"}, "own_sub": {"shape"}},
+                 id="relative-import-inside-a-function"),
+    pytest.param("then-absolute", RELATIVE_THEN_ABSOLUTE, {"Refused": "mod_a"}, {},
+                 {"go": {"mod_a"}}, id="a-later-absolute-import-wins"),
+    pytest.param("before-the-class", RELATIVE_BEFORE_THE_CLASS, {"Refused": "shape"}, {},
+                 {"go": {"shape"}}, id="a-later-local-class-wins"),
+])
+def test_the_relative_import_shapes_read_through_modinfo(
+        tmp_path, label, body, names, subs, origins):
+    """The test plan's edge cases, pinned on the reader: `from .. import X`
+    (level 2), an aliased relative import, one written inside a def -- which
+    unbinds the name there and only there, the sibling defs keeping the
+    module's -- and the last-binding rule on both sides of a relative import.
+    Each `raise` resolves to an origin or to none, as Python's binding of the
+    name at that point decides."""
+    p = tmp_path / "shape.py"
+    p.write_text(body)
+    mod = rss.ModInfo(p)
+    assert (mod.refused_names, dict(mod.family_subclasses)) == (names, subs), label
+    assert {f: set(rss.raise_origins(mod, f)) for f in mod.funcs} == origins, label
+
+
+# the one relative import on this tree (`tools/probes/tpd592_drift_report.py`,
+# `from .tpd592_rerun_compare import diff, field_diff`), planted at module
+# level beside an intact family and subclass
+RELATIVE_UNRELATED_CALLEE = '''
+import refusal
+
+class Refused(refusal.Refused, Exception): pass
+
+from .tpd592_rerun_compare import diff, field_diff
+
+class Unbindable(Refused): pass
+
+RAISED = []
+
+def load_capture(p):
+    RAISED.append(p)
+    raise Unbindable(p)
+
+def plain(p):
+    RAISED.append(p)
+    raise Refused(p)
+'''
+
+
+def test_a_relative_import_of_unrelated_names_leaves_the_family_bindings_alone(tmp_path):
+    """Rule 8's other input: the fix must not unbind on the IMPORT FORM
+    alone. A relative import naming no family and no subclass changes nothing
+    beside an intact family and subclass: both raises keep their rows, and
+    the bindings read exactly as without it -- only the two imported names
+    are recorded as relative."""
+    files, idx = _local_tree(tmp_path, {
+        "unrel": RELATIVE_UNRELATED_CALLEE,
+        "caller_rel_unrel": RELATIVE_CALLER_UNGUARDED.format(callee="unrel"),
+        "caller_rel_unrel_plain": RELATIVE_PLAIN_CALLER.format(callee="unrel")})
+    info = idx[str(tmp_path / "unrel.py")]
+    assert (info.refused_names, dict(info.family_subclasses), info.relative) == (
+        {"Refused": "unrel"}, {"Unbindable": frozenset({"unrel"})},
+        {"diff", "field_diff"}), vars(info)
+    sub = _sites_for(files, idx, "caller_rel_unrel")
+    assert len(sub) == 1 and (sub[0]["origins"], sub[0]["classification"]) == (
+        ["unrel"], "candidate-escape"), sub
+    plain = _sites_for(files, idx, "caller_rel_unrel_plain")
+    assert len(plain) == 1 and plain[0]["origins"] == ["unrel"], plain
+
+
+def _mutant_rows(mut, files) -> dict[str, tuple[list[str], str]]:
+    """A mutant scanner's rows for the `caller_rel_*` files, by caller stem:
+    (origins, classification) each, so a control's red is read as the row
+    the pre-fix reader produced."""
+    idx = mut.build_index(files)
+    return {s["site"].split("/")[-1].split(":")[0].removesuffix(".py"):
+            (s["origins"], s["classification"])
+            for s in mut.scan(files, idx) if "caller_rel_" in s["site"]}
+
+
+def test_with_the_relative_binding_reverted_both_shadowed_names_are_counted_again(tmp_path):
+    """Mutant 1 of 4: `_bind` back to binding nothing for a relative
+    from-import -- the pre-fix reader, compiled in memory from the shipped
+    source. Both of the issue's shapes are red under it, each as the false
+    covered the issue measured: the base guard over `fam_mod` and the exact
+    guard over `sub_mod`."""
+    mut = _scanner_with("            relative.add(nm)\n            bound.append(nm)",
+                        "            pass")
+    files = _local_tree(tmp_path, {
+        "fam_mod": RELATIVE_FAMILY_CALLEE, "sub_mod": RELATIVE_SUBCLASS_CALLEE,
+        "caller_rel_base": RELATIVE_CALLER_BASE.format(callee="fam_mod"),
+        "caller_rel_exact": RELATIVE_CALLER_EXACT.format(callee="sub_mod")})[0]
+    got = _mutant_rows(mut, files)
+    assert got == {"caller_rel_base": (["fam_mod"], "covered(base)"),
+                   "caller_rel_exact": (["sub_mod"], "covered(exact)")}, got
+
+
+def test_with_the_family_name_unbind_reverted_the_shadowed_family_name_is_counted_again(tmp_path):
+    """Mutant 2 of 4: a relative import still unbinds a subclass's name but
+    no longer the family NAME's. `raise Refused(...)` after `from . import
+    Refused` is this module's own class again to the census -- the `fam_mod`
+    control red under it -- while the `sub_mod` one stays green, so the two
+    unbinds are shown to be two."""
+    mut = _scanner_with(
+        "                if isinstance(node, ast.ImportFrom) and node.level >= 1:",
+        "                if False:")
+    files = _local_tree(tmp_path, {
+        "fam_mod": RELATIVE_FAMILY_CALLEE, "sub_mod": RELATIVE_SUBCLASS_CALLEE,
+        "caller_rel_base": RELATIVE_CALLER_BASE.format(callee="fam_mod"),
+        "caller_rel_exact": RELATIVE_CALLER_EXACT.format(callee="sub_mod")})[0]
+    got = _mutant_rows(mut, files)
+    assert got == {"caller_rel_base": (["fam_mod"], "covered(base)")}, got
+
+
+def test_with_the_scope_checks_reverted_a_defs_relative_import_leaks_the_module_binding(tmp_path):
+    """Mutant 3 of 4, both scope lookups: without the `relative` check in
+    `family_name_at`, a def's `from . import Refused` falls through to the
+    module's family name; without it in `family_subclasses_at`, a def's
+    `from . import Unbindable` falls through to the module's subclass. The
+    sibling defs are right either way, so the red is the def's own raise."""
+    p = tmp_path / "shape.py"
+    p.write_text(RELATIVE_IN_A_DEF)
+    shipped = rss.ModInfo(p)
+    for old, new, fn, sibling in (
+            ("            if name in b.relative:\n                return None",
+             "            if False:\n                return None", "name", "own"),
+            ("            if name in b.imports or name in b.from_imports or name in b.relative:",
+             "            if name in b.imports or name in b.from_imports:", "subclass", "own_sub")):
+        mut = _scanner_with(old, new)
+        mod = mut.ModInfo(p)
+        assert rss.raise_origins(shipped, fn) == set(), fn        # the shipped reader: unknown
+        assert mut.raise_origins(mod, fn) == {"shape"}, fn        # the module's class again
+        assert mut.raise_origins(mod, sibling) == {"shape"}, fn
+
+
+def test_with_the_prefilter_terms_reverted_the_module_is_skipped_as_family_less(tmp_path):
+    """Mutant 4 of 4: `has_family` back to the family names alone. With the
+    family name unbound, the module reads family-less and `scan` drops it
+    whole -- the subclass derived before the rebind, a refusal the
+    interpreter lets escape, and the raise of the base both leave the census."""
+    mut = _scanner_with(
+        "        self.has_family = (bool(self.refused_names) or bool(self.family_subclasses)\n"
+        "                           or FAMILY_NAME in self.relative\n",
+        "        self.has_family = (bool(self.refused_names)\n")
+    files = _local_tree(tmp_path, {
+        "late_sub": RELATIVE_LATE_SUBCLASS_CALLEE,
+        "caller_rel_late": RELATIVE_CALLER_UNGUARDED.format(callee="late_sub"),
+        "caller_rel_late_plain": RELATIVE_PLAIN_CALLER.format(callee="late_sub")})[0]
+    idx = mut.build_index(files)
+    assert idx[str(tmp_path / "late_sub.py")].has_family is False
+    assert [s for s in mut.scan(files, idx) if "caller_rel_" in s["site"]] == []
