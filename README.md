@@ -74,8 +74,8 @@ graph LR
     F3["· Measurement ground truth"]
   end
   subgraph minimoog["Minimoog voice"]
-    M1["✓ One Moog voice bit-exact"]
-    M2["✓ Matches our own spec"]
+    M1["! One Moog voice bit-exact"]
+    M2["! Matches our own spec"]
     M3["? Matches software references"]
     M4["✗ Matches real hardware"]
   end
@@ -111,8 +111,8 @@ graph LR
   style F1 fill:#0E6B5E,color:#fff
   style F2 fill:#0E6B5E,color:#fff
   style F3 fill:#3f8f5f,color:#fff
-  style M1 fill:#0E6B5E,color:#fff
-  style M2 fill:#0E6B5E,color:#fff
+  style M1 fill:#9A6510,color:#fff
+  style M2 fill:#9A6510,color:#fff
   style M3 fill:#5B4B8A,color:#fff
   style M4 fill:#8E2438,color:#fff
   style D1 fill:#0E6B5E,color:#fff
@@ -130,8 +130,8 @@ graph LR
 | `F1` | Ladder bit-exact | **STAMPED** | node/F1-ladder |
 | `F2` | Modal bank bit-exact | **STAMPED** | node/F2-modal |
 | `F3` | Measurement ground truth | **GREEN** | 153 passed in 4.07s |
-| `M1` | One Moog voice bit-exact | **STAMPED** | node/M1-voice |
-| `M2` | Matches our own spec | **STAMPED** | node/M2-minimoog |
+| `M1` | One Moog voice bit-exact | **STALE** | model/voice_fx.py changed since this was last run |
+| `M2` | Matches our own spec | **STALE** | model/voice_fx.py changed since this was last run |
 | `M3` | Matches software references **fidelity** | **REFUSED** | docs/reference-compare-results.json carries no passed/ok/success/green key -- no verdict to read |
 | `M4` | Matches real hardware **fidelity** | **BLOCKED** | 0 of 222 Legowelt recordings qualify -- needs one documented self-oscillation clip |
 | `D1` | Drum kit bit-exact | **STAMPED** | node/D-drums-bitexact |
