@@ -58,3 +58,83 @@ def test_malformed_spec_refuses(spec):
     with pytest.raises(SystemExit) as e:
         vs.parse_expect_first(spec)
     assert str(e.value.code).startswith("REFUSED")
+
+
+# ---- #2271: main() dispatches --expect-first / --rtl / --inject on presence ----
+# An empty value used to fall through every `if a.opt:`, so `--expect-first ""`
+# skipped the --expect-fail requirement and `--rtl ""` / `--inject ""` were
+# dropped from the bench's argv: the clean default RTL ran, under the name of
+# the start-red path that was asked for. The work functions below are recorders,
+# so a test reads which path was taken, not an exit code two paths share.
+
+SCOPED = ["--extremes-index", "0"]     # the required mode, plus --outdir per test
+SCENARIO = [("extremes", "s", {}, [], 10)]
+
+
+class Spy:
+    def __init__(self, monkeypatch):
+        self.calls = []
+        for name, ret in (("extremes_only", SCENARIO), ("domain_scenarios", SCENARIO),
+                          ("headroom", {"worst": {}, "per_scenario": []}),
+                          ("recon_audit", {"scenarios": []}), ("classify", [])):
+            monkeypatch.setattr(vs, name, self._record(name, ret))
+        # main() itself rebinds vv.scenarios; setting it here also makes monkeypatch restore it
+        monkeypatch.setattr(vs.vv, "scenarios", self._record("vv.scenarios", []))
+        monkeypatch.setattr(vs.vv, "main", self._record("vv.main", 0))
+
+    def _record(self, name, ret):
+        def stub(*args, **kwargs):
+            self.calls.append((name, args, kwargs))
+            return ret
+        return stub
+
+    def names(self):
+        return [c[0] for c in self.calls]
+
+
+@pytest.fixture
+def spy(monkeypatch):
+    return Spy(monkeypatch)
+
+
+@pytest.mark.parametrize("extra", [[], ["--rtl", "/some/rtl", "--inject", "LADDER_XG25"]],
+                         ids=["omitted", "valid"])
+def test_rtl_and_inject_reach_the_bench_when_valid_or_omitted(spy, tmp_path, extra):
+    rc = vs.main(SCOPED + ["--outdir", str(tmp_path)] + extra)
+    assert rc == 0
+    assert spy.names() == ["extremes_only", "headroom", "vv.main"]
+    assert spy.calls[-1][1][0] == ["--set", "full", "--outdir", str(tmp_path)] + extra
+
+
+@pytest.mark.parametrize("opt", ["--rtl", "--inject"])
+@pytest.mark.parametrize("value", ["", "   "], ids=["empty", "blank"])
+def test_empty_rtl_or_inject_refuses_before_headroom_and_the_bench(spy, tmp_path, capsys, opt, value):
+    rc = vs.main(SCOPED + ["--outdir", str(tmp_path), opt, value])
+    assert rc == 2
+    out = capsys.readouterr().out
+    assert "verify_voice_scoped: REFUSED" in out and opt in out
+    assert spy.calls == [], f"the empty {opt} fell through to {spy.names()}"
+
+
+@pytest.mark.parametrize("mode", [["--recon-audit", "full"], ["--classify-full"]],
+                         ids=["recon-audit", "classify-full"])
+@pytest.mark.parametrize("opt", ["--rtl", "--inject"])
+def test_empty_rtl_or_inject_refuses_before_the_audit_modes(spy, tmp_path, capsys, mode, opt):
+    rc = vs.main(mode + ["--outdir", str(tmp_path), opt, ""])
+    assert rc == 2
+    assert "verify_voice_scoped: REFUSED" in capsys.readouterr().out
+    assert spy.calls == [], f"the empty {opt} fell through to {spy.names()}"
+
+
+def test_empty_expect_first_without_expect_fail_is_a_usage_error(spy, tmp_path):
+    with pytest.raises(SystemExit) as e:
+        vs.main(SCOPED + ["--outdir", str(tmp_path), "--expect-first", ""])
+    assert e.value.code == 2
+    assert spy.calls == [], f"--expect-first '' skipped the --expect-fail requirement: {spy.names()}"
+
+
+def test_empty_expect_first_with_expect_fail_refuses_before_simulating(spy, tmp_path):
+    with pytest.raises(SystemExit) as e:
+        vs.main(SCOPED + ["--outdir", str(tmp_path), "--expect-fail", "--expect-first", ""])
+    assert str(e.value.code).startswith("REFUSED")
+    assert spy.calls == []

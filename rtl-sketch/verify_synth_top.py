@@ -1295,23 +1295,38 @@ def main(argv=None) -> int:
                          "window that is not the case's full SOLO_SECONDS, so a short run "
                          "cannot be scored as the case")
     a = ap.parse_args(argv)
-    if a.drum_solo and (a.m5a or a.m5a_smoke or a.f1cal_smoke or a.clap_phrase or a.ensemble):
+    # Every plain-string option below is dispatched on PRESENCE (`is not None`),
+    # never on truthiness: an empty value (`--opt ""`, `--opt=`, `--opt
+    # "$UNSET_VAR"`) must reach its handler, which refuses it, rather than fall
+    # through to the default stimulus under that mode's name (#2271).
+    if a.drum_solo is not None and (a.m5a or a.m5a_smoke or a.f1cal_smoke is not None
+                                    or a.clap_phrase or a.ensemble is not None):
         ap.error("--drum-solo is its own stimulus")
-    if a.f1cal_fault and not a.f1cal_smoke:
+    if a.f1cal_fault and a.f1cal_smoke is None:
         ap.error("--f1cal-fault requires --f1cal-smoke")
-    if a.schedule_out and not a.ensemble:
+    if a.schedule_out and a.ensemble is None:
         ap.error("--schedule-out requires --ensemble")
-    if a.ensemble and (a.m5a or a.m5a_smoke or a.f1cal_smoke or a.clap_phrase or a.drum_solo):
+    if a.ensemble is not None and (a.m5a or a.m5a_smoke or a.f1cal_smoke is not None
+                                   or a.clap_phrase or a.drum_solo is not None):
         ap.error("--ensemble is a separate stimulus from --m5a, --f1cal-smoke, --clap-phrase "
                  "and --drum-solo")
-    if a.f1cal_smoke:
+    if a.f1cal_smoke is not None:
         if a.m5a or a.m5a_smoke:
             ap.error("--f1cal-smoke and --m5a are separate stimuli")
         a.filter2x = True                     # the selected filter path only
     if a.filter2x or a.pulse2x:
         a.osc2x = True
     a.outdir = os.path.abspath(a.outdir); os.makedirs(a.outdir, exist_ok=True)
-    if a.rtl:
+    # --rtl "" is refused BEFORE os.path.abspath, which would resolve it to the
+    # CWD -- a directory, so the isdir check below would pass it. --inject "" is
+    # refused here, before any stimulus is generated, rather than at the compile
+    # defines, which the full-chip script() has already run by then.
+    for opt, value in (("--rtl", a.rtl), ("--inject", a.inject)):
+        if value is not None and not value.strip():
+            print(f"verify_synth_top: REFUSED -- {opt} was given an empty value; "
+                  f"omit it for the default, or name a {'directory' if opt == '--rtl' else 'bug'}")
+            return 2
+    if a.rtl is not None:
         a.rtl = os.path.abspath(a.rtl)
         if not os.path.isdir(a.rtl):
             print(f"verify_synth_top: REFUSED -- --rtl {a.rtl} is not a directory"); return 2
@@ -1336,7 +1351,7 @@ def main(argv=None) -> int:
         if case_id not in ("M5A", "M5B"):
             print("verify_synth_top: REFUSED -- unsupported Mono manifest case"); return 2
         cover = {}
-    elif a.f1cal_smoke:
+    elif a.f1cal_smoke is not None:
         try:
             cmds, f1cal_req, tail, f1cal = f1cal_script(a.f1cal_smoke, a.f1cal_fault)
         except (ValueError, vf.CalibrationError) as exc:
@@ -1351,7 +1366,7 @@ def main(argv=None) -> int:
     elif a.clap_phrase:
         cmds, tail, clap = clap_script()
         cover = {}
-    elif a.drum_solo:
+    elif a.drum_solo is not None:
         try:
             cmds, tail, drum_spec = drum_solo_script(a.drum_solo, accent=a.drum_accent,
                                                      seconds=a.drum_seconds)
@@ -1359,7 +1374,7 @@ def main(argv=None) -> int:
             print(f"verify_synth_top: REFUSED -- drum solo stimulus: {exc}")
             return 2
         cover = {}
-    elif a.ensemble:
+    elif a.ensemble is not None:
         try:
             cmds, tail, ens = ensemble_script(a.ensemble, a.ensemble_part)
         except (OSError, ValueError, KeyError, StopIteration) as exc:
@@ -1371,8 +1386,8 @@ def main(argv=None) -> int:
     # The stimulus must reach the cases this bench claims, or it is not the
     # bench it says it is. Checked BEFORE the simulation, so a stimulus edit
     # that quietly drops a circuit refuses instead of passing.
-    focused = (a.m5a or bool(a.f1cal_smoke) or a.clap_phrase
-               or bool(a.drum_solo) or bool(a.ensemble))
+    focused = (a.m5a or a.f1cal_smoke is not None or a.clap_phrase
+               or a.drum_solo is not None or a.ensemble is not None)
     if not focused:
         missing = [dx.STOP_NAMES[i] for i in range(dx.N_STOPS) if i not in cover["stops"]]
         pairs = {b for _, b in dx.PAIRS}
@@ -1407,16 +1422,16 @@ def main(argv=None) -> int:
               f"saw volume correction {m5a['saw_volume_correction_db']:+.5f} dB; "
               + (f"saw drive {m5a['saw_drive']:.2f}; " if m5a['saw_drive'] != 0.75 else "")
               + f"reference sha256 {m5a['manifest']['audio']['sha256']}")
-    elif a.f1cal_smoke:
+    elif a.f1cal_smoke is not None:
         print(f"verify_synth_top: F1 calibration stimulus: saw note 45, drive 1.0, cutoff "
               f"{' / '.join(str(c) for c in F1CAL_CUTOFFS)} Hz at res 0 then res 0.5 at 1 kHz, "
               f"{F1CAL_SEGMENT_S * 1000:.0f} ms each; no drum section")
-    elif a.drum_solo:
+    elif a.drum_solo is not None:
         print(f"verify_synth_top: drum solo {drum_spec['sound']} "
               f"(circuit {drum_spec['stop']} of {dx.N_STOPS}) at accent {drum_spec['accent']:.2f}, "
               f"{drum_spec['seconds']:.2f} s / {drum_spec['n_render']} frames, both drum buses 0.45, "
               f"the voice silent; ROUTE = 0")
-    elif a.ensemble:
+    elif a.ensemble is not None:
         print(f"verify_synth_top: ENSEMBLE {ens['case_id']} part {ens['part']}: patch "
               f"{ens['patch']}, {'dense' if ens['dense'] else 'sparse'} groove, "
               f"{ens['bpm']:.0f} BPM, {ens['bars']} bars, {ens['seconds']:.3f} s "
@@ -1439,7 +1454,7 @@ def main(argv=None) -> int:
         defines.append("VOICE_FILTER_2X")
     if a.pulse2x:
         defines.append("VOICE_PULSE_2X")
-    if a.inject:
+    if a.inject is not None:
         defines.append(f"INJECT_BUG_{a.inject}")
     config = ("2x saw + causal 2x filter candidate" if a.filter2x else
               "2x saw candidate" if a.osc2x else "legacy single-rate waveform")
@@ -1523,7 +1538,7 @@ def main(argv=None) -> int:
     # drive the model from the PREDICTION, not from what the chip reported
     model_writes = [(int(g[5]), int(g[1]), int(g[2]), int(g[3]), int(g[4])) for g in wr]
     ens_schedule = None
-    if a.ensemble:
+    if a.ensemble is not None:
         ens_schedule = ensemble_schedule(ens, wr)
         LAST.update(ensemble=ens_schedule)
         print(f"verify_synth_top: {ens['case_id']} ensemble part {ens['part']}: register schedule "
@@ -1548,7 +1563,7 @@ def main(argv=None) -> int:
             print(f"verify_synth_top: ensemble schedule written to {a.schedule_out}")
             print(f"verify_synth_top: ensemble schedule sha256 {sched_sha}")
     f1cal_bad_words = 0
-    if a.f1cal_smoke:
+    if a.f1cal_smoke is not None:
         # (1) the words that ARRIVED at the register port against the words the
         # calibrated image requested -- the transport claim itself;
         # (2) the model is driven by the REQUESTED data at the pin-predicted
@@ -1604,7 +1619,7 @@ def main(argv=None) -> int:
         if right != left:
             swap += 1
     wav_samples = np.asarray([int(r[1]) for r in i2s[:nper]], dtype=np.int64)
-    if a.drum_solo:
+    if a.drum_solo is not None:
         lag = i2s_lag(exp_i2s[:nper], exp_s[:nper])
         if lag is None:
             print("verify_synth_top: REFUSED -- the wire is not a pure delay of the core's sample "
@@ -1638,7 +1653,7 @@ def main(argv=None) -> int:
         print(f"verify_synth_top: drum solo window sha256 {rep_d['window_sha256']}")
         wav_samples = window
     if a.wav_out:
-        if not (a.m5a or a.drum_solo or a.ensemble):
+        if not (a.m5a or a.drum_solo is not None or a.ensemble is not None):
             print("verify_synth_top: REFUSED -- --wav-out requires --m5a, --drum-solo or --ensemble")
             return 2
         from scipy.io import wavfile  # only the WAV output needs SciPy (#1258)
@@ -1688,7 +1703,7 @@ def main(argv=None) -> int:
               f"(model peak {peak} of 32768): the master clamp is not exercised by this stimulus")
         return 2
     LAST.update(wire_mismatch=mism, swap=swap, width=width, core_bad=core_bad, periods=nper)
-    if a.f1cal_smoke:
+    if a.f1cal_smoke is not None:
         wire = np.asarray([int(r[1]) for r in i2s[:nper]], dtype=np.int64)
         LAST.update(f1cal_wire_sha256=hashlib.sha256(wire.tobytes()).hexdigest(),
                     f1cal_model_sha256=hashlib.sha256(
@@ -1706,13 +1721,13 @@ def main(argv=None) -> int:
               f"to the model; both channels agree; every slot 32 BCLK; the core's own stream matches too")
         if a.m5a:
             print(f"verify_synth_top: {case_id} path verified from SPI pins through the production voice and I2S pins")
-        if a.drum_solo:
+        if a.drum_solo is not None:
             print(f"verify_synth_top: {a.drum_solo} drum path verified from SPI pins through the "
                   f"production drum engine and I2S pins")
-        if a.ensemble:
+        if a.ensemble is not None:
             print(f"verify_synth_top: {ens['case_id']} ensemble part {ens['part']} verified from "
                   f"SPI pins through the COMBINED voice and drum paths to the I2S pins")
-        if a.f1cal_smoke:
+        if a.f1cal_smoke is not None:
             print(f"verify_synth_top: F1 calibration {a.f1cal_smoke} words verified at the register "
                   f"port and its output verified from SPI pins to I2S pins")
         return 0

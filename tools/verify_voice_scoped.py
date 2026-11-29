@@ -277,10 +277,21 @@ def main(argv=None) -> int:
     ap.add_argument("--outdir", required=True)
     ap.add_argument("--json", type=pathlib.Path, default=None)
     a = ap.parse_args(argv)
-    if a.expect_first:
+    # The plain-string options are dispatched on PRESENCE (`is not None`), never
+    # on truthiness: an empty `--expect-first ""` must meet the --expect-fail
+    # requirement and the spec parser's refusal, not skip them, and an empty
+    # --rtl / --inject must refuse here -- before headroom() has spent the model
+    # work and before either is dropped from the bench's argv, which would run
+    # the clean default RTL under the name of the start-red path (#2271).
+    if a.expect_first is not None:
         if not a.expect_fail:
             ap.error("--expect-first requires --expect-fail")
         parse_expect_first(a.expect_first)          # refuse a malformed spec before simulating
+    for opt, value in (("--rtl", a.rtl), ("--inject", a.inject)):
+        if value is not None and not value.strip():
+            print(f"verify_voice_scoped: REFUSED -- {opt} was given an empty value; "
+                  f"omit it for the default RTL / clean build")
+            return 2
     if a.recon_audit:
         scns = {"extremes0": lambda: extremes_only(0), "domain": domain_scenarios,
                 "full": lambda: list(vv.scenarios("full"))}[a.recon_audit]()
@@ -312,16 +323,16 @@ def main(argv=None) -> int:
     for flag in ("osc2x", "filter2x", "pulse2x"):
         if getattr(a, flag):
             argv2.append(f"--{flag}")
-    if a.rtl:
+    if a.rtl is not None:
         argv2 += ["--rtl", a.rtl]
-    if a.inject:
+    if a.inject is not None:
         argv2 += ["--inject", a.inject]
     for d in a.define:
         argv2 += ["--define", d]
     if a.expect_fail:
         argv2.append("--expect-fail")
     rc = vv.main(argv2)
-    if a.expect_first and rc == 0:
+    if a.expect_first is not None and rc == 0:
         caught, msg = check_expect_first(vv.LAST_COMPARE, a.expect_first)
         print(("verify_voice_scoped: control CAUGHT FOR ITS REASON -- " if caught else
                "verify_voice_scoped: CONTROL NOT CAUGHT FOR ITS REASON -- ") + msg)
