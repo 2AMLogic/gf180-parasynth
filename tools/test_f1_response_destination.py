@@ -1077,3 +1077,69 @@ def test_the_rtl_scorers_curve_stays_beside_its_record_even_over_an_rtl_record(
     assert pathlib.Path(record["provenance"]["artefacts"]["ours"]) == scratch / RTL_CURVE
     assert len(_gains(_curve_named_by(record))) == len(GRID)
     assert _files_under(scratch) == [RTL_CURVE, "F1A.json"]
+
+
+# ===========================================================================
+# A blank --results names no directory (#2317)
+# ===========================================================================
+
+#: Every spelling of `--results` that names no directory: the empty string,
+#: the `--flag=` form of it, and -- the rule 8 adversary, which a bare
+#: `== ""` lets through to make a directory called three spaces -- a blank
+#: one. On the defect the first two fall back onto the board and the third
+#: proceeds off it; all three must be refused before anything runs.
+BLANK_RESULTS = [pytest.param(["--results", ""], id="empty"),
+                 pytest.param(["--results="], id="equals-form"),
+                 pytest.param(["--results", "   "], id="blank")]
+
+
+@pytest.mark.parametrize("argv", BLANK_RESULTS)
+@pytest.mark.parametrize("engine", sorted(_CLIS))
+def test_a_blank_results_directory_is_refused_before_anything_runs(
+        board, monkeypatch, capsys, engine, argv):
+    """`--results "$SCRATCH"` with `SCRATCH` unset names no directory, and
+    until #2317 both CLIs read the empty string's falsiness as "not given":
+    the run went to the board, exit 0, no warning, when the caller meant it
+    off the board. Refused here with exit 2 and `REFUSED` on stderr, before
+    the filter path is built and before `base_check`, creating neither board
+    directory.
+
+    What a pass does not establish: that an explicit alias of the board
+    (`--results docs/scorecard/results/.`) is refused. That is the caller
+    naming the board, and `on_board()` / `artefact_destination()` govern it."""
+    _double(board, monkeypatch, engine)
+    monkeypatch.chdir(board["cwd"])       # where run_case.main reads a relative --results
+    assert not board["board"].exists() and not board["shared"].exists()
+
+    capsys.readouterr()
+    code = _cli(engine, *argv)
+    err = capsys.readouterr().err
+    assert code == 2, err
+    assert "REFUSED" in err and "--results" in err, err
+    assert (board["runs"], board["base_checks"]) == (0, 0)
+    assert not board["board"].exists() and not board["shared"].exists()
+
+
+@pytest.mark.parametrize("engine,case_id,curve", PUBLISHED)
+def test_an_omitted_results_directory_is_still_the_board_and_a_named_one_is_not(
+        board, monkeypatch, capsys, tmp_path, engine, case_id, curve):
+    """What the refusal must leave alone: `--results` omitted is still the
+    board, and a real directory still takes the run off it. The off-board leg
+    runs first, over a board nobody has written to, so that "the board is
+    untouched" is read off a directory that does not exist rather than off
+    bytes compared."""
+    _double(board, monkeypatch, engine)
+    scratch = tmp_path / "scratch"
+    assert not scratch.is_relative_to(rc.ROOT)
+
+    assert _cli(engine, "--results", str(scratch)) == 0
+    record = json.loads((scratch / f"{case_id}.json").read_text())
+    assert record["provenance"]["artefacts"]["ours"] == str(scratch / curve)
+    assert _files_under(scratch) == sorted([curve, f"{case_id}.json"])
+    assert not board["board"].exists() and not board["shared"].exists()
+
+    capsys.readouterr()
+    assert _cli(engine) == 0
+    assert json.loads((board["board"] / f"{case_id}.json").read_text())["engine"] \
+        == record["engine"]
+    assert (board["shared"] / curve).is_file()

@@ -140,7 +140,11 @@ def main(argv=None) -> int:
     ap.add_argument("--timeout-s", type=float, default=14400.0)
     a = ap.parse_args(argv)
 
-    outdir = pathlib.Path(a.results) if a.results else rc.RESULTS
+    if a.results is not None and not a.results.strip():
+        print("score_f1_rtl: REFUSED -- --results needs a directory: an empty "
+              "or blank string is not a path", file=sys.stderr)
+        return 2
+    outdir = pathlib.Path(a.results) if a.results is not None else rc.RESULTS
     if not outdir.is_absolute():
         outdir = ROOT / outdir
     on_board = outdir.resolve() == rc.RESULTS.resolve()
