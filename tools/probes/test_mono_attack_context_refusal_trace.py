@@ -33,6 +33,11 @@ it red and what that red would mean.
                      interpreter, exit status and stderr, not a return value.
   rule 8             with one fixture made to exit 1 through the shipped gates,
                      the verdict must say REACHABLE and name it.
+  --only subset      the known-good control runs and is listed on a subset run
+                     too, and the run REFUSES when it does not exit 0 (#2065).
+                     Red on the code as merged: `--only silence` looked that
+                     control up among the subset's rows, missed it, and
+                     printed UNREACHABLE, exit 0, with it never run.
 
 Nothing here needs Mini V3: the probe's playback rig reports what it is asked
 and plays a fixture, and every estimator and gate from `_render_segment` inward
@@ -231,9 +236,42 @@ def test_trace_names_a_reachable_route_rather_than_explaining_it_away(monkeypatc
                    is_insufficient_evidence=True)
 
     def drive(make, **kw):
-        return real(make, **kw) if kw.get("bypass_render_gate") else escaped
+        if make is T.FIXTURES["silence"]["make"] and not kw.get("bypass_render_gate"):
+            return escaped
+        return real(make, **kw)
     monkeypatch.setattr(T, "drive_module", drive)
     result = T.trace({"silence": T.FIXTURES["silence"]})
     assert result["state"] == "REACHABLE", result
     assert result["escapes_through_shipped_gates"] == ["silence"], result
     assert T.main(["--only", "silence"]) == exit_contract.FAIL
+
+
+def test_only_subset_refuses_when_the_known_good_control_does_not_exit_0(monkeypatch, capsys):
+    """#2065: the capture is present and nothing is wrong with it; only the
+    `frozen_capture` module run is stubbed, to exit 2. `--only silence` must
+    REFUSE. Red on the code as merged, and the red is the defect itself: a
+    verdict (UNREACHABLE, exit 0) over one fixture with the known-good control
+    looked up in that subset's rows, never found, never run."""
+    real = T.drive_module
+    failed = dict(exit=exit_contract.REFUSED, refused_at="_render_segment:212 _render_segment -- stub",
+                  reason="stub: the known-good control did not exit 0", raised=None,
+                  is_insufficient_evidence=False)
+
+    def drive(make, **kw):
+        return failed if make is T.FIXTURES["frozen_capture"]["make"] and not kw else real(make, **kw)
+    monkeypatch.setattr(T, "drive_module", drive)
+    assert T.main(["--only", "silence"]) == exit_contract.REFUSED
+    out = capsys.readouterr().out
+    assert "VERDICT: REFUSED" in out and "the known-good control did not exit 0" in out, out
+
+
+def test_only_subset_runs_the_known_good_control_even_when_not_listed():
+    """The other half of #2065, nothing stubbed: `--only silence` still runs
+    the known-good control, lists it as a row, and then gives a real verdict
+    over the fixtures asked for (silence alone stops at both gates:
+    UNREACHABLE, exit 0). A `trace()` that REFUSED every subset would pass the
+    test above and defeat this one's intent."""
+    result = T.trace({"silence": T.FIXTURES["silence"]})
+    good = next(r for r in result["rows"] if r["fixture"] == "frozen_capture")
+    assert good["module"]["exit"] == exit_contract.PASS, good["module"]
+    assert result["state"] == "UNREACHABLE", result["state"]
