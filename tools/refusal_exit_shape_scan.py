@@ -729,19 +729,12 @@ def _entry(file, func, shape, count, owner, reason):
     return dict(file=file, func=func, shape=shape, count=count, owner=owner, reason=reason)
 
 
-# --- the issue's excluded sites: owned by other open issues (#1807's scope note)
+# --- the issue's excluded sites: owned by other open issues (#1807's scope note).
+# cymbal_m_origin, cymbal_vca_clip and cymbal_vca_drive were repaired on main
+# (the scan reads them as 2 now) and their pins removed; cymbal_tone_knob stays.
 EXPECTED += [
-    _entry("tools/cymbal_m_origin.py", "main", "print-exit", 1,
-           "#1806 (same family as #1786; #1789 names the same line)",
-           "'the shared instrument's own controls do not pass': a precondition refusal exiting 1"),
     _entry("tools/cymbal_tone_knob.py", "_report", "print-exit", 1, "#1786",
            "'this instrument's own controls do not pass' behind one bool that also carries a measured disagreement"),
-    _entry("tools/cymbal_vca_clip.py", "main", "print-exit", 1, "#1769 (PR #1792)",
-           "'this instrument's own controls do not pass': a precondition refusal exiting 1"),
-    _entry("tools/cymbal_vca_drive.py", "main", "print-exit", 2,
-           "pinned also in tools/refusal_exit_census.py EXPECTED.sites_outside_set (#804)",
-           "the --require-source exit 1 is that tool's documented contract (argparse help, "
-           "docs/scorecard/cymbal-369/vca-drive/README.md)"),
 ]
 
 # --- found by this scanner on origin/main @ 03148399, NOT TRACED: #1841 owns
@@ -768,6 +761,12 @@ EXPECTED += [
            "no .py files under the root"),
     _entry("tools/probes/hihat/hh_probe.py", "derive_filters", "systemexit-str", 1, "#1841",
            "the formula does not reproduce the two already-stated filters"),
+    _entry("tools/nan_guard_audit.py", "py_sources", "systemexit-str", 2, "#1841",
+           "'REFUSED: {ref} is not a revision' / 'git archive ... failed': NOT TRACED; first read by the "
+           "scan once `ast.Eq` was spelt right (#2272), reads as a precondition refusal"),
+    _entry("tools/probes/hihat/hh_probe.py", "out_dir", "systemexit-str", 2, "#1841",
+           "'REFUSED: cannot create / not writable output directory': NOT TRACED; first read once "
+           "`ast.Eq` was spelt right (#2272)"),
     _entry("tools/probes/trajectory_within_rate_drift.py", "load_old", "systemexit-str", 1, "#1841",
            "the merge-base estimator cannot be read from git"),
     _entry("tools/verify_voice_scoped.py", "parse_expect_first", "systemexit-str", 2, "#1841",

@@ -372,15 +372,17 @@ class TestTheTwoShapesTheWindowMissed:
         raised AttributeError on the first single-operator comparison."""
         eq = """
             def main():
-                code = 2
                 print("REFUSED: x")
+                code = 2
                 if code == 2:
                     return 2
                 return 1
         """
         ne = eq.replace("code == 2", "code != 2")
-        assert hits(eq) == []
-        assert [x["status"] for x in hits(ne)] == [1]
+        # `unread == []` is the non-vacuous half: an unevaluated test also
+        # yields no hit, which is how a first draft of this passed untested.
+        assert hits(eq) == [] and unread(eq) == []
+        assert [x["status"] for x in hits(ne)] == [1] and unread(ne) == []
 
     def test_the_same_conditional_expression_reading_2_for_the_flag_is_not_a_hit(self):
         assert hits("""
