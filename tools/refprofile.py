@@ -173,6 +173,20 @@ class Refused(refusal.Refused, Exception):
     outcome here, distinct from pass and from fail."""
 
 
+class NotQualified(Refused):
+    """The one refusal from `require_capability` that IS an answer: the
+    capability was measured, and the answer is no.
+
+    Everything else it refuses on is a question it cannot answer -- a rig it
+    does not know, a host the verdict is not scoped to, a capability nobody
+    has defined or measured -- and a handler that books those as a FAILED
+    verdict publishes a measurement that was never taken (#1873, the shape
+    #1854 was filed for). The split is at the type so a handler never has to
+    read the message to tell a verdict from a gap. `except Refused` still
+    catches this, so `run_case.capability_refusal` and every other handler
+    that wants the refusal's WORDS is unchanged."""
+
+
 def _rel(p) -> str:
     """A path for a human, and one that CANNOT raise. `relative_to` throws for
     anything outside the repository, and every use of it here is inside a
@@ -659,7 +673,13 @@ def require_capability(rig: str, host: str, capability: str) -> dict:
     missing qualification run, and the true statement -- "Mini V3 is not
     qualified for envelope timing; it IS qualified for pitch, waveform and
     sustained filter" -- sends them to the one calibration that is actually
-    missing. The first wording parked 32 cases."""
+    missing. The first wording parked 32 cases.
+
+    The refusal has two types, and the difference is the caller's exit code
+    (`capability_pack`): `NotQualified` when the capability was MEASURED and
+    rejected -- a verdict, which a gate may FAIL on -- and plain `Refused`
+    when there is no verdict to report, which a gate must REFUSE on and never
+    FAIL."""
     v = verdict_for(rig, host, capability)
     q = v["qualified"]
     if q is True:
@@ -668,10 +688,12 @@ def require_capability(rig: str, host: str, capability: str) -> dict:
              else "has NO VERDICT for (nobody has measured it)")
     ok = [c for c in CAPABILITIES
           if (v.get("capabilities") or {}).get(c) is True]
-    raise Refused(
-        f"{rig} under {host} {state} {capability}. "
-        f"It IS qualified for: {', '.join(ok) or '(nothing)'}. "
-        f"Why: {v.get('why') or '(no reason recorded)'}")
+    msg = (f"{rig} under {host} {state} {capability}. "
+           f"It IS qualified for: {', '.join(ok) or '(nothing)'}. "
+           f"Why: {v.get('why') or '(no reason recorded)'}")
+    if q is False:
+        raise NotQualified(msg)
+    raise Refused(msg)
 
 
 def qualified_rigs(host: str | None = None, capability: str | None = None) -> list:
@@ -903,12 +925,29 @@ def file_sha256(path) -> str:
     return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
 
 
+def _binary_dirs() -> tuple[str, ...]:
+    """Where a `.vst3` bundle may keep its binary, this platform's own layout
+    first. `reference_rigs.VST3_BINARY_DIR` is the one table of the layouts the
+    VST3 spec defines (imported here, lazily, because it is a heavy module and
+    reading the profile should not be). The macOS layout stays as the fallback:
+    it is where every record before #1980 was hashed from, and on a platform
+    that cannot load such a binary the load refuses long before this matters."""
+    import reference_rigs as rr
+    own, mac = rr.VST3_BINARY_DIR.get(sys.platform), "Contents/MacOS"
+    return (own, mac) if own and own != mac else (mac,)
+
+
 def plugin_identity(vst3_path: str) -> dict:
     """What produced the audio, in enough detail that a plugin update is a
     visible change rather than a silent one. The version string is what the
     bundle claims; the binary hash is what it actually is, and they answer
     different questions -- a vendor who ships a fix without bumping the version
-    moves only the second."""
+    moves only the second.
+
+    The binary hashed is the one THIS platform loads (#1980). Only
+    `Contents/MacOS` was read before, so a native Linux or Windows build --
+    two of the three layouts the spec defines -- had no binary here, and
+    `environment_tuple` then refused a bundle its host had just loaded."""
     p = pathlib.Path(vst3_path)
     out = {"path": str(p), "present": p.exists()}
     if not p.exists():
@@ -921,7 +960,11 @@ def plugin_identity(vst3_path: str) -> dict:
             out["bundle_id"] = d.get("CFBundleIdentifier")
         except Exception as e:                                   # pragma: no cover
             out["bundle_version_error"] = f"{type(e).__name__}: {e}"
-    binaries = sorted((p / "Contents" / "MacOS").glob("*")) if (p / "Contents" / "MacOS").exists() else []
+    binaries: list = []
+    for rel in _binary_dirs():
+        binaries = sorted((p / rel).glob("*")) if (p / rel).is_dir() else []
+        if binaries:
+            break
     if binaries:
         out["binary"] = binaries[0].name
         out["binary_sha256"] = file_sha256(binaries[0])
@@ -1090,8 +1133,14 @@ def write_clip(path: pathlib.Path, y: np.ndarray, sr: int = SR) -> None:
 
 
 def read_clip_file(path: pathlib.Path) -> tuple[np.ndarray, int]:
+    """The bytes at `path` as (mono float64, sr). REFUSES a path that is not
+    a readable WAV file (#1861) -- a hash says the bytes are the profile's,
+    not that they are audio."""
     from scipy.io import wavfile
-    sr, y = wavfile.read(str(path))
+    try:
+        sr, y = wavfile.read(str(path))
+    except (OSError, ValueError) as exc:
+        raise Refused(f"{path}: unreadable WAV ({exc})") from exc
     y = np.asarray(y, dtype=np.float64)
     if y.ndim > 1:
         y = y.mean(axis=1)
