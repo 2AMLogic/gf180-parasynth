@@ -126,8 +126,8 @@ class Refused(refusal.Refused, RuntimeError):
 def _git(*a: str) -> str:
     try:
         return subprocess.run(["git", *a], cwd=str(ROOT), capture_output=True,
-                              text=True, timeout=60).stdout.strip()
-    except Exception as e:                                          # pragma: no cover
+                              text=True, timeout=60, check=True).stdout.strip()
+    except Exception as e:
         return f"<unavailable: {e}>"
 
 

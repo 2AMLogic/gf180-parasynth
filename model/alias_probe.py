@@ -86,8 +86,8 @@ NOTES = (40, 52, 64, 76, 88, 100)
 def _git(*a) -> str:
     try:
         return subprocess.run(["git", *a], cwd=os.path.dirname(os.path.abspath(__file__)),
-                              capture_output=True, text=True, timeout=30).stdout.strip()
-    except Exception as e:                                          # pragma: no cover
+                              capture_output=True, text=True, timeout=30, check=True).stdout.strip()
+    except Exception as e:
         return f"<unavailable: {e}>"
 
 
