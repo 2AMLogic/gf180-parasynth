@@ -7,7 +7,7 @@ count for a 0.4 s child, and an overlap held by two `sleep(0.6)` calls -- and
 "are they load-sensitive?" was argued rather than measured, on a shared
 dispatch worker whose load average is never zero. This runs the file the way
 the acceptance criterion names (`-n 2`, the host cap) with and without a hog,
-and prints what the two controls saw: sample counts, the ratio of samples to
+and prints what the three controls saw: sample counts, the ratio of samples to
 the sampling periods the record implies, wall and peak.
 
 It reads the tests' own `[obs]` lines, so it cannot report a number the shipped
@@ -122,8 +122,8 @@ def run(argv: list[str], timeout: float) -> tuple[int | None, str]:
 
 def parse_obs(output: str) -> dict[str, dict]:
     """Every `[obs] scenario=record interval=0.05 samples=8 wall=0.6 peak=159`
-    line, keyed by the test whose captured stdout it sits in. The file's
-    `test_control_*` tests call the two controls with a defeated input, so
+    line, keyed by the test whose captured stdout it sits in. Four of the file's
+    `test_control_*` tests call the three controls with a defeated input, so
     their lines describe a wrapper that was broken on purpose: left out."""
     seen: dict[str, dict] = {}
     current = None
