@@ -32,6 +32,21 @@ Dimensions are reported separately and never averaged: absolute unwanted dBFS,
 unwanted relative to intended, upper wanted power, clipping counts, dropout
 depth, activity. Pitch is not measured here (the programmed increment is the
 input), so nothing here can pay for aliasing with pitch.
+
+A stage the analysis cannot split is REFUSED in place -- {"refused": "<text>"}
+where its spectrum would be -- and the row keeps its MEASURED verdict, so three
+questions have three answers. Did the OUTPUT measure (`_output_status`)? That
+alone decides the pulse2x-versus-R1 comparison, which reads output numbers. Did
+EVERY stage measure (`_all_stage_status`)? That decides the all-stage reports --
+sweep, summarize and point exit REFUSED (2) on a row whose output measured while
+a stage refused (#2185). Such a row is reachable: at the ladder's quantisation
+floor a volume above 1.0 (the 16-bit register admits ~2.0) lifts only the output
+over the activity floor. With the volume at most 1.0 the output cannot exceed
+ladder_out, and the one row left -- ladder_out_96k refused under a measured
+ladder_out -- needs a limit-cycle mode within 2 * delta of the floor; none in the
+57 bracketed conditions of the committed search
+(tools/test_mono_artifact_probe_floor.py::ladder_floor_search). Did THIS stage measure
+(`require_measured`)? Ask it for the fields about to be read.
 """
 from __future__ import annotations
 
@@ -573,24 +588,26 @@ REFUSED_SHOWN = 5           # rows the sweep's REFUSED line names before "and N 
 
 
 def _sweep_refusal_line(rows) -> str | None:
-    """The sweep's one REFUSED line when any row holds no output number, else None.
+    """The sweep's one REFUSED line when any row holds a stage the sweep cannot
+    report, else None.
 
-    `_output_status` is the one definition of a refused row -- the function
-    summarize reads over the record this sweep writes -- so every shape it
-    refuses counts: a whole-row REFUSED, a FAIL-ACTIVITY, and a row still
-    stamped MEASURED whose output stage refused (measure_point keeps that
-    verdict, #1770). run_sweep prints such a row with `None` where its
-    numbers belong, and the sweep exited 0 on it (#1796). The reason is the
-    text summarize reports for the same row."""
-    refused = [(r["engine"], r["note"], r.get("reason", _output_status(r))) for r in rows
-               if _output_status(r) != "MEASURED"]
+    `_all_stage_status` is the definition of a refused row -- the one summarize
+    reads over the record this sweep writes -- so every shape counts: a
+    whole-row REFUSED, a FAIL-ACTIVITY, a row still stamped MEASURED whose
+    output stage refused (measure_point keeps that verdict, #1770), and a row
+    whose output measured while another stage refused (#2185). run_sweep
+    prints such a row with `None` where that stage's numbers belong, and the
+    sweep exited 0 on it (#1796, #2185). The reason is the text summarize
+    reports for the same row."""
+    refused = [(r["engine"], r["note"], r.get("reason", _all_stage_status(r))) for r in rows
+               if _all_stage_status(r) != "MEASURED"]
     if not refused:
         return None
     named = "; ".join(f"{engine} note {note}: {reason}" for engine, note, reason in refused[:REFUSED_SHOWN])
     if len(refused) > REFUSED_SHOWN:
         named += f"; and {len(refused) - REFUSED_SHOWN} more"
     verb = "holds" if len(refused) == 1 else "hold"
-    return (f"REFUSED: {len(refused)} of {len(rows)} rows {verb} no output number, "
+    return (f"REFUSED: {len(refused)} of {len(rows)} rows {verb} no output number or a refused stage, "
             f"so this sweep is NO-VERDICT, not a pass: {named}")
 
 
@@ -639,11 +656,51 @@ NO_R1_ROW = "NOT RUN (no R1 row)"
 
 
 def _output_status(row):
+    """The OUTPUT-ONLY view of a row: MEASURED when its output stage holds a
+    number, whatever the other stages did.
+
+    This is the definition the pulse2x-versus-R1 comparison reads, and it is
+    right for that: the comparison uses output numbers alone, so an
+    intermediate stage refusing does not withhold its evidence (#2185). It is
+    NOT the definition of a row every stage of which an all-stage report can
+    use -- `_sweep_refusal_line`, `summarize` and `point` read
+    `_all_stage_status` for that."""
     if row["verdict"] == "MEASURED":
         output = row["stages"]["output"]
         if "refused" in output:
             return f"output REFUSED: {output['refused']}"
     return row["verdict"]
+
+
+def _refused_stages(row) -> dict:
+    """{stage: reason} for every stage measure_point could not split on this row,
+    in stage order; {} when it split them all. Only a verdict-MEASURED row
+    carries stage refusals (a FAIL-ACTIVITY row has no stages; a REFUSED row has
+    its `reason`). A None FIELD is a number a stage legitimately has no value
+    for (supra-band power, an upper-band harmonic), not a refusal."""
+    stages = row.get("stages")
+    if row["verdict"] != "MEASURED" or not isinstance(stages, dict):
+        return {}
+    return {name: s["refused"] for name, s in stages.items() if isinstance(s, dict) and "refused" in s}
+
+
+def _name_refused(refused: dict) -> str:
+    """`a, b REFUSED: <why>`: the stages that share one reason are named together."""
+    by_reason = {}
+    for stage, why in refused.items():
+        by_reason.setdefault(why, []).append(stage)
+    return " and ".join(f"{', '.join(names)} REFUSED: {why}" for why, names in by_reason.items())
+
+
+def _all_stage_status(row):
+    """The status an all-stage report reads. `_output_status` when the row holds
+    no output number; else the stages that refused although the output measured
+    (#2185); else MEASURED. One row with several refused stages is one refusal."""
+    status = _output_status(row)
+    if status != "MEASURED":
+        return status
+    refused = _refused_stages(row)
+    return _name_refused(refused) if refused else "MEASURED"
 
 
 def _output_refusal(row):
@@ -656,6 +713,18 @@ def _output_refusal(row):
         return None
     output = row["stages"].get("output")
     return output["refused"] if isinstance(output, dict) and "refused" in output else None
+
+
+def _point_refusal(row):
+    """What `point` prints REFUSED for on a verdict-MEASURED row, else None: the
+    output stage's refusal (#1770), else the stages that refused although the
+    output measured (#2185). The record is written either way, with every
+    number the row has."""
+    why = _output_refusal(row)
+    if why is not None:
+        return f"output stage refused: {why}"
+    refused = _refused_stages(row)
+    return f"{_name_refused(refused)} although the output measured" if refused else None
 
 
 def _resolve_measurement(rows):
@@ -712,15 +781,23 @@ def summarize(paths) -> dict:
     """Stage localization and the pulse2x-versus-R1 confirmation from sweep
     records. Development conditions (the M5A/M5B notes at the preset filter)
     are separated from the untouched ones; nothing is averaged across
-    properties -- each is counted on its own."""
+    properties -- each is counted on its own.
+
+    `refused` reads every stage (#2185): a run whose output measured while a
+    stage refused is listed once, flagged `partial`, with the stage named. The
+    localization table shows preset-filter rows, whose ladder output is about
+    -10 dBFS, so no stage can refuse there under a measured output; and the
+    pulse2x-versus-R1 pairs read output numbers alone through
+    `_resolve_measurement`, which keeps a partial run's output evidence."""
     rows = [r for pth in paths for r in json.loads(pathlib.Path(pth).read_text())["rows"]]
     refused = []
     preset_rows = {}
     for r in rows:
-        status = _output_status(r)
+        status = _all_stage_status(r)
         if status != "MEASURED":
             refused.append({"engine": r["engine"], "note": r["note"], "patch": r["patch"],
-                            "reason": r.get("reason", status)})
+                            "reason": r.get("reason", status),
+                            **({"partial": True} if _output_status(r) == "MEASURED" else {})})
         if r["verdict"] != "MEASURED":
             continue
         patch = r["patch"]
@@ -782,17 +859,25 @@ def summarize(paths) -> dict:
 def _refusal_lines(summary) -> list[str]:
     """One REFUSED line per kind of result the summary gives no number to, else [].
 
-    `refused` holds the runs whose own output did not measure. A result can
-    also be withheld with every run measured -- duplicate runs of one point
-    that disagree, or a candidate with no R1 row -- which the summary records
-    in `confirmation.unavailable_pairs` and in a localization point's
+    `refused` holds the runs whose own output did not measure, and the runs
+    flagged `partial` -- output measured, another stage refused (#2185). A
+    result can also be withheld with every run measured -- duplicate runs of
+    one point that disagree, or a candidate with no R1 row -- which the summary
+    records in `confirmation.unavailable_pairs` and in a localization point's
     `refused`, not in `refused` (#1770). Those are named only when no run
     refused: a refused run already accounts for its own pair and point."""
     runs = summary["refused"]
-    if runs:
-        named = "; ".join(f"{e['engine']} note {e['note']}: {e['reason']}" for e in runs)
-        count = "1 run holds" if len(runs) == 1 else f"{len(runs)} runs hold"
-        return [f"REFUSED: {count} no output number, so this summary is NO-VERDICT, not a pass: {named}"]
+    partial = [e for e in runs if e.get("partial")]
+    no_output = [e for e in runs if not e.get("partial")]
+    lines = []
+    for kind, group in (("no output number", no_output),
+                        ("a refused stage although the output measured", partial)):
+        if group:
+            named = "; ".join(f"{e['engine']} note {e['note']}: {e['reason']}" for e in group)
+            count = "1 run holds" if len(group) == 1 else f"{len(group)} runs hold"
+            lines.append(f"REFUSED: {count} {kind}, so this summary is NO-VERDICT, not a pass: {named}")
+    if lines:
+        return lines
     pairs = summary["confirmation"]["unavailable_pairs"]
     points = [entry for entry in summary["localization"] if "refused" in entry]
     if not pairs and not points:
@@ -852,9 +937,9 @@ def main(argv=None) -> int:
             res = measure_point(a.engine, a.note, held_patch(
                 waves=(a.wave,) * 3, cutoff=(a.cutoff, a.cutoff), q=a.q, drive=a.drive),
                 inject=a.inject)
-            why = _output_refusal(res)
+            why = _point_refusal(res)
             if why is not None:
-                print(f"REFUSED: {a.engine} note {a.note}: output stage refused: {why}")
+                print(f"REFUSED: {a.engine} note {a.note}: {why}")
             rc = exit_contract.REFUSED if why is not None else (0 if res["verdict"] == "MEASURED" else 1)
         elif a.cmd == "controls":
             res = controls(a.engine, a.note, a.wave)
