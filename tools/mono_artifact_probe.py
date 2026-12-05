@@ -423,13 +423,25 @@ def _output_stage_problem(stage) -> str | None:
     """Why a MEASURED row's output stage cannot feed the control matrix, else
     None. measure_point keeps the row MEASURED while a stage refuses, so the
     stage's own text is returned for a refusal; a stage holding no number
-    for a field the matrix reads is named instead."""
+    for a field the matrix reads is named instead. A stage whose predicted
+    images all landed in harmonic masks (images_used 0) is named too: its
+    image_dbfs is the _dbfs floor whatever the waveform, so ALIAS_NOBLEP
+    cannot move there and the matrix would read as a measurement (#1706)."""
     if not isinstance(stage, dict):
         return f"output stage is {type(stage).__name__}, not a measurement"
     if "refused" in stage:
         return str(stage["refused"])
     missing = [f for f in OUTPUT_FIELDS if stage.get(f) is None]
-    return f"output stage lacks {', '.join(missing)}" if missing else None
+    if missing:
+        return f"output stage lacks {', '.join(missing)}"
+    used = stage.get("images_used")
+    if used is None:
+        return "image property unevaluable: images_used absent"
+    if used == 0:
+        return (f"image property unevaluable: images_used 0, "
+                f"images_collided {stage.get('images_collided')}, "
+                f"mask_fraction {stage.get('mask_fraction')}")
+    return None
 
 
 def controls(engine="r1", note=84, wave="saw") -> dict:

@@ -208,6 +208,47 @@ def test_output_fields_are_the_output_stage_fields_the_matrix_reads():
     assert read == set(p.OUTPUT_FIELDS) == set(OUTPUT_KEYS)
 
 
+# ---- controls: a clean baseline where every predicted image lands in a harmonic
+# mask is REFUSED, never BLIND. split_spectrum then counts no image bin, so
+# image_dbfs is the _dbfs floor (-300 dBFS) whatever the waveform: a NUMBER, not
+# None, which is the input that defeats the missing-field refusal above (#1706).
+ALL_COLLIDED = {**{k: -60.0 for k in OUTPUT_KEYS}, "image_dbfs": -300.0,
+                "images_used": 0, "images_collided": 16474, "mask_fraction": 0.7937}
+
+
+def test_controls_refuse_when_every_image_collides_with_a_harmonic_mask(monkeypatch):
+    monkeypatch.setattr(p, "measure_point",
+                        lambda engine, note, patch, inject="": _measured_row(dict(ALL_COLLIDED)))
+    with pytest.raises(p.Refused) as e:
+        p.controls("r1", 17, "saw")
+    assert str(e.value) == ("clean control baseline output stage refused: image property unevaluable: "
+                            "images_used 0, images_collided 16474, mask_fraction 0.7937")
+
+
+@pytest.mark.parametrize("image_dbfs", [-300.0, -60.0])
+def test_controls_refuse_on_images_used_zero_whatever_image_dbfs_says(monkeypatch, image_dbfs):
+    stage = {**ALL_COLLIDED, "image_dbfs": image_dbfs}
+    monkeypatch.setattr(p, "measure_point", lambda engine, note, patch, inject="": _measured_row(stage))
+    with pytest.raises(p.Refused, match="image property unevaluable: images_used 0"):
+        p.controls("r1", 84, "saw")
+
+
+def test_controls_do_not_refuse_the_floor_value_when_an_image_was_used(monkeypatch):
+    stage = {**ALL_COLLIDED, "images_used": 329, "images_collided": 0, "mask_fraction": 0.2505}
+    monkeypatch.setattr(p, "measure_point", lambda engine, note, patch, inject="": _measured_row(stage))
+    assert p.controls("r1", 84, "saw")["clean_output"]["images_used"] == 329
+
+
+@pytest.mark.parametrize("how", ["absent", "none"])
+def test_controls_refuse_when_images_used_holds_no_count(monkeypatch, how):
+    stage = {k: -60.0 for k in OUTPUT_KEYS}
+    if how == "none":
+        stage["images_used"] = None
+    monkeypatch.setattr(p, "measure_point", lambda engine, note, patch, inject="": _measured_row(stage))
+    with pytest.raises(p.Refused, match=r"image property unevaluable: images_used absent$"):
+        p.controls("r1", 84, "saw")
+
+
 def test_controls_cli_refuses_a_low_note_and_writes_no_report(tmp_path, capsys):
     out = tmp_path / "controls-12.json"
     rc = p.main(["controls", "--note", "12", "--out", str(out)])
@@ -223,7 +264,22 @@ def test_controls_cli_at_the_default_note_is_unchanged(tmp_path, capsys):
     lines = capsys.readouterr().out.splitlines()
     assert rc == 0
     assert lines[:6] == [f"{inj:14s} CAUGHT  expected {p.EXPECTED[inj]}" for inj in p.INJECTIONS]
-    assert json.loads(out.read_text())["caught"] == {inj: True for inj in p.INJECTIONS}
+    report = json.loads(out.read_text())
+    assert report["caught"] == {inj: True for inj in p.INJECTIONS}
+    assert report["matrix"]["ALIAS_NOBLEP"]["image_dbfs"]["state"] == "MOVED"
+    assert report["clean_output"]["images_used"] > 0
+
+
+@pytest.mark.parametrize("engine", ["r1", "pulse2x"])
+def test_controls_cli_refuses_a_note_where_every_image_collides_and_writes_no_report(
+        tmp_path, capsys, engine):
+    out = tmp_path / f"controls-17-{engine}.json"
+    rc = p.main(["controls", "--note", "17", "--engine", engine, "--out", str(out)])
+    assert rc == exit_contract.REFUSED
+    assert re.fullmatch(r"REFUSED: clean control baseline output stage refused: image property "
+                        r"unevaluable: images_used 0, images_collided \d+, mask_fraction [\d.]+",
+                        capsys.readouterr().out.strip())
+    assert not out.exists()
 
 
 def test_out_of_domain_stimuli_refuse():
