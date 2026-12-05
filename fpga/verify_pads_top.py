@@ -59,9 +59,6 @@ Records land in <outdir>/<run>/verification.json; controls.json summarises.
 from __future__ import annotations
 
 import argparse
-import contextlib
-import hashlib
-import io
 import json
 import re
 import subprocess
@@ -73,6 +70,7 @@ for _p in ("fpga", "rtl-sketch", "model"):
     if str(ROOT / _p) not in sys.path:
         sys.path.insert(0, str(ROOT / _p))
 
+import build_arty                                   # noqa: E402
 import pads_rom as pr                               # noqa: E402
 import uart_host as uh                              # noqa: E402
 import synth_top_model as stm                       # noqa: E402
@@ -86,7 +84,8 @@ WRAPPER = ROOT / "fpga/rtl/arty_a7_pads_top.v"
 SEQ = ROOT / "fpga/rtl/pads_seq.v"
 ROM = pr.ROM_V
 STUB = ROOT / "fpga/stubs/arty_a7_pads_stub.v"
-CONFIG = {"OSC2X": 1, "FILTER2X": 1, "PULSE2X": 0}
+CONFIG = build_arty.CONFIG
+_sha = build_arty.sha
 CPF = pr.CYC_PER_FRAME
 GUARD_CYCLES = pr.GUARD_BITS * pr.DIV
 EXIT_CODE = {"PASS": PASS, "FAIL": FAIL, "REFUSED": REFUSED, "NO VERDICT": REFUSED}
@@ -303,10 +302,6 @@ def expected_segment(seg: Segment) -> dict:
 
 
 # ---- the run ----------------------------------------------------------------------
-def _sha(path) -> str:
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
-
 def sources(rom=ROM, wrapper=WRAPPER):
     import verify_synth_top as top
     resolved = [p for n, p in top.resolve_sources(None) if n != "tb_top_bx.v"]
@@ -336,7 +331,7 @@ def simulate(scenario, inject, outdir, *, wrapper=WRAPPER, rom=ROM, timeout_s=54
     cmd_path = outdir / "pads_cmds.txt"
     cmd_path.write_text("\n".join(script.lines()) + "\n")
     srcs = sources(rom, wrapper)
-    defines = ["VOICE_OSC_2X", "VOICE_FILTER_2X"]
+    defines = build_arty.config_defines(CONFIG)
     if Path(wrapper).resolve() != STUB.resolve():
         defines.append("PADS_HIER")
     if inject and inject != "PADS_KIT_HASH":
@@ -352,6 +347,8 @@ def simulate(scenario, inject, outdir, *, wrapper=WRAPPER, rom=ROM, timeout_s=54
         print("verify_pads_top: compile failed:\n" + r.stdout + r.stderr)
         return None
     files = {k: str(outdir / f"pads_{k}.txt") for k in ("wrs", "i2s", "txd")}
+    for path in files.values():
+        Path(path).unlink(missing_ok=True)
     run_cmd = [vvp, "-n", str(exe), f"+cmd={cmd_path}", f"+wrs={files['wrs']}",
                f"+i2s={files['i2s']}", f"+txd={files['txd']}"]
     try:
@@ -366,6 +363,10 @@ def simulate(scenario, inject, outdir, *, wrapper=WRAPPER, rom=ROM, timeout_s=54
     if r.returncode != 0 or any("SCRIPT LATE" in ln or "bad command" in ln for ln in report):
         print("verify_pads_top: vvp failed or the script could not be kept:\n"
               + "\n".join(report[-5:]) + r.stderr[-2000:])
+        return None
+    unwritten = [Path(p).name for p in files.values() if not Path(p).exists()]
+    if unwritten:
+        print(f"verify_pads_top: vvp exited 0 without writing {', '.join(unwritten)}")
         return None
     return {"outdir": outdir, "script": script, "report": report, "files": files,
             "scenario": scenario, "inject": inject, "defines": defines, "srcs": srcs,
@@ -383,6 +384,62 @@ def _ints(row):
         return [int(x) for x in row]
     except ValueError:
         return None
+
+
+MIN_MODEL_PEAK = 1000
+PADS_ZERO_FIELDS = ("writes_bad", "extra_writes", "missing_writes", "hit_frame_bad",
+                    "boot_frame_bad", "x_bad", "wire_mismatch", "swap", "width", "errs",
+                    "collisions", "frames_no_sample", "busy_at_tick", "overrun",
+                    "host_writes_missing")
+
+
+def exact_int(v) -> bool:
+    """A count: not a bool (an int subclass) nor a float that merely equals one."""
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def comparison_problems(comp, *, expected_boots=None, require_presses=False) -> list:
+    """Why a pads comparison is not complete and passing ([]: it is). The one
+    contract behind analyze()'s verdict and the build's pre-Vivado gate, so the
+    two cannot drift: every error counter an exact-int 0, one BOOT per segment
+    (`expected_boots`), an ACK per expected write, the strobe inside its
+    256-cycle frame, every required I2S period decoded, every expected write
+    seen, a model loud enough to show a hit was right, and no refused
+    precondition. `require_presses` adds the demo gate's: a press must have
+    registered."""
+    if not isinstance(comp, dict):
+        return [f"comparison is {type(comp).__name__}, want an object"]
+    why = []
+    for k in PADS_ZERO_FIELDS:
+        if not exact_int(comp.get(k)) or comp[k] != 0:
+            why.append(f"{k} is {comp.get(k)!r}, want 0")
+    w_exp, w_seen, acks = comp.get("writes_expected"), comp.get("writes_seen"), comp.get("acks")
+    if not exact_int(w_exp) or w_exp < 1:
+        why.append(f"writes_expected is {w_exp!r}, want >= 1")
+    if not exact_int(w_seen) or w_seen != w_exp:
+        why.append(f"writes_seen is {w_seen!r}, want {w_exp!r}")
+    if not exact_int(acks) or not exact_int(w_exp) or acks < w_exp:
+        why.append(f"acks is {acks!r}, want >= {w_exp!r}")
+    boots = comp.get("boots")
+    if expected_boots is not None and (not exact_int(boots) or boots != expected_boots):
+        why.append(f"boots is {boots!r}, want {expected_boots}")
+    strobe = comp.get("worst_strobe_cycle")
+    if not exact_int(strobe) or not 0 < strobe < 256:
+        why.append(f"worst_strobe_cycle is {strobe!r}, want 1..255")
+    periods, required = comp.get("periods"), comp.get("periods_required")
+    if (not exact_int(periods) or not exact_int(required) or periods != required
+            or required < 1):
+        why.append(f"periods/periods_required is {periods!r}/{required!r}, want equal and >= 1")
+    if comp.get("i2s_incomplete") is not False:
+        why.append(f"i2s_incomplete is {comp.get('i2s_incomplete')!r}, want False")
+    peak = comp.get("model_peak")
+    if not exact_int(peak) or peak < MIN_MODEL_PEAK:
+        why.append(f"model_peak is {peak!r}, want >= {MIN_MODEL_PEAK}")
+    if comp.get("precondition") != []:
+        why.append(f"precondition is {comp.get('precondition')!r}, want []")
+    if require_presses and (not exact_int(comp.get("presses")) or comp["presses"] < 1):
+        why.append(f"presses is {comp.get('presses')!r}, want >= 1")
+    return why
 
 
 def analyze(run):
@@ -541,17 +598,10 @@ def analyze(run):
         detail.append(f"{comp['boots']} BOOT bytes on TX for {len(script.segs)} segments")
     if comp["acks"] < comp["writes_expected"]:
         detail.append(f"{comp['acks']} ACKs for {comp['writes_expected']} expected writes")
-    if comp["model_peak"] < 1000:
+    if comp["model_peak"] < MIN_MODEL_PEAK:
         # a scenario whose model is (near) silent cannot show a hit was right
         comp["precondition"].append(f"the model's loudest sample is {comp['model_peak']} LSB")
-    ok = (all(comp[k] == 0 for k in ("writes_bad", "extra_writes", "missing_writes",
-                                     "hit_frame_bad", "boot_frame_bad", "x_bad",
-                                     "wire_mismatch", "swap", "width", "errs",
-                                     "collisions", "frames_no_sample", "busy_at_tick",
-                                     "overrun"))
-          and comp["boots"] == len(script.segs) and comp["acks"] >= comp["writes_expected"]
-          and 0 < comp["worst_strobe_cycle"] < 256 and not comp["i2s_incomplete"]
-          and comp["writes_seen"] > 0
+    ok = (not comparison_problems(comp, expected_boots=len(script.segs))
           and not any(d.startswith(f"seg ") and "READY" in d for d in detail))
     return ok, comp, detail
 
@@ -561,7 +611,6 @@ def record_for(run, comp, ok, state=None):
     for p in [Path(s) for s in run["srcs"]] + [ROOT / "fpga/pads_rom.py", pr.R1_KIT]:
         key = str(p.resolve().relative_to(ROOT)) if p.resolve().is_relative_to(ROOT) else str(p)
         hashed[key] = _sha(p)
-    import build_arty
     for path in build_arty.roms():
         hashed[str(path.relative_to(ROOT))] = _sha(path)
     transcript = Path(run["outdir"]) / "transcript.txt"
@@ -602,8 +651,8 @@ def run_one(scenario, inject, outdir, *, wrapper=WRAPPER):
             # a ROM that does not compile would make the refusal meaningless
             import verify_synth_top as top
             iverilog = top.tool("iverilog")
-            r = subprocess.run([iverilog, "-g2012", "-o", str(outdir / "mutant.vvp"),
-                                "-DVOICE_OSC_2X", "-DVOICE_FILTER_2X"]
+            r = subprocess.run([iverilog, "-g2012", "-o", str(outdir / "mutant.vvp")]
+                               + [f"-D{d}" for d in build_arty.config_defines(CONFIG)]
                                + sources(rom, wrapper), capture_output=True, text=True) \
                 if iverilog else None
             rec["mutant_compiles"] = bool(r is not None and r.returncode == 0)

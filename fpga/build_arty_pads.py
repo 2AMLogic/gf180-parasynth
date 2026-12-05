@@ -47,6 +47,7 @@ for _p in ("fpga", "model", "rtl-sketch"):
 
 import build_arty                                   # noqa: E402
 import pads_rom as pr                               # noqa: E402
+import verify_pads_top                              # noqa: E402
 import xdc_bindings as xb                           # noqa: E402
 
 CONFIG = build_arty.CONFIG
@@ -110,7 +111,7 @@ def tcl_script(directory, paths, constraints=XDC):
         "read_xdc " + tw(constraints),
         "synth_design -top " + TOP + " -part " + PART
         + " -generic {SIM_NO_MMCM=0 POR_BITS=12} -flatten_hierarchy none"
-        + " -verilog_define VOICE_OSC_2X -verilog_define VOICE_FILTER_2X",
+        + "".join(" -verilog_define " + d for d in build_arty.config_defines(CONFIG)),
         "write_checkpoint -force " + tw(directory / "synthesized.dcp"),
         xb.tcl_assertions(Path(constraints).read_text(), str(directory / xb.REPORT)),
         "opt_design", "place_design", "phys_opt_design", "route_design",
@@ -135,17 +136,16 @@ def validate_verification(directory: Path, paths: list) -> dict:
         except (OSError, ValueError) as exc:
             raise ValueError(f"pads verification {sc}: missing or unreadable ({path})") from exc
         comp = rec.get("comparison", {})
-        if (rec.get("state") != "PASS" or rec.get("exit_code") != 0
+        code = rec.get("exit_code")
+        if (rec.get("state") != "PASS" or not verify_pads_top.exact_int(code) or code != 0
                 or rec.get("inject") is not None or rec.get("configuration") != CONFIG
                 or rec.get("scenario") != sc):
             raise ValueError(f"pads verification {sc}: not a clean PASS of {CONFIG}")
-        zero = ("writes_bad", "extra_writes", "missing_writes", "hit_frame_bad",
-                "boot_frame_bad", "wire_mismatch", "swap", "width", "errs", "collisions",
-                "frames_no_sample", "busy_at_tick", "overrun", "x_bad")
-        if (any(comp.get(k) != 0 for k in zero) or comp.get("periods", 0) < 1
-                or comp.get("periods") != comp.get("periods_required")
-                or comp.get("writes_seen", 0) < 1 or comp.get("presses", 0) < 1):
-            raise ValueError(f"pads verification {sc}: no complete, passing comparison")
+        problems = verify_pads_top.comparison_problems(
+            comp, expected_boots=len(verify_pads_top.SCENARIOS[sc]().segs), require_presses=True)
+        if problems:
+            raise ValueError(f"pads verification {sc}: no complete, passing comparison: "
+                             + "; ".join(problems))
         for src in paths:
             key = _key(src)
             if rec.get("source_sha256", {}).get(key) != sha(src):
