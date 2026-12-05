@@ -456,3 +456,181 @@ def test_the_cli_writes_markdown(tmp_path, capsys):
     assert "| candidate |" in capsys.readouterr().out
     assert xt.main([]) == 2
     assert xt.main([str(tmp_path / "nope")]) == 2
+
+
+# ---- a jobs file that cannot be used is REFUSED (2), never a traceback (#2152).
+# read_jobs() ran before main()'s guard, so a missing or malformed jobs.json
+# reached a shell as "Traceback ... exit 1" -- the code that means FAIL. The
+# last five documents are rule 8's adversary for the issue's own tuple: valid
+# JSON of the wrong shape raises TypeError, and bytes that are not text raise
+# UnicodeDecodeError, so each still escaped with exit 1 until the guard named
+# them. read_jobs() only parses, so neither can be a bug of ours in disguise.
+@pytest.mark.parametrize("doc", [
+    None,
+    b"not json",
+    b"{}",
+    json.dumps({"jobs": [{"conclusion": "success"}]}).encode(),
+    b"\xff\xfe",
+    b"[]",
+    b"null",
+    b'{"jobs": 5}',
+    b'{"jobs": [[1]]}',
+], ids=["missing", "not-json", "no-jobs-key", "no-name-key", "not-utf8",
+        "top-level-list", "top-level-null", "jobs-not-a-list", "job-not-an-object"])
+def test_a_jobs_file_that_cannot_be_used_is_refused_not_a_traceback(tmp_path, capsys, doc):
+    d = write_run(tmp_path, "n1", 1)
+    jobs = tmp_path / "jobs.json"
+    if doc is not None:
+        jobs.write_bytes(doc)
+    assert xt.main([str(jobs), str(d)]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("REFUSED:"), err
+
+
+def test_a_jobs_path_that_is_a_directory_is_refused(tmp_path, capsys):
+    """Unreadable: read_text() on a directory. Chosen over chmod because a
+    test running as root can read anything."""
+    d = write_run(tmp_path, "n1", 1)
+    (tmp_path / "dir.json").mkdir()
+    assert xt.main([str(tmp_path / "dir.json"), str(d)]) == 2
+    assert capsys.readouterr().err.startswith("REFUSED:")
+
+
+@pytest.mark.parametrize("doc", [
+    None,
+    b"[]",
+    b'{"jobs":{}}',
+    b'{"jobs":""}',
+    b'{"jobs":[{"name":null}]}',
+    b'{"jobs":[{"name":5}]}',
+    b'{"jobs":' + b"9" * 4301,
+], ids=["missing", "top-level-list", "jobs-empty-dict", "jobs-empty-string",
+        "name-null", "name-int", "int-digit-limit"])
+def test_the_shipped_cli_exits_2_without_a_traceback(tmp_path, doc):
+    """What a shell sees. The tests above drive main(); this drives
+    ``python tools/xdist_run_table.py`` and reads the exit status and stderr,
+    which is where the traceback was."""
+    d = write_run(tmp_path, "n1", 1)
+    jobs = tmp_path / "jobs.json"
+    if doc is not None:
+        jobs.write_bytes(doc)
+    r = subprocess.run([sys.executable, str(pathlib.Path(xt.__file__)),
+                        str(jobs), str(d)],
+                       capture_output=True, text=True)
+    assert r.returncode == 2, r.stderr
+    assert "Traceback" not in r.stderr, r.stderr
+    assert "REFUSED:" in r.stderr, r.stderr
+
+
+def test_the_shipped_cli_still_accepts_an_empty_jobs_list(tmp_path):
+    """Control: ``{"jobs":[]}`` is a valid document with no matching job, so
+    the table prints with blank job columns and exits 0."""
+    d = write_run(tmp_path, "n1", 1)
+    jobs = tmp_path / "jobs.json"
+    jobs.write_text('{"jobs": []}')
+    r = subprocess.run([sys.executable, str(pathlib.Path(xt.__file__)),
+                        str(jobs), str(d)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "(no jobs record)" in r.stdout
+
+
+def test_a_refused_jobs_file_emits_no_table(tmp_path):
+    d = write_run(tmp_path, "n1", 1)
+    jobs = tmp_path / "jobs.json"
+    jobs.write_text('{"jobs":{}}')
+    r = subprocess.run([sys.executable, str(pathlib.Path(xt.__file__)),
+                        str(jobs), str(d)], capture_output=True, text=True)
+    assert r.returncode == 2 and r.stdout == "", (r.returncode, r.stdout)
+
+
+# ---- two jobs of one name are REFUSED, never the last one's wall (#2209).
+# read_jobs() keyed the document blind, ``{j["name"]: j ...}``, so a re-run's
+# record -- ``?filter=all`` returns every attempt, and a re-run keeps its name
+# -- replaced the measured job, and the table printed its wall, exit 0: 1.0
+# where 73.5 belonged, carried into the summary's min/median/max. A lookup by
+# name cannot say which of the two is meant, so neither is read.
+MEASURED = ("2026-11-28T14:37:08Z", "2026-11-28T15:50:40Z")  # 73.5 min
+RERUN = ("2026-11-28T14:37:08Z", "2026-11-28T14:38:08Z")  # 1.0 min
+
+
+def _job(name, span, runner_name="GitHub Actions 1000679035"):
+    return {"name": name, "conclusion": "success", "runner_name": runner_name,
+            "started_at": span[0], "completed_at": span[1], "steps": []}
+
+
+def _cli(tmp_path, *jobs):
+    """The shipped CLI on one run directory and a jobs document of ``jobs``."""
+    d = write_run(tmp_path, "n1", 1)
+    jobs_json = tmp_path / "jobs.json"
+    jobs_json.write_text(json.dumps({"jobs": list(jobs)}))
+    return subprocess.run([sys.executable, str(pathlib.Path(xt.__file__)),
+                           str(jobs_json), str(d)], capture_output=True, text=True)
+
+
+def test_the_shipped_cli_refuses_two_jobs_of_one_name(tmp_path):
+    """The issue's own row: the measured job, then a re-run also named
+    ``tools-n1-r1``. Before the fix: ``| 1.0 |`` in the cell, exit 0."""
+    r = _cli(tmp_path, _job("tools-n1-r1", MEASURED), _job("tools-n1-r1", RERUN))
+    assert r.returncode == 2, (r.returncode, r.stdout, r.stderr)
+    assert r.stdout == "", r.stdout
+    assert r.stderr.startswith("REFUSED:"), r.stderr
+    assert "Traceback" not in r.stderr, r.stderr
+    assert "'tools-n1-r1'" in r.stderr and "2 times" in r.stderr, r.stderr
+
+
+def test_the_shipped_cli_still_reads_the_one_job_document(tmp_path):
+    """Control: the same document without the re-run prints the measured wall."""
+    r = _cli(tmp_path, _job("tools-n1-r1", MEASURED))
+    assert r.returncode == 0, r.stderr
+    assert "| GitHub Actions 1000679035 | 73.5 |" in r.stdout, r.stdout
+    assert "1.0 |" not in r.stdout.split("pytest's own")[0], r.stdout
+
+
+def test_a_re_run_listed_first_is_refused_too(tmp_path):
+    """Which of the two came last is the defect's own accident; the order
+    of the document is not a choice of the reader's."""
+    r = _cli(tmp_path, _job("tools-n1-r1", RERUN), _job("tools-n1-r1", MEASURED))
+    assert r.returncode == 2 and r.stdout == "", (r.returncode, r.stdout)
+    assert "'tools-n1-r1'" in r.stderr and "2 times" in r.stderr, r.stderr
+
+
+def test_read_jobs_names_the_count_of_a_threefold_name(tmp_path):
+    p = tmp_path / "jobs.json"
+    p.write_text(json.dumps({"jobs": [_job("tools-n2-r1", MEASURED), _job("tools-n1-r1", MEASURED),
+                                      _job("tools-n1-r1", RERUN), _job("tools-n1-r1", RERUN)]}))
+    with pytest.raises(xt.Refusal) as e:
+        xt.read_jobs(p)
+    assert "'tools-n1-r1'" in str(e.value) and "3 times" in str(e.value), str(e.value)
+
+
+def test_read_jobs_keeps_names_that_differ_only_in_case(tmp_path):
+    """Not a duplicate: another string is another key, to this lookup as to
+    the API's."""
+    p = tmp_path / "jobs.json"
+    p.write_text(json.dumps({"jobs": [_job("tools-n1-r1", MEASURED), _job("tools-N1-R1", RERUN)]}))
+    assert set(xt.read_jobs(p)) == {"tools-n1-r1", "tools-N1-R1"}
+
+
+def test_read_jobs_refuses_a_name_two_documents_share(tmp_path):
+    """derive.py's shape (``jobs.update(read_jobs(f))``): two documents keyed
+    into one dict collapsed across files exactly as one document did within
+    itself."""
+    a, b = tmp_path / "jobs-xdist.json", tmp_path / "jobs-shards.json"
+    a.write_text(json.dumps({"jobs": [_job("tools-n1-r1", MEASURED)]}))
+    b.write_text(json.dumps({"jobs": [_job("tools-n1-r1", RERUN), _job("tools-s0-r1", MEASURED)]}))
+    jobs = xt.read_jobs(a)
+    with pytest.raises(xt.Refusal) as e:
+        xt.read_jobs(b, into=jobs)
+    assert "jobs-shards.json" in str(e.value) and "'tools-n1-r1'" in str(e.value), str(e.value)
+    assert set(jobs) == {"tools-n1-r1"}, "the dict read before is left as it was"
+
+
+def test_read_jobs_merges_two_documents_that_share_no_name(tmp_path):
+    """Control: the xdist and the shards document, as derive.py reads them."""
+    a, b = tmp_path / "jobs-xdist.json", tmp_path / "jobs-shards.json"
+    a.write_text(json.dumps({"jobs": [_job("tools-n1-r1", MEASURED), _job("tools-n2-r1", RERUN)]}))
+    b.write_text(json.dumps({"jobs": [_job("tools-s0-r1", MEASURED)]}))
+    jobs = xt.read_jobs(a)
+    merged = xt.read_jobs(b, into=jobs)
+    assert set(merged) == {"tools-n1-r1", "tools-n2-r1", "tools-s0-r1"}
+    assert merged["tools-n1-r1"] is jobs["tools-n1-r1"] and set(jobs) == {"tools-n1-r1", "tools-n2-r1"}

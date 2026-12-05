@@ -198,9 +198,40 @@ def read_run_dir(path) -> Run:
     return run
 
 
-def read_jobs(path) -> dict:
-    """``{'tools-n2-r1': job}`` from the Actions API's jobs document."""
-    return {j["name"]: j for j in json.loads(pathlib.Path(path).read_text())["jobs"]}
+def read_jobs(path, into: dict | None = None) -> dict:
+    """``{'tools-n2-r1': job}`` from the Actions API's jobs document.
+
+    A name the document holds twice is REFUSED (#2209). Keyed blind, the
+    later job replaced the earlier and nothing said so: a re-run's record --
+    ``?filter=all`` returns every attempt, and a re-run keeps its name --
+    printed its wall where the measured one belonged, exit 0. A lookup by
+    name cannot say which of the two is meant, so neither is read. With
+    ``into``, the jobs read before are keyed the same way, and a name among
+    them is REFUSED too: two documents merged by name collapse as one does.
+    That dict is left as it was."""
+    p = pathlib.Path(path)
+    try:
+        doc = json.loads(p.read_text())
+    except ValueError as exc:  # JSONDecodeError, UnicodeDecodeError, and the
+        # int-digit-limit ValueError the decoder raises before it sees a brace
+        raise Refusal(f"{p.name}: jobs file is not usable JSON: {exc}") from exc
+    if not isinstance(doc, dict) or not isinstance(doc.get("jobs"), list):
+        raise Refusal(f"{p.name}: jobs file must be an object whose 'jobs' is a list")
+    for j in doc["jobs"]:
+        if not isinstance(j, dict) or not isinstance(j.get("name"), str):
+            raise Refusal(f"{p.name}: every entry in 'jobs' must be an object "
+                          f"with a string 'name', got {j!r:.80}")
+    jobs = {} if into is None else dict(into)
+    for j in doc["jobs"]:
+        name = j["name"]
+        if name in jobs:
+            n = sum(1 for other in doc["jobs"] if other["name"] == name)
+            where = (f"appears {n} times" if n > 1
+                     else "is also among the jobs read before this file")
+            raise Refusal(f"{p.name}: job name {name!r} {where}, and a lookup "
+                          f"by name cannot say which of them is meant")
+        jobs[name] = j
+    return jobs
 
 
 def _attach_jobs(run: Run, jobs: dict | None) -> None:
@@ -394,9 +425,14 @@ def render_summary(runs: list[Run]) -> str:
 def main(argv: list[str]) -> int:
     jobs = None
     dirs = list(argv)
-    if argv and argv[0].endswith(".json"):
-        jobs = read_jobs(argv[0])
-        dirs = argv[1:]
+    try:
+        if argv and argv[0].endswith(".json"):
+            jobs = read_jobs(argv[0])
+            dirs = argv[1:]
+    except (Refusal, OSError, KeyError, json.JSONDecodeError, UnicodeDecodeError,
+            TypeError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 2
     if not dirs:
         print(__doc__, file=sys.stderr)
         print("REFUSED: no run directories given", file=sys.stderr)
