@@ -140,6 +140,15 @@ def test_pads_inputs_report():
     assert bp.pads_inputs_report("\n".join(good.splitlines()[1:]))      # btn[0] absent
 
 
+def test_control_an_end_count_that_never_settled_is_a_problem_not_a_traceback():
+    """Vivado wrote `END<TAB>x`: one problem naming the row, which main() turns
+    into a saved FAIL -- never a bare ValueError with no report.json."""
+    good = "".join(f"INPUT\t{p}\t1\tstage1 a; stage2 b\n" for p in bp.INPUTS) + "END\t0\n"
+    for bad in ("END\tx", "END\t", "END\t1.0"):
+        probs = bp.pads_inputs_report(good.replace("END\t0\n", bad + "\n"))
+        assert len(probs) == 1 and bp.PADS_REPORT in probs[0] and "not an integer" in probs[0], probs
+
+
 def test_tampered_kit_rom_refuses_the_build_before_vivado(tmp_path, monkeypatch):
     text = pr.ROM_V.read_text()
     bad = tmp_path / "pads_rom.v"
