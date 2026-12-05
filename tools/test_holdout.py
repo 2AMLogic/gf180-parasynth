@@ -14,6 +14,9 @@ refuses or records it rather than producing a number:
   * a seal that git has never seen, or that has uncommitted modifications, is
     REFUSED -- otherwise "chosen before" and "chosen after" are the same state
     on disk;
+  * a git that CANNOT answer (a failed `ls-files`, `diff` or `log`) is REFUSED
+    as a git failure naming the command and its exit code -- never read as
+    "not committed" or "unmodified", which are verdicts git never gave (#2322);
   * a seal edited AFTER it was read is detected by `check`, which is the case
     the seal alone cannot catch: the settings really were committed first, and
     then changed once the error was known;
@@ -26,6 +29,7 @@ refuses or records it rather than producing a number:
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -107,6 +111,96 @@ def test_a_seal_with_uncommitted_modifications_is_refused(repo):
     with pytest.raises(ho.Refused) as e:
         ho.assert_readable("F1D", model_state="a" * 16)
     assert "uncommitted modifications" in str(e.value)
+
+
+def _git_shim(tmp_path, monkeypatch, *failing: str) -> None:
+    """Put a `git` first on PATH that exits 126 for the named subcommands and
+    passes everything else to the real git. A real process with a real exit
+    status and real stderr, not a mock of `subprocess`: what is under test is
+    what the code makes of exactly those. `$3` is the subcommand because every
+    call both `_git`s make is `git -C <root> <subcommand> ...`."""
+    real = shutil.which("git")
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    exe = shim / "git"
+    exe.write_text(
+        "#!/bin/sh\n"
+        f'case "$3" in {"|".join(failing)}) '
+        'echo "injected: $3 cannot answer" >&2; exit 126;; esac\n'
+        f'exec "{real}" "$@"\n')
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ['PATH']}")
+
+
+def test_a_git_that_cannot_answer_is_refused_as_a_git_failure(repo):
+    """The #2322 input: with the index corrupted, `git ls-files` exits 128 and
+    `provenance.git` folds that into "" -- so a seal that IS committed was
+    refused as one git had never seen. The seal is withheld either way, so the
+    verdict was right and the REASON was a lie about the seal: a reader sent
+    after "not committed" looks at the seal, not at git."""
+    _seal(repo)
+    (repo / ".git" / "index").write_bytes(b"garbage" * 64)
+    rel = "docs/scorecard/holdout/F1D.json"
+    # The apparatus's own precondition, read from git directly: this git must
+    # refuse the corrupt index, or the control below measures something else.
+    probe = subprocess.run(["git", "-C", str(repo), "ls-files", "--", rel],
+                           capture_output=True, text=True)
+    if probe.returncode == 0:
+        pytest.skip("REFUSED: this git answers ls-files on a corrupt index; "
+                    "the #2322 control cannot be exercised here")
+    with pytest.raises(ho.Refused) as e:
+        ho.assert_readable("F1D", model_state="a" * 16)
+    why = str(e.value)
+    assert f"git ls-files -- {rel} exited {probe.returncode}" in why
+    assert "not committed" not in why
+
+
+@pytest.mark.parametrize("subcmd", ["ls-files", "diff", "log"])
+def test_a_failed_git_check_is_never_read_as_an_answer_about_the_seal(
+        repo, tmp_path, monkeypatch, subcmd):
+    """Each of the three questions `seal_git_state` asks git, failed on its own
+    while the other two still answer. The corrupt index above fails `ls-files`
+    first and never reaches `diff` or `log`; this is the input that does, and
+    each must refuse as a git failure -- not as any of the three verdicts a
+    failed check used to be read as."""
+    _seal(repo)
+    _git_shim(tmp_path, monkeypatch, subcmd)
+    probe = subprocess.run(["git", "-C", str(repo), subcmd, "--",
+                            "docs/scorecard/holdout/F1D.json"],
+                           capture_output=True, text=True)
+    assert probe.returncode == 126, "the shim did not intercept: bad apparatus"
+    with pytest.raises(ho.Refused) as e:
+        ho.assert_readable("F1D", model_state="a" * 16)
+    why = str(e.value)
+    assert f"git {subcmd} " in why and "exited 126" in why
+    assert f"injected: {subcmd} cannot answer" in why      # git's own stderr
+    for never_said in ("not committed", "uncommitted modifications",
+                       "no commit touching it"):
+        assert never_said not in why
+
+
+def test_a_seal_outside_the_repository_is_not_committed_not_a_git_failure(
+        repo, tmp_path, monkeypatch):
+    """The rule-8 input for the two tests above: git does not list a path
+    outside the repository as untracked, it FAILS on the pathspec (exit 128).
+    That is an answer -- nothing there can be committed by this repository --
+    so the refusal must still say "not committed", never that git could not
+    answer. Green on `origin/main`; red against a strict check that asked git
+    about it instead of deciding it here."""
+    monkeypatch.setattr(ho, "SEAL_DIR", tmp_path / "elsewhere")
+    ho.SEAL_DIR.mkdir()
+    ho.write_seal("F1D", dict(SPEC), by="a party that is not tuning")
+    # The premise, read from git directly rather than trusted: an outside
+    # pathspec is a failure, not an empty listing.
+    probe = subprocess.run(["git", "-C", str(repo), "ls-files", "--",
+                            str(ho.seal_path("F1D"))],
+                           capture_output=True, text=True)
+    assert probe.returncode != 0, "git now answers an outside pathspec"
+    with pytest.raises(ho.Refused) as e:
+        ho.seal_git_state("F1D")
+    why = str(e.value)
+    assert "not committed" in why and "not inside the repository" in why
+    assert "exited" not in why
 
 
 def test_a_committed_seal_reads_and_says_what_it_was_measured_against(repo):

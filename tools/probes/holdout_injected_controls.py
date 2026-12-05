@@ -133,7 +133,7 @@ INJECTS = {
                  r"    if is_holdout\(case\):",
                  "    if False and is_holdout(case):"),
     "CLEAN_OFF": ("tools/holdout.py",
-                  r'    if _git\("diff", "--name-only", "HEAD", "--", rel\)\.strip\(\):',
+                  r'    if _git_strict\("diff", "--name-only", "HEAD", "--", rel\)\.strip\(\):',
                   '    if False:'),
     "STALE_OFF": ("tools/holdout.py",
                   r'        if e\.get\("generation"\) == seal\["generation"\] and \\',

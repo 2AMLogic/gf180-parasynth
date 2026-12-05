@@ -32,7 +32,9 @@ THE FOUR THINGS THAT ARE ASSERTED, AND WHY EACH ONE
 1. **The seal is committed and clean at render time.** `git` has to have seen
    the settings before the render, or "chosen before" and "chosen after" are the
    same state on disk. An untracked or locally-modified seal is REFUSED, never
-   scored -- CLAUDE.md's rule, at the point of use.
+   scored -- CLAUDE.md's rule, at the point of use. So is a git that cannot
+   answer the question: a failed check is refused as a failed check, never
+   read as "not tracked" (#2322).
 
 2. **The record says which seal it was measured against**, by content hash and
    by the commit that last touched the seal file. So the ordering is checkable
@@ -80,6 +82,7 @@ import datetime
 import hashlib
 import json
 import pathlib
+import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -119,6 +122,28 @@ class Refused(refusal.Refused, Exception):
 
 def _git(*args: str) -> str:
     return provenance.git(*args, root=ROOT)
+
+
+def _git_strict(*args: str) -> str:
+    """`_git` for a check whose next line asks `bool(...)`. `provenance.git`
+    folds a failed command into `""` -- right for a provenance field that is
+    recorded as absent, wrong for a check that then reads "" as "not tracked"
+    (#2322: a corrupt index refused a COMMITTED seal as one git had never
+    seen, and a `diff` that fails passed silently -- by injection, in
+    tools/test_holdout.py). Here a nonzero exit is a REFUSAL naming the
+    command, the exit code and git's own stderr: git failing to answer is
+    never an answer about the seal."""
+    run = subprocess.run(["git", "-C", str(ROOT), *args],
+                         capture_output=True, text=True)
+    if run.returncode != 0:
+        err = " ".join(run.stderr.split())[:240] or "no stderr"
+        raise Refused(
+            f"git {' '.join(args)} exited {run.returncode} at {_rel(ROOT)}, "
+            f"so whether the seal is committed and clean was never established: "
+            f"{err}. This is git failing to answer, not an answer about the "
+            f"seal -- refusing rather than reading a failed check as a "
+            f"verdict.")
+    return run.stdout
 
 
 def _now() -> str:
@@ -207,7 +232,16 @@ def _rel(p) -> str:
 
 def seal_git_state(case_id: str) -> dict:
     """That the seal was committed BEFORE now, established by git and not by
-    the file's own say-so. REFUSES when it cannot be established."""
+    the file's own say-so. REFUSES when it cannot be established -- including
+    when git itself cannot answer (#2322): each question below is asked
+    strictly, so a failed `ls-files`, `diff` or `log` is refused as that
+    failure and never read as "not tracked", "unmodified" or "no history".
+
+    One verdict is given without asking git: a seal outside the repository.
+    git answers THAT pathspec by failing on it (exit 128, "outside
+    repository"), not by listing nothing, and "not committed" is true of it
+    by construction -- so reading that failure as "git could not answer"
+    would be the same wrong-reason defect pointing the other way."""
     path, rel = seal_path(case_id), _rel(seal_path(case_id))
     head = _git("rev-parse", "HEAD").strip()
     if not head:
@@ -215,19 +249,24 @@ def seal_git_state(case_id: str) -> dict:
             f"no git history is readable at {_rel(ROOT)}, so nothing can establish "
             f"that {rel} was committed before this render. Refusing rather than "
             f"assuming it: an unverifiable seal is not a seal.")
-    tracked = bool(_git("ls-files", "--", rel).strip())
+    outside = pathlib.Path(rel).is_absolute()
+    tracked = (not outside
+               and bool(_git_strict("ls-files", "--", rel).strip()))
     if not tracked:
+        seen = ("git has never seen it" if not outside else
+                f"it is not inside the repository at {_rel(ROOT)}, which "
+                f"cannot have committed it")
         raise Refused(
-            f"the seal {rel} is not committed -- git has never seen it. The whole "
+            f"the seal {rel} is not committed -- {seen}. The whole "
             f"value of a holdout is that its settings existed in the repository "
             f"before the render that measures them, and an untracked seal is "
             f"indistinguishable from one written after reading the error.")
-    if _git("diff", "--name-only", "HEAD", "--", rel).strip():
+    if _git_strict("diff", "--name-only", "HEAD", "--", rel).strip():
         raise Refused(
             f"the seal {rel} has uncommitted modifications. Commit them before "
             f"rendering: otherwise the setting and the error it produces come out "
             f"of the same pass, which is the one thing a seal exists to prevent.")
-    log = _git("log", "-1", "--format=%H%x09%cI", "--", rel).strip()
+    log = _git_strict("log", "-1", "--format=%H%x09%cI", "--", rel).strip()
     if not log:
         raise Refused(f"the seal {rel} is tracked but has no commit touching it, "
                       f"so the ordering cannot be established")
