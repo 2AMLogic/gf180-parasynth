@@ -77,3 +77,70 @@ def test_tom_drop_compare_provenance_still_reports_a_real_clean_repo_clean(tmp_p
     subprocess.run(["git", "-C", str(tmp_path), "-c", "user.email=t@t", "-c", "user.name=t",
                     "commit", "-qm", "m"], check=True)
     assert tdc.provenance()["dirty"] is False
+
+
+# ---- #2313: the two `git diff HEAD` readers outside the worktree_state ---
+# `measure_saw_alias_after_2x.provenance` and `alias_probe.provenance` read
+# `dirty` from the text of `git diff HEAD` through a `_git` that passed no
+# `check=True`: a non-zero git exit raised nothing, stdout was empty because
+# git writes to stderr, `_git` returned "" and a modified tree read as clean.
+# The `<unavailable: ...>` sentinel only ever covered exceptions (#615 shape).
+def _corrupt_index(path: pathlib.Path) -> None:
+    """One tracked file modified, then an index git cannot read: HEAD still
+    resolves, so the commit is known, while `git diff HEAD` itself fails."""
+    _repo(path)
+    (path / "f").write_text("changed\n")
+    (path / ".git" / "index").write_bytes(b"garbage" * 64)
+
+
+def _assert_only_the_diff_cannot_answer(path: pathlib.Path) -> None:
+    """The input's two preconditions, asserted rather than assumed: either one
+    drifting would leave the row testing something other than its title."""
+    head = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True)
+    diff = subprocess.run(["git", "-C", str(path), "diff", "HEAD"], capture_output=True)
+    assert head.returncode == 0, head.stderr
+    assert diff.returncode != 0, diff.stdout
+    assert diff.stdout == b""
+
+
+def _saw_after_2x(tmp_path, monkeypatch):
+    import measure_saw_alias_after_2x as saw
+    monkeypatch.setattr(saw, "ROOT", tmp_path)
+    return saw
+
+
+def _alias_probe(tmp_path, monkeypatch):
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "model"))
+    import alias_probe as ap
+    # Its `_git` takes its cwd from `__file__` on every call; there is no
+    # module constant to point at the temporary repository.
+    monkeypatch.setattr(ap, "__file__", str(tmp_path / "alias_probe.py"))
+    return ap
+
+
+def test_saw_alias_after_2x_provenance_is_not_clean_when_only_the_diff_cannot_answer(tmp_path, monkeypatch):
+    saw = _saw_after_2x(tmp_path, monkeypatch)
+    _corrupt_index(tmp_path)
+    _assert_only_the_diff_cannot_answer(tmp_path)
+    assert saw.provenance()["dirty"] is True
+
+
+def test_saw_alias_after_2x_provenance_still_reports_a_real_clean_repo_clean(tmp_path, monkeypatch):
+    """The defeating input for the row above: a guard that said dirty always
+    would pass it."""
+    saw = _saw_after_2x(tmp_path, monkeypatch)
+    _repo(tmp_path)
+    assert saw.provenance()["dirty"] is False
+
+
+def test_alias_probe_provenance_is_not_clean_when_only_the_diff_cannot_answer(tmp_path, monkeypatch):
+    ap = _alias_probe(tmp_path, monkeypatch)
+    _corrupt_index(tmp_path)
+    _assert_only_the_diff_cannot_answer(tmp_path)
+    assert ap.provenance()["dirty"] is True
+
+
+def test_alias_probe_provenance_still_reports_a_real_clean_repo_clean(tmp_path, monkeypatch):
+    ap = _alias_probe(tmp_path, monkeypatch)
+    _repo(tmp_path)
+    assert ap.provenance()["dirty"] is False
