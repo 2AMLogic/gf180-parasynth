@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -278,11 +279,23 @@ def repo_root() -> Path:
     return Path(git("rev-parse", "--show-toplevel", cwd=here).strip())
 
 
+def tracked_python(root: Path) -> list[str]:
+    """Every tracked `*.py` under `root`, exactly as named (#2246): `-z`, a NUL
+    split over bytes and `os.fsdecode`, because git C-quotes a name with a
+    quote, tab, CR, newline or non-ASCII byte and a text pipe rewrites CR and
+    raises on non-UTF-8. Exit 2 when git cannot answer, like `git`."""
+    r = subprocess.run(["git", "ls-files", "-z", "*.py"], capture_output=True, cwd=root)
+    if r.returncode != 0:
+        print(f"git ls-files *.py failed: {r.stderr.decode(errors='replace').strip()}",
+              file=sys.stderr)
+        raise SystemExit(2)
+    return [os.fsdecode(p) for p in r.stdout.split(b"\0") if p]
+
+
 def _collect(root: Path, paths: list[str] | None) -> list[Path]:
     if paths:
         return [Path(p) for p in paths]
-    listed = git("ls-files", "*.py", cwd=root).splitlines()
-    return [root / p for p in listed]
+    return [root / p for p in tracked_python(root)]
 
 
 def main(argv=None) -> int:

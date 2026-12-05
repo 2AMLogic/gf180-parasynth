@@ -25,7 +25,7 @@ repository can count about itself. The acceptance board (tools/scorecard.py) is
 the thing that measures the instrument, and it currently reads 0 of 100.
 """
 from __future__ import annotations
-import argparse, csv, pathlib, re, subprocess, sys
+import argparse, csv, os, pathlib, re, subprocess, sys
 from datetime import datetime, timezone
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -36,9 +36,22 @@ def git(*a: str) -> str:
     return r.stdout if r.returncode == 0 else ""
 
 
+def tree_files(sha: str) -> list[str]:
+    """Every path in the tree at `sha`, exactly as named (#2246). `-z` stops
+    git C-quoting a name with a quote, tab, CR, newline or non-ASCII byte; the
+    NUL split is over BYTES and through `os.fsdecode` because a text pipe
+    rewrites CR to LF and raises on a non-UTF-8 name. Empty on git failure,
+    like `git`."""
+    r = subprocess.run(["git", "ls-tree", "-r", "--name-only", "-z", sha],
+                       cwd=ROOT, capture_output=True)
+    if r.returncode != 0:
+        return []
+    return [os.fsdecode(p) for p in r.stdout.split(b"\0") if p]
+
+
 def count_at(sha: str) -> dict:
     """Count things in the tree at one commit, without checking it out."""
-    files = git("ls-tree", "-r", "--name-only", sha).splitlines()
+    files = tree_files(sha)
 
     def blob(p: str) -> str:
         return git("show", f"{sha}:{p}")

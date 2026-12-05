@@ -61,6 +61,7 @@ manifest), NOT its parent.
 from __future__ import annotations
 
 import ast
+import os
 import pathlib
 import re
 import subprocess
@@ -286,9 +287,9 @@ def violations(source: str, allow_in: frozenset[str] = frozenset()) -> list[str]
 
 
 def _tracked_py() -> list[str]:
-    r = subprocess.run(["git", "-C", str(ROOT), "ls-files", "*.py"],
-                       capture_output=True, text=True, check=True)
-    return [p for p in r.stdout.splitlines() if (ROOT / p).exists()]
+    r = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "*.py"],
+                       capture_output=True, check=True)
+    return [p for p in map(os.fsdecode, r.stdout.split(b"\0")) if p and (ROOT / p).exists()]
 
 
 def test_no_module_outside_run_case_reads_the_corpus_variable_or_default():
