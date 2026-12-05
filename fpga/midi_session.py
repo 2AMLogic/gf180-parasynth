@@ -344,7 +344,16 @@ class MidiSession:
         # Deferred: qualified_domain pulls in NumPy via the voice model, which
         # must not gate --help / --list-midi-ports (#1282).
         import qualified_domain as qd
-        self.patch_summary = qd.check_patch(regs, name=preset or "default")
+        # qd.Rejected is a ValueError, outside refusal.Refused: main()'s
+        # `except uh.Refused` around this construction did not see it, and an
+        # unqualified patch left the process as a traceback, exit 1 -- FAIL's
+        # code for a precondition that was not met (#2309). Converted HERE, at
+        # the source, like release_manifest.presets() (#2292).
+        try:
+            self.patch_summary = qd.check_patch(regs, name=preset or "default")
+        except qd.Rejected as exc:
+            raise uh.Refused(f"the loaded patch is outside the qualified "
+                             f"release domain: {exc}") from None
         # the kit the IMAGE on the board plays (uart_host.image_kit): the frozen
         # revision-11 kit for the published release REFUSES (KitRefused) if it
         # has drifted; never MusicHost's fallback to the tree's kit_808()

@@ -210,6 +210,13 @@ def main(argv=None, *, bridge_factory=None) -> int:
     ap.add_argument("--render", metavar="WAV", help="render through the model; no board")
     a = ap.parse_args(argv)
 
+    # By CLASS, and before the (ValueError, OSError) clause below: qd.Rejected
+    # IS a ValueError, so that clause is what rendered it, and the old
+    # `except Exception` filtered on the type NAME came after it and was never
+    # reached (#2309). Imported here, not at module level, for the same reason
+    # qualify() defers it: qualified_domain pulls in NumPy (#1282).
+    sys.path.insert(0, os.path.join(ROOT, "fpga", "release"))
+    import qualified_domain as qd
     try:
         if a.notes:
             bpm, notes = parse_song(a.notes)
@@ -228,14 +235,12 @@ def main(argv=None, *, bridge_factory=None) -> int:
         cmds = build_commands(timed, preset=a.preset, image=a.image)
         qualify(cmds, [n + a.transpose if n is not None else None for n, _ in notes],
                 preset=a.preset, image=a.image)
-    except (ValueError, OSError) as exc:
-        print(f"play_song: REFUSED -- {exc}", file=sys.stderr)
-        return 2
-    except Exception as exc:                      # qualified_domain.Rejected
-        if type(exc).__name__ != "Rejected":
-            raise
+    except qd.Rejected as exc:
         print(f"play_song: REFUSED -- outside the qualified release domain: {exc}",
               file=sys.stderr)
+        return 2
+    except (ValueError, OSError) as exc:
+        print(f"play_song: REFUSED -- {exc}", file=sys.stderr)
         return 2
     n_notes = sum(1 for n, _ in notes if n is not None)
     print(f"play_song: {n_notes} notes, {length / uh.SR:.1f} s at {bpm:g} bpm, "
