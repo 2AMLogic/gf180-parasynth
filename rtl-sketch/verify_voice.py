@@ -761,15 +761,21 @@ def main(argv=None) -> int:
     a.outdir = os.path.abspath(a.outdir)              # the bench runs with cwd = rtl-sketch
     if "VOICE_OSC_2X" in a.define:
         ap.error("use --osc2x to enable the model and RTL together; do not pass VOICE_OSC_2X via --define")
+    if a.rtl is not None and not a.rtl.strip():
+        ap.error("--rtl names no file (empty value): os.path.abspath('') is this directory, not a datapath")
+    only = None
+    if a.only is not None:
+        only = set(a.only.split(","))
+        if not any(k.strip() for k in only):
+            ap.error("--only names no scenario (empty value)")
     if a.filter2x or a.pulse2x:
         a.osc2x = True
-    only = set(a.only.split(",")) if a.only else None
     print(f"verify_voice: model VoiceFx() (contract rev 4), scenario set '{a.set}'"
           + (f", only {sorted(only)}" if only else ""))
     expected, state, writes, report = generate(a.outdir, a.set, only,
                                                oversample_2x=a.osc2x,
                                                filter_2x=a.filter2x, pulse_2x=a.pulse2x)
-    if a.compare_only:
+    if a.compare_only is not None:
         status = compare(expected, state, report, a.compare_only)
     else:
         defines = list(a.define) + (["VOICE_OSC_2X"] if a.osc2x else [])
@@ -779,7 +785,7 @@ def main(argv=None) -> int:
             defines.append("VOICE_PULSE_2X")
         if a.inject:
             defines.append(f"INJECT_BUG_VOICE_{a.inject}")
-        rtl = os.path.relpath(os.path.abspath(a.rtl), HERE) if a.rtl else None
+        rtl = os.path.relpath(os.path.abspath(a.rtl), HERE) if a.rtl is not None else None
         print(f"verify_voice: simulating {rtl or 'voice_dp.v'} ({', '.join(RTL_FILES[2:])}; "
               f"defines {', '.join(defines) or '(none)'}), {len(expected)} frames, "
               f"{len(writes)} writes at the register port")
