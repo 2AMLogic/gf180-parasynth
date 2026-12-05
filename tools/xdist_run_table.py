@@ -21,7 +21,12 @@ were wrong before they were right, each by hand. So each cell is parsed here,
 each parser is pinned by ``tools/test_xdist_run_table.py`` to a line of the
 exact shape its producer writes, and a record missing a load-bearing line is
 REFUSED (exit 2) -- never shown as a blank, because a blank reads as zero and
-zero is a number.
+zero is a number. So is a record of the wrong shape (#2163): a ``mem.json`` or
+``union.json`` that is not a JSON object, a count that is not an integer, a
+verdict the check never writes. That refusal names the run, the file and the
+field, and it is raised in ``read_run_dir`` -- ``main()`` does not catch
+``TypeError``/``ValueError``, because past the record those are a bug of this
+tool and must stay a traceback.
 
 Two wall times appear per run on purpose. ``job wall`` is the Actions API's
 ``started_at`` to ``completed_at`` for the whole job (checkout, pip, apt, the
@@ -53,6 +58,8 @@ import refusal
 
 PASS, REFUSED = "PASS", "REFUSED"
 CANDIDATES = ("n1", "n2", "nauto", "n8")
+#: the three verdicts ``check_collection_union.py`` writes to a ``union.json``
+VERDICTS = ("PASS", "FAIL", "REFUSED")
 SUMMARY = re.compile(r"^((?:\d+ (?:passed|failed|skipped|xfailed|xpassed|errors?|warnings?),? ?)+)"
                      r" in ([\d.]+)s")
 RSS = re.compile(r"^\[rss\] peak RSS (\d+) MB\s+user ([\d.]+)s\s+sys ([\d.]+)s\s+wall ([\d.]+)s")
@@ -82,6 +89,18 @@ def read_env(text: str) -> dict:
     return env
 
 
+def _number(token: str, line: str, producer: str) -> float:
+    """A seconds value off a load-bearing line. The parsers' number group is
+    ``[\\d.]+``, which also takes '.', '..' and '1.2.3': float() raised there,
+    a traceback where a MISSING line of the same kind was already REFUSED
+    (#2163)."""
+    try:
+        return float(token)
+    except ValueError:
+        raise Refusal(f"the log's {line.strip()[:100]!r} is not a line {producer} writes: "
+                      f"{token!r} is not a number of seconds") from None
+
+
 def read_pytest_log(text: str) -> dict:
     """pytest's summary line and the two wrappers' final lines."""
     out = {}
@@ -89,13 +108,14 @@ def read_pytest_log(text: str) -> dict:
         m = SUMMARY.match(line.strip())
         if m:
             out.update({w: int(n) for n, w in COUNT.findall(m.group(1))})
-            out["pytest_s"] = float(m.group(2))
+            out["pytest_s"] = _number(m.group(2), line, "pytest")
             out["summary_line"] = line.strip()
         m = RSS.match(line.strip())
         if m:
             out["max_single_rss_mb"] = int(m.group(1))
-            out["user_s"], out["sys_s"] = float(m.group(2)), float(m.group(3))
-            out["step_wall_s"] = float(m.group(4))
+            out["user_s"] = _number(m.group(2), line, "run_with_rss.py")
+            out["sys_s"] = _number(m.group(3), line, "run_with_rss.py")
+            out["step_wall_s"] = _number(m.group(4), line, "run_with_rss.py")
         m = MEM.match(line.strip())
         if m:
             out["mem_peak_mb"] = int(m.group(1))
@@ -159,20 +179,87 @@ def _t(s: str) -> dt.datetime:
     return dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
+def _text(path: pathlib.Path, errors: str = "strict") -> str:
+    """One record of a run as text, or a Refusal naming the run and the file.
+    Only the log is read with ``errors="replace"``: it is pytest's output."""
+    try:
+        return path.read_text(errors=errors)
+    except OSError as exc:
+        raise Refusal(f"{path.parent.name}: {path.name}: {exc.strerror}") from exc
+    except UnicodeDecodeError:
+        raise Refusal(f"{path.parent.name}: {path.name} is not UTF-8 text") from None
+
+
+def _json(path: pathlib.Path):
+    text = _text(path)
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise Refusal(f"{path.parent.name}: {path.name} is not JSON: {exc}") from exc
+
+
+def _shown(v) -> str:
+    """A JSON value as JSON spells it, for a refusal's message."""
+    if v is None:
+        return "null"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    return repr(v)
+
+
+def _is_count(v) -> bool:
+    """A count as its producer wrote it. ``int(v)`` alone takes ``true`` (1),
+    ``"3091"`` and ``3091.9`` (cut to 3091) without a word."""
+    return type(v) is int and v >= 0
+
+
+def _is_verdict(v) -> bool:
+    return v in VERDICTS
+
+
+def _is_object(v) -> bool:
+    return isinstance(v, dict)
+
+
+def _is_array(v) -> bool:
+    return isinstance(v, list)
+
+
+_ABSENT = object()
+A_COUNT = "a non-negative integer"
+
+
+def _field(doc, name: str, ok, want: str, where: str, default=_ABSENT):
+    """``doc[name]`` of the shape its producer writes, or a Refusal naming the
+    run, the file and the field (#2163). With ``default`` the field is
+    optional: absent is ``default``; present and of another shape is REFUSED.
+    What this table does not read is not checked."""
+    if not isinstance(doc, dict):
+        raise Refusal(f"{where}: not a JSON object but {_shown(doc)}, "
+                      f"so {name} cannot be read")
+    if name not in doc:
+        if default is not _ABSENT:
+            return default
+        raise Refusal(f"{where}: {name} is missing")
+    v = doc[name]
+    if not ok(v):
+        raise Refusal(f"{where}: {name} must be {want}, not {_shown(v)}")
+    return v
+
+
 def read_run_dir(path) -> Run:
     path = pathlib.Path(path)
     m = re.fullmatch(r"xdist-(.+)-r(\d+)", path.name)
     if not m:
         raise Refusal(f"{path.name}: not named xdist-<candidate>-r<repeat>")
     run = Run(label=m.group(1), repeat=int(m.group(2)), dir=path.name)
+    env = read_env(_text(path / "env.txt"))
+    log_text = _text(path / "pytest.log", errors="replace")
     try:
-        env = read_env((path / "env.txt").read_text())
-        log = read_pytest_log((path / "pytest.log").read_text(errors="replace"))
-        mem = json.loads((path / "mem.json").read_text())
-    except OSError as exc:
-        raise Refusal(f"{path.name}: {exc.strerror}: {exc.filename}") from exc
-    except json.JSONDecodeError as exc:
-        raise Refusal(f"{path.name}: mem.json is not JSON: {exc}") from exc
+        log = read_pytest_log(log_text)
+    except Refusal as exc:               # the parser speaks of the log, not of the run
+        raise Refusal(f"{path.name}: {exc}") from exc
+    mem = _json(path / "mem.json")
     run.head, run.cpus, run.mem_total_mb = env.get("head"), env.get("cpu_count"), env.get("MemTotal_mb")
     for k in ("step_wall_s", "pytest_s", "cpu_s", "summary_line", "user_s", "sys_s",
               "max_single_rss_mb", "passed", "failed", "skipped", "xfailed", "xpassed",
@@ -180,19 +267,22 @@ def read_run_dir(path) -> Run:
         if k in log:
             setattr(run, k, log[k])
     run.summary_counts = {k: log[k] for k in ("passed", "failed", "skipped", "xfailed", "xpassed", "error")}
-    run.peak_tree_rss_mb = int(mem["peak_tree_rss_mb"])
-    run.max_processes = int(mem["max_processes"])
+    where = f"{path.name}: mem.json"
+    run.peak_tree_rss_mb = _field(mem, "peak_tree_rss_mb", _is_count, A_COUNT, where)
+    run.max_processes = _field(mem, "max_processes", _is_count, A_COUNT, where)
     if run.peak_tree_rss_mb != log["mem_peak_mb"]:
         raise Refusal(f"{path.name}: mem.json says peak {run.peak_tree_rss_mb} MB and the "
                       f"log's [mem] line says {log['mem_peak_mb']}: two records, one run")
     union = path / "union.json"
     if union.exists():
-        u = json.loads(union.read_text())
-        run.verdict = u["verdict"]
-        run.expected = int(u.get("expected", 0))
-        run.counts = u.get("counts", {})
-        run.outcome_diffs = len(u.get("outcome_diffs", []))
-        run.union_holes = sum(len(u.get(k, [])) for k in ("missing", "extra", "duplicate"))
+        where = f"{path.name}: union.json"
+        u = _json(union)
+        run.verdict = _field(u, "verdict", _is_verdict, "PASS, FAIL or REFUSED", where)
+        run.expected = _field(u, "expected", _is_count, A_COUNT, where, 0)
+        run.counts = _field(u, "counts", _is_object, "an object", where, {})
+        run.outcome_diffs = len(_field(u, "outcome_diffs", _is_array, "an array", where, []))
+        run.union_holes = sum(len(_field(u, k, _is_array, "an array", where, []))
+                              for k in ("missing", "extra", "duplicate"))
     else:
         run.verdict = "(not checked)"
     return run
@@ -334,10 +424,7 @@ def build_table(run_dirs, jobs=None) -> Table:
         jobs = read_jobs(jobs)
     runs = []
     for d in run_dirs:
-        try:
-            runs.append(read_run_dir(d))
-        except Refusal as exc:
-            raise Refusal(f"record {pathlib.Path(d).name}: {exc}") from exc
+        runs.append(read_run_dir(d))     # its refusals name the run
     runs.sort(key=lambda r: r.key)
     for r in runs:
         _attach_jobs(r, jobs)
