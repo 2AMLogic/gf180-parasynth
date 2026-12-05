@@ -56,8 +56,9 @@ def pack_record(archive: str, *, refaudio: pathlib.Path | None = None) -> dict:
     `refaudio` is the library directory to read it from. It defaults to this
     module's; a caller that was redirected to another one (`refaudio_fetch.py`
     under test) passes its own, so the shared lookup follows the caller."""
-    cat = json.loads(((refaudio if refaudio is not None else REFAUDIO) / "catalog.json")
-                     .read_text(encoding="utf-8"))
+    path = (refaudio if refaudio is not None else REFAUDIO) / "catalog.json"
+    cat = json.loads(path.read_text(encoding="utf-8"))
+    refusal.require_keys(cat, "packs", f"the reference-audio catalog at {path}", refused=Refused)
     for p in cat["packs"]:
         if p["archive"] == archive:
             return p
