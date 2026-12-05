@@ -402,6 +402,92 @@ def test_finite_ordinates_whose_parabola_overflows_are_refused(tmp_path):
     assert str(p) not in bb._FILTER_CACHE
 
 
+# ---- #2330: no finite-ordinate input reaches the pass_db half of :290 ------
+# The level guard covers `peak_db` AND `pass_db`, and the control above pins
+# only the `peak_db` half: with :290 removed alone, nothing in this file is red
+# on the Hh* path. Before forcing a control, this MEASURES whether a
+# finite-ordinate Hh* curve can reach that half. None of these recipes can, and
+# the reason is in `wf.fit_structure`: it seeds `gain_db` with the curve's own
+# plateau and bounds it to [-60, 60], and scipy's `least_squares` raises rather
+# than start outside the bounds or on a non-finite residual -- which
+# `filter_record` refuses at :279 as "could not be read", the OTHER Refused.
+# When the fit does return, `gain_db` is inside its bounds and the cross-check
+# at :306 sees a number. So this is NOT a control for :290: it stays green with
+# :290 removed, by design. It is the measured refutation, and a tripwire: the
+# day a fit RETURNS a non-finite level, this goes red and the control can be
+# written from that recipe. `tools/probes/pass_db_reachability.py` is the wider
+# seeded search behind it (2400 samples, 0 non-finite).
+
+HH_STRUCTURE = {"Hh1": "hp2", "Hh2": "hp2", "Hh3": "hp3"}
+
+
+def _hh_variant(folder, curve, recipe):
+    """`werner-fig4.json` with one Hh* curve replaced by a finite-ordinate
+    recipe, and `(hz, db)` as the reader sees it."""
+    curves, _ = wf.from_artifact()
+    n = len(curves[curve][1])
+    at = int(np.argmax(curves[curve][1]))
+    axis, which, value = {
+        # the control's own recipe: the parabola through the top sample overflows
+        "parabola-overflow": ("db", slice(at - 1, at + 2), [0.0, 1e308, 1e308 - 2e304]),
+        # no overflow anywhere: the plateau `fit_structure` seeds `gain_db` with
+        # is simply outside its bounds
+        "plateau-1e30": ("db", slice(None), [1e30] * n),
+        # ordinates in range, the model non-finite at the start
+        "hz-x-1e300": ("hz", slice(None), [v * 1e300 for v in curves[curve][0]]),
+        # the fit returns: its answer is inside the bound, and the cross-check
+        # refuses the number it is given
+        "all+60": ("db", slice(None), [60.0] * n),
+        "all-60": ("db", slice(None), [-60.0] * n),
+    }[recipe]
+    p = _fig4_variant(folder, f"{curve}-{recipe}.json", curve, axis, which, value)
+    return p, wf.from_artifact(p)[0][curve]
+
+
+def _fit_outcome(hz, db, struct):
+    """`('RAISE', exception type)` or `('RETURN', gain_db)` from
+    `wf.fit_structure`: the distinction this test is about. The type is carried
+    as text, not asserted -- the question is raise-versus-return."""
+    with np.errstate(all="ignore"):
+        try:
+            return "RETURN", wf.fit_structure(hz, db, struct)["gain_db"]
+        except Exception as exc:                      # noqa: BLE001
+            return "RAISE", type(exc).__name__
+
+
+@pytest.mark.parametrize("curve", HH_STRUCTURE)
+@pytest.mark.parametrize(
+    "recipe, fit_raises, refused_by",
+    [("parabola-overflow", True, "could not be read"),
+     ("plateau-1e30", True, "could not be read"),
+     ("hz-x-1e300", True, "could not be read"),
+     ("all+60", False, "disagrees with the pinned"),
+     ("all-60", False, "disagrees with the pinned")])
+def test_finite_ordinates_do_not_reach_the_pass_db_half_of_the_level_guard(
+        tmp_path, curve, recipe, fit_raises, refused_by):
+    """Premises first (every ordinate finite; for the overflow recipe, `wf.peak`
+    NaN on this curve exactly as it is on Hbp1), then the measurement:
+    `fit_structure` raises or returns a `gain_db` inside its bounds, and
+    `filter_record`'s refusal is never :290's "non-finite high-pass pass band".
+    Measured: every raise is a ValueError from `least_squares` -- "Initial guess
+    is outside of provided bounds" (overflow, plateau) or "Residuals are not
+    finite in the initial point." (hz)."""
+    p, (hz, db) = _hh_variant(tmp_path, curve, recipe)
+    assert np.isfinite(hz).all() and np.isfinite(db).all()
+    with np.errstate(all="ignore"):
+        if recipe == "parabola-overflow":
+            assert not np.isfinite(wf.peak(hz, db)[1])
+        outcome, detail = _fit_outcome(hz, db, HH_STRUCTURE[curve])
+        assert outcome == ("RAISE" if fit_raises else "RETURN"), (curve, recipe, detail)
+        if not fit_raises:
+            assert math.isfinite(detail) and -60.0 <= detail <= 60.0
+        with pytest.raises(bb.Refused) as e:
+            bb.filter_record(p)
+    assert refused_by in str(e.value)
+    assert "non-finite high-pass pass band" not in str(e.value)
+    assert str(p) not in bb._FILTER_CACHE
+
+
 @pytest.mark.parametrize("not_a_number", [None, "x"], ids=["null", "string"])
 def test_an_ordinate_that_is_not_a_number_at_all_is_still_refused(tmp_path, not_a_number):
     """JSON `null`, or a string, gives `np.array` a dtype `np.isfinite` cannot
