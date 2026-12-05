@@ -335,9 +335,23 @@ class MidiSession:
         self.bridge = uh.Bridge.on_serial(ser, baud, clock=clock)
         self.inject = set(inject)
         self.out = out
-        regs = (dict(patch) if patch is not None else
-                selected_preset.definition(preset)["registers"] if preset else
-                vf.VoiceFx.patch_regs())
+        # selected_preset.definition states its refusals -- an unknown name, a
+        # missing, corrupt or drifted manifest -- as plain ValueError / OSError,
+        # outside refusal.Refused, so main()'s `except uh.Refused` around this
+        # construction did not see them and --preset bogus left the process as
+        # a traceback, exit 1 (#2321). Converted HERE, by class as
+        # fpga/play_song.py renders it; a KeyError or a RuntimeError inside the
+        # read is still an execution error. By class, not by name: a typed
+        # Refused that is also a ValueError (#1674's plan) composes with it.
+        if patch is not None:
+            regs = dict(patch)
+        elif preset:
+            try:
+                regs = selected_preset.definition(preset)["registers"]
+            except (ValueError, OSError) as exc:
+                raise uh.Refused(str(exc)) from exc
+        else:
+            regs = vf.VoiceFx.patch_regs()
         self.regs = regs
         # the release's player-facing domain (#255): a patch outside it is
         # refused before anything is sent
