@@ -64,15 +64,21 @@ class Index:
     module-level name bindings (imports, from-imports, aliases)."""
 
     def __init__(self, files: list[Path], root: Path):
-        self.root = root
+        self.root = root.resolve()
         self.files = files
         self.classes: dict[tuple[str, str], ast.ClassDef] = {}
         self.bindings: dict[str, dict[str, tuple]] = {}   # file -> name -> binding
         self.modules: dict[str, str] = {}                 # dotted or stem -> file
         self.stem_count: dict[str, int] = {}
         self.parse_errors: list[tuple[str, str]] = []
-        self.canonical = str(root / CANONICAL_REL)
-        every = sorted({str(f) for f in files} | {self.canonical})
+        # one file, one key: the dedup below is string-keyed and the canonical
+        # carve-out a string comparison, so every spelling of a path
+        # (repo-relative, `./`, `..`, a symlink) is resolved to the same
+        # absolute string first; a relative path resolves against the caller's
+        # cwd, as typed -- unresolved, a relative --paths indexed the canonical
+        # base twice and reported it NON-CONFORMING (#2290).
+        self.canonical = str((self.root / CANONICAL_REL).resolve())
+        every = sorted({str(Path(f).resolve()) for f in files} | {self.canonical})
         for f in every:
             stem = Path(f).stem
             self.stem_count[stem] = self.stem_count.get(stem, 0) + 1
@@ -240,12 +246,12 @@ def nonconforming(files: list[Path], root: Path) -> tuple[list[tuple[str, int, s
         if path == ix.canonical and name == CANONICAL_CLASS:
             continue                             # the base itself is conforming
         if _dataclass_record(node):
-            exempt.append(key_for(path, name, node, root))
+            exempt.append(key_for(path, name, node, ix.root))
             continue
         if _conforms(ix, path, name, frozenset()):
             continue
         bases = ", ".join(base_repr(b) for b in node.bases) or "(none)"
-        out.append((key_for(path, name, node, root), node.lineno, name, bases))
+        out.append((key_for(path, name, node, ix.root), node.lineno, name, bases))
     # the canonical anchor class is exempt by definition, never reportable
     total = len(ix.classes) - (1 if (ix.canonical, CANONICAL_CLASS) in ix.classes else 0)
     return out, total, exempt
