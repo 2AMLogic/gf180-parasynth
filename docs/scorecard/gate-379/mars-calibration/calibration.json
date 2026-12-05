@@ -511,5 +511,25 @@
    "span": "2 x target -60 dB + 50 ms, cap 3.0 s",
    "floor_db": 60.0
   }
+ },
+ "source_provenance": {
+  "status": "unresolved",
+  "recorded": "2026-11-28",
+  "issue": 2027,
+  "recorded_commit": "cdeaa197f871d00082774755fb24ee7554cfad90",
+  "lookup": {
+   "date": "2026-11-28",
+   "method": "git merge-base --is-ancestor <commit> origin/main in a full-history clone, then GET api.github.com/repos/2AMLogic/gf180-parasynth/commits/<commit>",
+   "main_at": "fc382a59395a4f0c2ff4bc9192b88bb18c2275f1",
+   "is_ancestor": false,
+   "object_in_clone": false,
+   "object_after_fetching_every_advertised_ref": false,
+   "github_http_status": 422,
+   "github_message": "No commit found for SHA: cdeaa197f871d00082774755fb24ee7554cfad90"
+  },
+  "landed_by": "231f3117979040beed6100775d3e89d015bb00c1",
+  "landed_in": "29b24f4950291d2f2f3ce4f0873a3a3603e9a8f5 (merge of PR #544, feature/issue-379)",
+  "cause": "Not established. This file reached main through a two-parent merge commit whose branch commits are on main (see landed_in), so a squash merge did not discard the commit named above. It was never part of the pushed branch as pushed: amended, rebased away, or made in a worktree that was never pushed -- the repository does not say which. The README section that describes these records already named `cdeaa19` as the commit the calibration was run at; the branch commit that landed them, in landed_by, is a different commit.",
+  "meaning": "`sources_dirty: false` says the source files its writer checks (tools/perceptual_gate.py, `provenance()`) were unmodified relative to that HEAD when the record was written. It does not make the HEAD recoverable: the lookup recorded here found no such commit, so the figures in this file cannot be reproduced from a known tree. This annotation records a failed lookup. It is not a verified source."
  }
 }

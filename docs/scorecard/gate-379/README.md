@@ -211,6 +211,18 @@ test used a sine starting at 0.
 (`f567c676...ca82`) and every extracted take against the index size (1,370 files fetched, 0 failed). No audio is
 committed; `refaudio/cache/` is gitignored. Only derived per-take distances are (`tables.json`, 772 takes over 16 sounds).
 
+**`cdeaa19` is not on origin (#2027).** `calibration.json`, `calibrationforcek12.json` and
+`calibrationforcek5.json` each say `provenance.commit: cdeaa197…`, `sources_dirty: false`. On 2026-11-28 that SHA was not an ancestor of `origin/main` in a full-history clone, a fetch of
+every ref origin advertises brought no such object, and the GitHub commits endpoint answered 422
+(`No commit found for SHA`). The flag says the source files its writer checks were unmodified relative to that HEAD; it does not make the
+HEAD recoverable, so **the figures in those three files cannot be reproduced from a known tree.** Each file's
+`source_provenance` key records the lookup and its date, and `tools/check_cymbal_source_provenance.py --all`
+reports all three as historical unknowns, never as verified sources. They landed in `231f3117`, the branch tip
+of the two-parent merge of PR #544, so a squash merge did not discard the commit; it was never part of the
+branch as pushed, and how it left is not recorded. The four `mars-calibration-v2/` records, at `3bdb7e9b`
+(§9), are a different class: that commit still exists on origin, on no ref a fetch reaches, and the gate
+reports it without failing it.
+
 **What the gate now says: nothing has changed.** The pre-registered selection rule found no calibrated bar, so the
 existing same-unit / WEAK bar stays the ranking bar (§4). The calibrated bar is not acceptance authority because there
 is none.

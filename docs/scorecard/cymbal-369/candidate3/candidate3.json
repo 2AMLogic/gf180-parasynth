@@ -242,6 +242,26 @@
    }
   }
  },
+ "source_provenance": {
+  "status": "unresolved",
+  "recorded": "2026-11-28",
+  "issue": 2027,
+  "recorded_commit": "0eb7719dc443ecedf72a0a60d2f1f22691889f3e",
+  "lookup": {
+   "date": "2026-11-28",
+   "method": "git merge-base --is-ancestor <commit> origin/main in a full-history clone, then GET api.github.com/repos/2AMLogic/gf180-parasynth/commits/<commit>",
+   "main_at": "fc382a59395a4f0c2ff4bc9192b88bb18c2275f1",
+   "is_ancestor": false,
+   "object_in_clone": false,
+   "object_after_fetching_every_advertised_ref": false,
+   "github_http_status": 422,
+   "github_message": "No commit found for SHA: 0eb7719dc443ecedf72a0a60d2f1f22691889f3e"
+  },
+  "landed_by": "b3a912219cfe09546c8b15b7bd3c268ba295184e",
+  "landed_in": "639fd62f18f6228b71a07fff25b53f0675073fed (merge of PR #402, feature/issue-369)",
+  "cause": "Not established. This file reached main through a two-parent merge commit whose branch commits are on main (see landed_in), so a squash merge did not discard the commit named above. It was never part of the pushed branch as pushed: amended, rebased away, or made in a worktree that was never pushed -- the repository does not say which. The commit that landed the file says the record was reproduced from a clean tree in that session with every field re-derived identically, so the figures were re-measured after the commit they cite was left behind.",
+  "meaning": "`sources_dirty: false` says model/ and tools/ were unmodified relative to that HEAD when the record was written. It does not make the HEAD recoverable: the lookup recorded here found no such commit, so the figures in this file cannot be reproduced from a known tree. This annotation records a failed lookup. It is not a verified source."
+ },
  "commit": "0eb7719dc443ecedf72a0a60d2f1f22691889f3e",
  "sources_dirty": false
 }

@@ -386,6 +386,15 @@ it exits 2 and gives no verdict rather than guessing. The three unknowns are *ac
 because the exceptions are keyed by path and SHA inside the tool. It runs in `make verify-full`, and its controls are
 in `tools/test_check_cymbal_source_provenance.py`, which runs wherever `pytest tools/` does.
 
+**Two more records here are in the same state (#2027):** `candidate3/candidate3.json` (`0eb7719d`) and
+`mid-band/mid-band.json` (`cf057cef`), both `sources_dirty: false`, neither carrying `controls_pass`, so the
+gate above does not read them. The same tool with `--all` does: it judges every record under `docs/scorecard/`
+that states a commit, wherever it states it, and it runs in `make verify`. It passes a commit that is on main;
+reports, without failing, the 33 records whose commit still exists on origin but on no ref (GitHub retains the
+object today; nothing guarantees it tomorrow) and the 7 whose commit is too short to look up; and fails anything else
+unless the record is annotated and keyed by path and SHA in the tool. Both records above are annotated, and
+their READMEs say so. The census it was built from, and what it does not read, are in the tool's docstring.
+
 **For a new record here:** measure on a clean tree at a commit that is already on main, publish the plain `commit`
 field, and run the check on the record before committing it. `--scan` lists every record under `docs/scorecard/`
 that states a source commit and whether that commit is on main, for the same question outside this directory.
