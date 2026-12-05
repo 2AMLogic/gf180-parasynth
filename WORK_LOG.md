@@ -6,8 +6,390 @@ Recorded forge events; merge or closure alone does not establish sound qualifica
 
 - [2026-09](work_log/WORK_LOG_2026-09.md)
 
+### 2026-11-29
+
+- **Issue #2256** (closed): tools rung red on main: a second NOT_A_FINITE_NUMBER shadows the first in test_check_m1a_selection.py (23 tests)
+- **PR #2242**: fix: un-shadow NOT_A_FINITE_NUMBER in test_check_m1a_selection
+- **Issue #2240** (closed): refusal_sibling_scan docstring: stray duplicated line 'while the interpreter let the raise out;' (line 109)
+- **Issue #2230** (closed): main is red: duplicate module-level NOT_A_FINITE_NUMBER in test_check_m1a_selection.py fails 23 tests on every PR
+- **PR #2221**: fix: unbind names a relative import shadows in refusal_sibling_scan
+- **PR #2192**: fix: REFUSED (2) naming the job and the field for a jobs record of the wrong shape in xdist_run_table
+- **Issue #2177** (closed): xdist_run_table.py: a jobs.json whose date or steps are of the wrong shape tracebacks in _attach_jobs (ValueError / AttributeError / TypeError), exit 1
+- **PR #2160**: test: make mem_peak's sample floor a ratio and its tree overlap a handshake
+- **Issue #2139** (closed): tools/test_mem_peak.py: two more wall-clock bounds calibrated on an idle host -- the class PR #2132 repaired one instance of
+- **PR #2131**: fix: refuse at the host boundary when the latency trim leaves nothing
+- **PR #2126**: fix: give the rtl job's I4 step its own 5-minute cap
+- **PR #2125**: fix: check_m1a_selection refuses a non-finite event leaf before max() drops it
+- **Issue #2111** (closed): test flake: the rtl job's I4 step (verify_synth_top --osc2x) blew the 25-minute cap on the nodes workflow; median rtl is 6m00s
+- **Issue #2107** (closed): event_deviation's max(parts) is NaN-blind: a NaN in another numeric event leaf lets check_m1a_selection print MATCH (not one of #2081's three sites)
+- **Issue #2106** (closed): reference_rigs: the latency trim runs after the finiteness assertion, and the pedalboard render asserts neither finiteness nor non-empty
+- **Issue #2093** (closed): refusal_sibling_scan: a relative from-import rebinds nothing, so a family name or subclass it shadows still reads as the local class
+- **PR #2092**: fix: refuse an R0 reference WAV not as long as its record describes
+- **PR #2077**: fix: refuse unrepresentable --gains and --pulse-drive-comp before the pulse2x headroom dispatch
+- **PR #2070**: fix: reference_compare REFUSES (exit 2) instead of crashing when a device cannot be built
+- **PR #2051**: fix: hihat probes write under build/; hh_probe4 propagates a refused T20
+- **Issue #2042** (closed): measure_pulse2x_headroom: non-finite / int64-overflowing --gains and --pulse-drive-comp exit 1 as ValueError / OverflowError tracebacks instead of REFUSED
+- **Issue #2039** (closed): census: two more hash-bound WAV readers never assert the take's length: rescore_m1a_attack_v3.py:31 and r0_capture.py:409 (from #1931's same-shape search)
+- **PR #2030**: fix: exit REFUSED, not by traceback, when the environment tuple refuses after a rig qualifies (#1980)
+- **Issue #2028** (closed): Found reviewing PR #1802: model/reference_compare.py --stage selfosc dies with a raw ModuleNotFoundError on a host without dawdreamer (its guard catches only NotImplementedError)
+- **PR #2013**: test: prove the NonFiniteAudio census row for balance_line_shape is unreachable and pin the conversion
+- **PR #2005**: fix: render estimator InsufficientEvidence as REFUSED in the filter-headroom probe
+- **PR #1984**: tools: trace the mono attack-context estimator-refusal candidate to its gates
+- **Issue #1980** (closed): qualify_modeld_pedalboard: report(dev, qual) in main()'s else-clause lets environment_tuple's Refused escape (plugin_identity only hashes Contents/MacOS)
+- **Issue #1965** (closed): hh_probe3.py cannot complete as shipped: the 2.0 s CY render is refused by the T20 tail guard, and its result is written to a hardcoded macOS scratch path
+- **PR #1937**: fix: standalone WAV readers refuse missing and non-RIFF files with exit 2
+- **PR #1930**: tools: add estimator-refusal census with .require() and one-hop rules
+- **PR #1924**: fix: capability_pack exits REFUSED, not FAIL, when the gate has no answer
+- **Issue #1910** (closed): Untraced #1782 candidate: `tools/probes/balance_line_shape.py` under Refused-only handlers (NonFiniteAudio via run_case)
+- **Issue #1905** (closed): Untraced #1782 candidate: `tools/measure_mono_attack_context.py` under Refused-only handlers (measure_mono_m5a_reference._event_analysis)
+- **Issue #1901** (closed): Untraced #1782 candidate: `tools/measure_m5a_filter_headroom.py` under Refused-only handlers (harmonic_signature via mono_m5a_score.measure)
+- **Issue #1873** (closed): capability_pack: a gate that REFUSES is printed "GATE REFUSES" and returns FAIL, in a file whose vocabulary has REFUSED (same shape as #1854)
+- **PR #1871**: fix: cymbal filter_record refuses non-finite ordinates and levels
+- **Issue #1861** (closed): Standalone drum/corpus wavfile.read readers (#1848 §C/§D + test_discrimination.read_wav): trace and guard missing/non-RIFF WAVs (2/3)
+- **Issue #1837** (closed): filter_record accepts a werner-fig4 artifact whose band-pass peak reads NaN: the mismatch guard is blind to it (#134 shape)
+- **PR #1818**: fix: refuse an incomplete saw-drive merge, never rank the rest
+- **PR #1805**: fix: mono_artifact_probe exits 2 when a row holds no output number
+- **Issue #1804** (closed): M5 saw-drive merge confirms a different candidate when a required drive is missing or refused
+- **PR #1792**: fix: cymbal_vca_clip reads a refused bound as REFUSED, not FAIL/MOVED/NOT BLIND
+- **Issue #1782** (closed): Found tracing #1763: the estimator-refusal census is blind to .require() and to transitive raise origins (corner_from_curve, waveform_id, _as_float)
+- **Issue #1770** (closed): mono_artifact_probe: a stage that refused splits is recorded in a row still labelled MEASURED, and the run exits 0 (same shape as #1699)
+- **Issue #1769** (closed): cymbal_vca_clip: a bound whose estimator refused is recorded with pass=false and the run still exits 0 (same shape as #1699)
+- **PR #1707**: fix: refuse controls when the clean output stage refused, not BLIND
+- **Issue #1691** (closed): mono_artifact_probe.py controls --note N (MIDI <= 16): three injections reported MISSED (exit 1) on a canary whose output stage was refused
+
+### 2026-11-28
+
+- **Issue #2200** (closed): scorecard gate: the historical-unknown annotation date is one module constant, so a ninth unknown cannot carry its own date
+- **Issue #2145** (closed): The step-level timeout added in #2126 has never been observed firing in this repo: confirm it yields a settled red with the step's log, not a job cancel
+- **PR #2132**: tools: add a collection-union check for pytest tools/ and eighteen hosted runs on N workers
+- **PR #2117**: fix: check the --json destination before the measurement in six model CLIs
+- **PR #2116**: tools: commit the json read census and trace the pekonen build_residuals row
+- **PR #2115**: fix: two readers refuse non-finite values before max()/min() drops them
+- **Issue #2097** (closed): CLI output-path parent missing: model (6 files) -- #2095 slice
+- **PR #2094**: chore: add the WORK_LOG re-add detector and record 2AMLogic/loom#15820 under tool findings
+- **Issue #2081** (closed): builtin max()/min() NaN-blind sites still open after #2014: 3 reachable record readers, 201 behind the name filter, 61 undetermined (one follow-up)
+- **PR #2073**: fix: cymbal_vca_drive exits REFUSED, not by traceback, when the clean run refuses
+- **PR #2071**: fix: clap_final_strike_experiment exits REFUSED on a run_case refusal, not a traceback
+- **PR #2062**: test: pin ab_808's NaN-reference refusal to the finiteness assert
+- **Issue #2056** (closed): cymbal_vca_drive: a Refused from the CLEAN run escapes check() and main(), exiting 1 as a traceback (same shape as #1992; #1842 is the blindness loop)
+- **Issue #2055** (closed): census: what #1939's closing same-shape search left listed, one new walk row, and the walk's blind-spot count
+- **PR #2050**: test: pin the pulse2x headroom estimator refusal as injection-only; tool unchanged
+- **Issue #2046** (closed): Untraced census candidate: clap_final_strike_experiment reaches run_case.prepare / load_reference at four sites with no handler at its CLI boundary
+- **PR #2045**: fix: refuse an M1A phase-cycle take not as long as its record describes
+- **PR #2041**: tools: trace the seven no-except-file candidate-escape rows; all unreachable, none repaired
+- **Issue #2035** (closed): model/ half of the #1884-shape census: 5 modules are in no census, 3 try-blocks call audio_measure unguarded
+- **PR #2034**: fix: annotate cymbal-369 records whose commit is not on origin
+- **Issue #2031** (closed): create-issue.sh is dead on any host whose private defaults.json exceeds 128 KiB (config-resolver.sh:135 passes config tiers as single jq --argjson args)
+- **Issue #2029** (closed): Guide doc maintenance files backfilled WORK_LOG stragglers under the wrong date section (18/261 on PR #1941)
+- **PR #2018**: fix: refusal_sibling_scan reads a raise of a local Refused subclass as a family raise
+- **PR #2017**: fix: cymbal balance refuses a non-finite figure tone term or gap
+- **PR #2006**: fix: measure_m5a_saw_cutoff exits REFUSED when the harmonic estimator has insufficient evidence
+- **PR #1996**: test: cymbal_mid exits REFUSED on non-finite audio, with controls
+- **PR #1976**: fix: render estimator InsufficientEvidence as REFUSED in the pulse-2x experiment
+- **PR #1971**: test: trace the score_m5a_i2s estimator-refusal candidate and pin its gates
+- **Issue #1964** (closed): census: five files with no except clause carry candidate-escape rows (the #1878 file-level shape, other callees; untraced)
+- **Issue #1956** (closed): refusal_sibling_scan: raise origins are keyed on the class name Refused, so subclass raises are invisible (f1_level_capture.load_capture now reads as a quiet callee)
+- **PR #1951**: test: pin the refine_f0 gate behind measure_m5_pulse_cutoff's Refused-only dispatch
+- **PR #1949**: fix: cymbal_low_tail's FORWARD_INTEGRAL answers a wrong time instead of refusing
+- **Issue #1947** (closed): tools job: 93 integration tests over 10 s hold 70% of a 73-min run -- evaluate N workers with a collection-union control
+- **Issue #1940** (closed): scorecard: three cymbal-369 result JSONs cite a commit that is not on origin (low-tail, m-origin, vca-clip)
+- **Issue #1931** (closed): analyse_m1a_phase_cycle: a capture take truncated with its hash rewritten yields a verdict (take length never asserted)
+- **Issue #1928** (closed): cymbal_band_balance rule-bind: a non-finite FIGURE-route bound outside the low band is dropped by max(); the property passes on an understated widest bound
+- **Issue #1923** (closed): Untraced #1782 candidate: `tools/score_m5a_i2s.py` under Refused-only handlers (harmonic_signature via mono_m5a_score.measure)
+- **Issue #1921** (closed): Untraced #1782 candidate: `tools/score_f1_rtl.py` under Refused-only handlers (run_case.run_filter_case)
+- **Issue #1916** (closed): Untraced #1782 candidate: `tools/probes/perturbation_ladder.py` under Refused-only handlers (NonFiniteAudio via run_case)
+- **Issue #1915** (closed): Untraced #1782 candidate: `tools/probes/hihat/hh_probe5.py` under Refused-only handlers (NonFiniteAudio via run_case)
+- **Issue #1913** (closed): Untraced #1782 candidate: `tools/probes/estimator_ground_truth_controls.py` under Refused-only handlers (audio_measure._as_float)
+- **Issue #1911** (closed): Untraced #1782 candidate: `tools/probes/cymbal_400_production_tail.py` under Refused-only handlers (NonFiniteAudio via run_case)
+- **Issue #1908** (closed): Untraced #1782 candidate: `tools/measure_pulse2x_headroom.py` under Refused-only handlers (harmonic_signature via mono_m5a_score.measure)
+- **Issue #1907** (closed): Untraced #1782 candidate: `tools/measure_mono_pulse_2x.py` under Refused-only handlers (harmonic_signature via mono_m5a_score.measure)
+- **Issue #1903** (closed): Report insufficient harmonic evidence as REFUSED in the M5A saw-cutoff CLI
+- **Issue #1900** (closed): Untraced #1782 candidate: `tools/measure_m5_saw_drive.py` under Refused-only handlers (harmonic_signature via mono_m5a_score.measure)
+- **Issue #1899** (closed): Untraced #1782 candidate: `tools/measure_m5_pulse_cutoff.py` under Refused-only handlers (harmonic_signature via mono_m5a_score.measure)
+- **Issue #1896** (closed): Untraced #1782 candidate: `tools/diagnose_tom_body.py` under Refused-only handlers (NonFiniteAudio via run_case)
+- **Issue #1895** (closed): Untraced #1782 candidate: `tools/cymbal_vca_clip.py` under Refused-only handlers (NonFiniteAudio via run_case)
+- **Issue #1892** (closed): Untraced #1782 candidate: `tools/cymbal_mid.py` under Refused-only handlers (NonFiniteAudio via run_case)
+- **Issue #1889** (closed): Untraced #1782 candidate: `tools/cymbal_candidate_eval.py` under Refused-only handlers (NonFiniteAudio via run_case)
+- **Issue #1886** (closed): Untraced #1782 candidate: `tools/clap_d12a_probe.py` under Refused-only handlers (NonFiniteAudio via run_case)
+- **Issue #1885** (closed): Untraced #1782 candidate: `tools/clap_burst_timing_qual.py` under Refused-only handlers (NonFiniteAudio via run_case)
+- **Issue #1883** (closed): Untraced #1782 candidate: `tools/ab_808.py` under Refused-only handlers (NonFiniteAudio via run_case)
+- **PR #1877**: fix: cymbal_band_balance prints a refused rule-bind as REFUSED and exits 2, not FAIL
+- **Issue #1869** (closed): cymbal_low_tail: FORWARD_INTEGRAL has refused since step 6, so edt-known has no live must-fail control and the gate is REFUSED once refusals stop being credited
+- **PR #1867**: fix: label a blind-row refusal under a defect NO VERDICT, not MOVED, in cymbal_tone_knob
+- **Issue #1855** (closed): audit_tracked_json_writers credits an inline site for 'await <sync>.write_text(json.dumps(...))', which raises and never writes (pre-existing)
+- **Issue #1852** (closed): cymbal_band_balance: a rule-bind refusal is printed FAIL and folded into the gate's ok (same shape as #1788)
+- **PR #1849**: fix: refuse unreadable judge/frozen records instead of a traceback
+- **PR #1844**: fix: report a refused cymbal_vca_drive control as REFUSED, not red
+- **PR #1840**: docs: add create-pr.sh and worktree-root.sh to the #1614 jq E2BIG row entry points
+- **PR #1834**: docs: replace stale fpga-uncovered file counts with mechanism text
+- **Issue #1831** (closed): cymbal_tone_knob: a property that REFUSES under a defect is reported MOVED in the blind-to and blind-by-construction rows (same shape as #1785; latent, gate fails)
+- **PR #1829**: fix: mono_artifact_probe sweep exits REFUSED when any row holds no output number
+- **Issue #1828** (closed): tool-findings #1614 row names only create-issue.sh; create-pr.sh is a second entry point the jq defect defeats
+- **PR #1827**: feat: add a label/status pass to the refusal exit census
+- **Issue #1819** (closed): cymbal_vca_drive: a control that REFUSES under an injected defect is printed PASS and counted as turning it red (same shape as #1785)
+- **PR #1817**: fix: cymbal_m_origin and cymbal_vca_drive refuse with exit 2, not exit 1
+- **Issue #1810** (closed): fpga-uncovered: the '16 fpga/ test files' counts in rungs.yml and test_fpga_uncovered_workflow.py are stale (18 after #1729)
+- **PR #1808**: fix: exit REFUSED on a dead path in holdout_f1d_preconditions
+- **Issue #1806** (closed): cymbal_m_origin: "REFUSED: ... controls do not pass" is returned on exit 1 (sibling of #1786)
+- **Issue #1796** (closed): mono_artifact_probe sweep: a row whose stages all refused is written with no numbers and the sweep still exits 0 (found by #1770)
+- **Issue #1794** (closed): cymbal_low_tail (#1765): confirm exit 0 on the real Fischer corpus, default and --all-settings, and exit 2 on one damaged record
+- **PR #1791**: fix: render estimator InsufficientEvidence as REFUSED in two probes
+- **Issue #1790** (closed): refusal_exit_census: a REFUSED label beside a bare return 1 outside any handler is an undocumented blind spot (3 tools; #1769's :1116)
+- **Issue #1789** (closed): cymbal_m_origin: "REFUSED: the shared instrument's own controls do not pass" is printed on exit 1 (same shape as #1769)
+- **Issue #1780** (closed): Found tracing #1763: holdout_f1d_preconditions.py has no refusal path -- a dead selected path leaves as f1_filter_path.Refused, exit 1
+- **Issue #1774** (closed): tools/probes: three more user-supplied record readers exit 1 by traceback on an unreadable file (same shape as #1758)
+- **PR #1773**: fix: audio_distance_floor exits 2 when any experiment refused
+- **PR #1764**: fix: render an estimator InsufficientEvidence as REFUSED in rs_mode_drive distort
+- **Issue #1763** (closed): Ten more modules call an estimator that can raise InsufficientEvidence under Refused-only handlers (#1751 class): AST census candidates, reachability unverified
+- **Issue #1752** (closed): Census after #1742: 157 git-subprocess sites in 101 tools are unguarded against a missing git; 4 reproduced at exit 1
+- **Issue #1751** (closed): rs_mode_drive: a silent RS render escapes cmd_distort as an exit-1 InsufficientEvidence traceback, not REFUSED (#1183 class, found by #1743)
+- **PR #1746**: docs: state and pin that require_keys does not check a value's type
+- **PR #1744**: fix: refuse reference audio fetches when ssh is unavailable
+- **Issue #1740** (closed): refaudio_fetch: a missing transport executable is reported as every member's FAIL, where the three-outcome contract wants REFUSED
+- **PR #1739**: tools: add ci_verify_fast_timing.py and the m5a-fast NO-VERDICT census
+- **PR #1735**: fix: sweep_live_midi REFUSES a tampered R1 kit, not a traceback
+- **Issue #1728** (closed): fpga/sweep_live_midi.py: a tampered r1-kit.json escapes main() as drums_fx.KitRefused (traceback at exit 1), a class the escape census cannot see
+- **Issue #1726** (closed): refusal_candidate_trace: a stop inside an except* clause is not read as an except handler (ast.TryStar is not ast.Try)
+- **Issue #1724** (closed): refaudio: cross-request .part collision overwrites a previously cached *.part member
+- **PR #1723**: fix: refusal_sibling_scan sees an async def callee and credits it only where awaited
+- **PR #1719**: fix: refuse a failed or hung child at exit 2 in four fpga tools
+- **Issue #1718** (closed): refusal_sibling_scan: an async def callee is invisible to the census (ModInfo.funcs registers only ast.FunctionDef)
+- **PR #1716**: docs: record worktree.sh $PPID lease-watch finding in tool-findings
+- **PR #1715**: fix: exit REFUSED on silent output in measure_pulse2x_headroom
+- **PR #1713**: fix: refuse refaudio members named like another member's .part file
+- **PR #1710**: fix: refuse an unmeasured measure_point row in five stage-indexing readers
+- **Issue #1705** (closed): loom tool finding: worktree.sh leases an untargeted claim with a renewal loop watching a transient tool-call shell, so the lease expires mid-task and the pre-push fence aborts (exit 3)
+- **PR #1704**: fix: raise the M5 --drives budget fence as a module Refused
+- **PR #1703**: fix: return a refaudio member's landing OSError as its FAIL reason
+- **PR #1701**: fix: gate saved filter-headroom rows before comparison and confine the report write
+- **Issue #1699** (closed): audio_distance_floor: decide the full-run exit code when an experiment refuses (exit 0 vs 2)
+- **Issue #1698** (closed): fix: --out outside the repository writes the report and then exits 1 in three M5A measure tools
+- **Issue #1697** (closed): refaudio: a member named like another member's .part file is reported FETCHED, then deleted by that member's cleanup (exit 0)
+- **PR #1696**: fix: pulse2x probe refuses an unmeasured row instead of KeyError
+- **Issue #1694** (closed): measure_m5_operating_level.py and measure_m5_saw_drive.py: --drives outside the frozen budget exits 1 with REFUSED text (SystemExit), not 2
+- **Issue #1693** (closed): measure_pulse2x_headroom.py decimator/fine --gains 0.0 raise RuntimeError (exit 1); mix --gains 0.0 writes -240.0 dBFS rows (exit 0)
+- **Issue #1692** (closed): Five measure_point readers index a row's stages without checking the row (same class as #1628; latent, no input reaches a silent row)
+- **Issue #1690** (closed): fpga/: a child-process failure or timeout escapes main() as a traceback in four tools (verify_late_events, build_selected, publish_selected, bringup_arty)
+- **PR #1689**: fix: refuse unreadable harmonic partials in _compare_incremental
+- **Issue #1687** (closed): measure_m5a_filter_headroom --recompare-report: same-shape leftovers beside #1680 (metrics float() unguarded, accepted non-numbers, out-of-repo path raises after writing)
+- **Issue #1684** (closed): refaudio: a member name that is also a directory prefix kills the extraction loop with an uncaught FileExistsError instead of that member's FAIL
+- **PR #1682**: fix: scorecard no-verdicts malformed records; m5a refuses overflow
+- **Issue #1680** (closed): compare_m5a_i2s_candidate still exits 1 on 10**400 in a harmonic partial: _compare_incremental's float() is unguarded
+- **PR #1673**: docs: name 2AMLogic/loom in the live Loom references outside .loom/
+- **PR #1672**: fix: catch refusal.Refused in the F1 RTL scorer's CLI handler
+- **Issue #1669** (closed): Same-shape leftovers beside #1636: two scorecard CLI tracebacks, a null result read as not run, an OverflowError in the m5a comparator
+- **PR #1666**: fix: refuse a presets-only kit drift at r1_candidate's live_midi_init
+- **Issue #1664** (closed): Pre-transfer rjwalters/loom references outside the five install-time .loom files: the live file-upstream instruction and Loom marker blocks in CLAUDE.md, and the scaffolded issue templates
+- **PR #1661**: fix: publish a refused stored simulation as NO-VERDICT, not a traceback
+- **PR #1660**: fix: credit a refusal guard in a wrapper the CLI dispatch calls
+- **Issue #1657** (closed): CI flake in spi-i2s dependency install when a pip download ends early
+- **Issue #1652** (closed): r1_candidate.py: a presets-only drift of r1-kit.json refuses live_midi_init's MidiSession outside the Refused handler (exit 1 by traceback)
+- **PR #1651**: fix: drop SystemExit base from hh_probe5.Refused so refusals exit 1
+- **PR #1649**: fix: report a drifted R1 kit as REFUSED at the MIDI session entry points
+- **PR #1648**: fix: catch refusal.Refused in the F1 level-scaling CLI handler
+- **PR #1646**: fix: catch refusal.Refused from prepare in audio_distance_floor
+- **Issue #1643** (closed): score_f1_rtl: refprofile.Refused escapes the CLI handler (same shape as #1612, #1624)
+- **Issue #1641** (closed): refusal_sibling_scan.py does not credit a CLI boundary guard that lives in a wrapper function
+- **Issue #1640** (closed): hh_probe5.Refused's SystemExit base makes an uncaught local refusal exit 0 silently; the #815 pin test's 'message to stderr' claim is false
+- **Issue #1639** (closed): require_keys passes a required key that is present but of an undereferenceable type (gap in #1604's guard)
+- **PR #1637**: fix: raise the F1 RTL filter-path CLI's default --frames to 30000
+- **PR #1635**: feat: trace every candidate-escape row through its entry point and record where its refusal goes
+- **Issue #1634** (closed): M5A recorded simulation is stale against current RTL; no routine check reports it
+- **PR #1633**: fix: route M5A SPI-to-I2S transcript checks through i2s_transcript
+- **Issue #1631** (closed): publish_selected: a refused stored simulation escapes as a traceback (exit 1); the stale M5A simulation record is not checked on main
+- **PR #1630**: fix: catch refusal.Refused at measure_pulse2x_headroom's CLI boundary
+- **Issue #1628** (closed): measure_pulse2x_headroom.py probe: a gain that silences the rectangles dies with KeyError instead of REFUSED
+- **Issue #1626** (closed): tool finding: Loom config-resolver dies with 'jq: Argument list too long' (defaults tier 208,882 B over the 128 KiB argument cap)
+- **Issue #1624** (closed): f1_level_scaling: refprofile.Refused escapes the CLI handler (same shape as #1612)
+- **PR #1619**: fix: refuse records lacking a required key instead of a traceback
+- **Issue #1617** (closed): f1_rtl_filter_path.py: its default --frames 20000 is below the first analysis window, so the default invocation always REFUSES
+- **Issue #1614** (closed): midi_session.py: a drifted R1 sound table refuses MidiSession.__init__ outside the guarded region (exit 1 by traceback)
+- **Issue #1613** (closed): measure_pulse2x_headroom.py phrases: every refusal from mono_m5a_score.measure is an exit-1 traceback
+- **Issue #1610** (closed): audio_distance_floor.py: a malformed reference refuses at run_case.prepare as an exit-1 traceback (4 sites)
+- **Issue #1609** (closed): parse_no_output_delay does not count ports placed on the sentence line itself
+- **PR #1608**: fix: refuse a multi-run capture when reusing an ensemble control run
+- **PR #1605**: fix: refuse a partial committed D12A record before it is scored
+- **Issue #1604** (closed): tier-3 record readers: a required key read with [] exits 1 by traceback on a partial record (class sweep from #1597)
+- **Issue #1599** (closed): create-pr.sh exits 126 on this host: config-resolver.sh passes a 208 KB defaults.json as one jq --argjson (same root cause as #1331)
+- **PR #1598**: fix: refusal_sibling_scan sees Refused borrowed in a def; 2 new roots
+- **Issue #1597** (closed): clap_d12a_probe: a partial committed D12A record exits 1 (FAIL) by traceback, not 2 (REFUSED)
+- **Issue #1596** (closed): loom create-pr.sh exits 126 (config-resolver.sh: jq: Argument list too long) once defaults.json exceeds 128 KiB
+- **Issue #1595** (closed): Consolidate M5A SPI-to-I2S transcript checks in run_case, verify_mono_case, and build_selected onto i2s_transcript
+- **PR #1586**: fix: route three M5A tools through the shared frozen-reference gate
+- **PR #1585**: fix: query the named interpreter for package versions in trial_env
+- **Issue #1582** (closed): trial_env bootstrap reads system package versions for a symlinked target venv
+- **PR #1581**: fix: refuse multi-run captures in the SPI-I2S transcript gate
+- **Issue #1580** (closed): Ensemble control reuse credits a two-run negative-control report even when the latest run escaped
+- **PR #1579**: fix: refusal_sibling_scan binds function-local imports per scope and scans fpga/
+- **Issue #1577** (closed): refusal_sibling_scan: remaining import-scope blind spots (function-local family borrow; rtl-sketch/ and audition/ outside SCAN_ROOTS)
+- **Issue #1576** (closed): refusal_sibling_scan: trace the candidate-escape inventory #1573 surfaced (23 new in tools/model/pnr, 14 in fpga/)
+- **PR #1575**: refactor: load partial-balance references and solos through run_case
+- **PR #1574**: fix: catch refusal.Refused in the R1 and R2 stale-control handlers
+- **Issue #1573** (closed): refusal_sibling_scan cannot see the fpga/ release checkers: SCAN_ROOTS and function-local imports
+- **Issue #1570** (closed): Consolidate M5A frozen-reference loading, partial comparison, and selected-voice construction onto mono_m5a_score
+- **Issue #1569** (closed): Consolidate r2_release check, stale_control, and main onto r1_release and catch refusal.Refused
+- **Issue #1568** (closed): Consolidate measure_partial_balance reference loading and solo rendering onto run_case
+- **Issue #1562** (closed): SPI-I2S transcript gate accepts a two-run capture; score_m5a_i2s pairs the first run's controls with the second run's WAV
+
+### 2026-11-27
+
+- **Issue #1578** (closed): docs: record the unfiled Loom finding from #1573 (config-resolver passes each config tier as one jq argument)
+- **PR #1563**: fix: refuse non-clean SPI-I2S transcripts in all three RTL scorers
+- **PR #1561**: fix(measure_mono_case): REFUSE over-range audio before writing WAVs
+- **PR #1559**: fix: delegate dsp_dpreg_extract DRC parsing to the analyser
+- **PR #1558**: refactor: read the refaudio index sizes through one shared reader
+- **Issue #1557** (closed): Consolidate drifted DPREG-4 DRC parser in tools/dsp_dpreg_extract.py onto dsp_dpreg_analyse.parse_drc_targets
+- **Issue #1556** (closed): Consolidate the three drifted SPI-I2S transcript validators in score_m5a_i2s, score_drum_i2s, and score_ensemble_i2s
+- **PR #1555**: fix(spi_host): reject unhandled KeyHost ops in MusicHost.keys
+- **Issue #1554** (closed): spi_host.MusicHost.keys() silently drops an unrecognised KeyHost op (last instance of the #1546 class)
+- **Issue #1553** (closed): config-resolver.sh exceeds MAX_ARG_STRLEN: a 208 KB defaults.json breaks create-issue.sh and create-pr.sh (file upstream to rjwalters/loom)
+- **Issue #1552** (closed): Retained-evidence 16-bit WAV encoders disagree: run_case truncates where manifest rounds, and the component writer discards the clip count
+- **Issue #1551** (closed): Consolidate the two drifted indexed_sizes TSV parsers in refaudio_fetch and tom_drop_compare onto refaudio_local
+- **PR #1542**: fix: require declared diagnostic commands for physical capture PASS
+- **PR #1541**: fix: require replay fixtures for live MIDI RTL verdicts
+- **Issue #1540** (closed): Physical capture interpreter accepts repeated demo takes with no fixture declaration
+- **Issue #1538** (closed): Tool defect (forward upstream): config-resolver.sh jq --argjson breaks at the 128 KiB argv cap; create-issue.sh exits 126
+- **Issue #1537** (closed): interpret_live_midi_record treats a missing fixtures declaration as zero required replays
+- **PR #1536**: fix: pair pulse reports by scheduled drive and expose missing baselines
+- **Issue #1535** (closed): Use one pairing rule for the mono pulse summary and R2 comparator
+- **PR #1534**: fix: report refused oscillator alias measurements in the width sweep
+- **Issue #1532** (closed): Retire the private aliasing estimator in the oscillator width sweep
+- **PR #1531**: test: attribute sound mutant credits to each mutant's output group
+- **PR #1530**: fix: require replay fixtures for live MIDI RTL receipts
+- **PR #1529**: fix: refuse silent wide-open ladder references
+- **Issue #1528** (closed): Require replay fixtures for T-LIVE-MIDI RTL receipts
+- **Issue #1527** (closed): Share the ladder noise-response calculation and refuse a silent wide-open reference
+- **PR #1524**: feat: report skipped directory links in the rounded-verdict census
+- **Issue #1523** (closed): File upstream (rjwalters/loom): config-resolver.sh passes config tiers as jq argv, so a >128 KiB defaults tier breaks create-issue.sh
+- **PR #1521**: fix: restore exact target bytes in doc-claims marker-controls probe
+- **PR #1520**: fix: restore exact target bytes in doc-claims scope probe
+- **Issue #1519** (closed): Restore exact README.md and docs/milestones.md bytes after check_doc_claims_789_marker_controls.py injects claims
+- **Issue #1518** (closed): Restore exact README bytes after the document-scope probe injects a claim
+- **PR #1517**: fix: refuse invalid trial registry JSON and missing trials key
+- **PR #1516**: fix: count observed axis and inventory rows in ground-truth check
+- **PR #1515**: fix: evaluate cymbal TONE rev3 bound checks on unrounded errors
+- **Issue #1514** (closed): Trial registry loader returns FAIL exit code on truncated JSON or a missing trials key
+- **Issue #1513** (closed): Cymbal TONE revision 3 control and report lose an out-of-bound result to rounding
+- **PR #1512**: fix: preserve M1A attack precision through scorecard grading
+- **Issue #1511** (closed): Report observed axis and inventory rows in estimator ground-truth summaries
+- **PR #1510**: fix: use admitted balances for 808 cymbal tone-law verdicts
+- **Issue #1509** (closed): Preserve full-precision M1A attack failures in property selection
+- **PR #1508**: fix: refuse empty rolling receipts, rig pins, reports and ladder steps
+- **Issue #1507** (closed): rounded_verdict_census: a skipped symlinked subdirectory is documented but invisible in the report
+- **PR #1506**: fix: refuse empty evidence in sound and player verification
+- **Issue #1505** (closed): Use the full-precision balance verdict in cymbal_tone_knob
+- **Issue #1504** (closed): Upstream (rjwalters/loom): config-resolver.sh passes config tiers in argv — a >128 KiB defaults tier bricks every Loom script
+- **Issue #1503** (closed): Sound mutation suite credits test IDs from whole output, not each mutant's own group
+- **PR #1502**: fix: refuse cymbal TONE realisations at full precision, not rounded worst_db
+- **PR #1501**: docs: pin the rounded-verdict census scan boundaries
+- **PR #1500**: docs: audit rounded verdicts in cymbal and M1A measurements
+- **Issue #1499** (closed): cymbal_tone_nodal.choose re-decides the shape bound from a rounded worst_db
+- **PR #1498**: test: attribute FPGA mutant credits to each mutant's own output group
+- **PR #1497**: test: check every live scorecard model WAV against its runner
+- **PR #1496**: test: catch a missing nextpnr return code in the headroom reporter
+- **PR #1494**: fix: derive the F1 engine label from the filter path
+- **PR #1493**: fix: keep reference inventory diagnostics off stdout
+- **Issue #1492** (closed): Derive the F1 engine label from the filter path
+- **Issue #1491** (closed): rounded_verdict_census: documented search boundary differs from the actual one (pytest.ini patterns; symlinked subdirectory)
+- **PR #1490**: fix: return exit 2 for trial registry errors
+- **PR #1489**: fix: refuse mismatched write counts and truncated I2S captures in verify_fixture
+- **Issue #1488** (closed): Check credited test IDs under each FPGA mutant’s own output header
+- **Issue #1485** (closed): run_klt.verdict_exit_code([]) returns EXIT_OK: an empty step list reads as success (latent, unreachable from main today)
+- **Issue #1484** (closed): Keep inventory-generator diagnostics off stdout
+- **PR #1483**: fix: restore the sound probe's target from its entry bytes
+- **Issue #1482** (closed): Refuse mismatched write counts and truncated I2S captures in fpga/verify_fixture.py
+- **PR #1481**: fix: refuse --runs below 1 in crash_rate.py before the empty batch reaches the summary
+- **Issue #1480** (closed): An interrupted mutation can truncate model/sound_report.py in the checkout
+- **Issue #1479** (closed): Refuse empty playback receipts, rig pin checks, sound reports and ladder flow verdicts
+- **Issue #1478** (closed): trial.py run <unknown trial id> exits 1 with a RegistryError traceback, this tool's FAIL code
+- **Issue #1477** (closed): crash_rate.py --runs 0 (or a negative count) dies with IndexError instead of its REFUSED exit 2
+- **PR #1475**: fix: require a matching WAV digest for oscillator drift measurements
+- **Issue #1474** (closed): Exercise the FPGA missing-returncode guard on a diagnosed no-fit log
+- **Issue #1473** (closed): Frozen oscillator-drift report accepts altered audio when its WAV digest is null or empty
+- **PR #1472**: fix: make Arty verifier suites exit 2, not FAIL, on refused runs
+- **PR #1471**: fix: credit a bd-pitch mutant red only at its recorded assertion
+- **Issue #1470** (closed): Published-WAV-path guards now enumerate records by hand; a new audio-bearing row goes unchecked
+- **Issue #1468** (closed): Empty-record audit, tier 2: 21 gated non-probe verdict tools (from #1466)
+- **PR #1465**: test: keep M5A cutoff-override renders off the archived model WAV
+- **PR #1464**: fix: credit an FPGA mutation record's kill only at a recorded assertion
+- **Issue #1463** (closed): bd_pitch_predeclaration_mutants credits any focused exit 1 as RED without attributing it to the intended control
+- **PR #1462**: fix: refuse a clean run whose artefact would be the published one, and let --no-audio reach the M5 writer
+- **PR #1461**: fix: verify_109_claims exits 2 when no check was executed
+- **Issue #1460** (closed): Simplify Arty verifier summaries onto three-state exit_contract so REFUSED runs exit 2 instead of FAIL
+- **Issue #1457** (closed): tools/test_mono_m5a_score.py rewrites build/scorecard/M5A-model.wav, which the archived M5A model row names
+- **PR #1456**: fix: read the known-answer verdict off the rows, not n_ok == n
+- **Issue #1455** (closed): Loom config-resolver fails on this worker: defaults.json (209 KB) exceeds the 128 KiB per-argument cap
+- **Issue #1454** (closed): verify_109_claims exits 0 when no check was executed (prints 0 of 0)
+- **Issue #1453** (closed): create-pr.sh exits 126: loom_resolve_config hands a 138 KB config tier to jq as one argument
+- **PR #1452**: fix: write the fixed-model filter curve beside its redirected model record
+- **Issue #1451** (closed): Remove the fabricated passing record from the tom pitch-drop known-answer check
+- **Issue #1450** (closed): An off-board filter run splits its response curve from its record when the results directory holds an RTL anchor
+- **PR #1449**: fix: refuse invalid per-note foldback in M5A comparisons
+- **Issue #1448** (closed): Remove the second foldback floor that gives damaged M5A note evidence a passing score
+- **PR #1447**: fix: check indexed bass-drum recordings before repeatability measurements
+- **PR #1446**: fix: refuse an incomplete Digital grid before measuring knob travel
+- **Issue #1444** (closed): measure_repeatability: audit and cross_session still take a file count for the whole 6x6 grid
+- **PR #1443**: feat: add rounded-verdict census tool and validation tests
+- **PR #1442**: fix: refuse the M5A saw/pulse drift pair and withdraw its 13.6 s bound
+- **Issue #1441** (closed): Read the rounded-verdict census: 30 candidate fields on main as of 70d5449e, none read
+- **PR #1440**: fix: name an F1 curve record by the file its write landed in
+- **PR #1438**: fix: drop the retired v2 attack qualification from M1A v3 scoring
+- **PR #1437**: fix: refuse an incomplete From Mars cache in the tom and loop readers
+- **Issue #1436** (closed): measure_repeatability --measure: knob_travel aggregates whatever the 6x6 grid folder holds, with no completeness check
+- **Issue #1435** (closed): run_case.py records an unresolved curve symlink for an absolute --results
+- **Issue #1434** (closed): Commit the rounded-verdict cross-reference census as a tool with its validation case (from PR #1421)
+- **Issue #1433** (closed): The frozen M5A MIDI-84 pair compares independent renders but is reported as a long-term drift bound
+- **PR #1431**: fix: write a clean mono run's model WAV beside its record and refuse the published path
+- **Issue #1430** (closed): Clean drum, ensemble and filter runs given --results build/scorecard still write the published artefact; the --expect baseline writes the published M5 WAV
+- **PR #1429**: fix: write the captured I2S phrase as the scored listening WAV, gap included
+- **PR #1428**: fix: refuse an incomplete BD/SD reference set instead of shrinking it
+- **Issue #1427** (closed): Two more readers refuse only when empty: From Mars takes in tom_drop_measure and loops in measure_repeatability
+- **Issue #1426** (closed): Run the before/after report comparison on the Fischer corpus for the reference-inventory change
+- **PR #1424**: fix: write drum and ensemble WAVs beside their own results instead of the shared path
+- **Issue #1423** (closed): Stop M1A v3 scoring from running and embedding the retired v2 attack qualification
+- **Issue #1422** (closed): Mono runners write a clean off-board run's WAV to the published path instead of beside its record
+- **Issue #1420** (closed): model: three reference-set reads built by glob refuse only when empty (#1309/#1334 shape)
+- **Issue #1419** (closed): Preserve the captured M5A inter-segment audio in the scored I2S WAV
+- **PR #1418**: fix: resolve a relative --results against the cwd in run_case.py
+- **Issue #1415** (closed): run_case.py states an absolute curve path for a relative --results, score_f1_rtl.py states a relative one
+- **Issue #1414** (closed): Write drum and ensemble WAVs beside their off-board scorecard results
+- **PR #1402**: fix: sound probe reuses holdout verdict; a pytest refusal is no kill
+- **Issue #1401** (closed): fpga mutation record credits any nonzero pytest exit as KILLED (14 collection errors read as 14 kills)
+- **Issue #1400** (closed): Reuse the holdout verdict in the sound probe so collection errors cannot count as mutant kills
+
+### 2026-11-26
+
+- **PR #1432**: docs: say the MIDI-84 drift pair is selected by note, not by prefix
+- **Issue #1425** (closed): Clarify how the frozen MIDI-84 oscillator drift pair is selected
+- **PR #1421**: fix: conga descent reads named takes, keeps the harness verdict
+- **PR #1413**: fix: write each F1 response curve beside its own results instead of one shared path
+- **Issue #1412** (closed): Remove the shared F1 response destination from off-board RTL runs
+- **PR #1410**: fix: refuse across-note drift on mismatched declared pitch or rate
+- **PR #1408**: fix: refuse across-note drift when any requested window is unusable
+- **Issue #1407** (closed): Refuse across-note drift comparisons with different nominal pitches or sample rates
+- **Issue #1405** (closed): Remove the partial-window fallback from across_note_drift
+- **PR #1404**: fix: route Mini V4 calibration note through shared DawDreamer MIDI helper
+- **Issue #1403** (closed): Reuse the reference rig’s MIDI dispatch so Mini V4 calibration can play its first note
+- **Issue #1396** (closed): main is red: nine tools/test_check_workflows.py failures from stale open_issue exemptions for the closed #1222
+- **PR #1344**: fix: defer the MIDI verifier import until the latency report is written
+- **PR #1343**: fix: omit absent worst-feature labels in 808 gate reports
+- **PR #1341**: fix: refuse empty or unequal band-share rows in the bass-drum probe
+- **PR #1340**: fix: distinguish pedestal and floorless fits in the partial-balance probe
+- **Issue #1339** (closed): D10A/D13A line-shape probe computes the floorless fit in both comparison columns
+- **Issue #1334** (closed): measure_conga_body_spread: descent_test still globs the Fischer set it compares against
+- **Issue #1330** (closed): gate_between/tom_conga_gate print a literal (None) for a zero worst ratio at three more sites
+- **PR #1322**: fix: refuse an incomplete Fischer conga set instead of shrinking the spread
+- **Issue #1316** (closed): worst_column_move's nonfinite guard is defeated by a length mismatch or an empty row
+- **Issue #1314** (closed): measure_mac_midi_latency.py REFUSED exits need NumPy, so they report FAIL instead (adjacent to #1297)
+- **Issue #1309** (closed): Refuse incomplete Fischer reference sets in the conga body-spread report
+- **Issue #310** (closed): Sweep hygiene: a killed sweep leaves its nohup'd heavy job running, and nothing reaps or surfaces it
+
 ### 2026-11-25
 
+- **PR #1326**: probe: random take loss reaches CALIBRATED in 66/5000 seeded trials
+- **Issue #1317** (closed): gate_calibrate: the stated `missing` residual reaches CALIBRATED (9/9), not just a shifted k
+- **PR #1227**: fix(nightly): gate the ctl and synth_top mutant steps on a clean run
+- **Issue #1222** (closed): nightly.yml: the verify_ctl and verify_synth_top mutant steps have no clean run anywhere in the workflow
 - **Issue #1302 (closed)**: Honor --image in fpga/play_song.py render instead of silently rendering R1 for --image r2
 - **PR #1310**: fix: honor --image in play_song render (r2 uses pulse_2x)
 - **Issue #1329 (closed)**: gate_calibrate/gate_between: a REFUSED decision still exits 0, next to the branch that now exits 2
