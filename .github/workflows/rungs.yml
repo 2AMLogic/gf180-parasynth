@@ -117,7 +117,12 @@ jobs:
     # The explicitly scoped sound-development gate stays independent of the
     # broad model suite below, so a long repository run cannot hide its result.
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Paired with `verify-fast`'s `--timeout 1200` in the Makefile (#2352), and
+    # tools/test_m5a_fast_workflow.py asserts the pair. run_all's per-job cap
+    # prints a NO-VERDICT; this cap kills the job with no summary, so it must
+    # stay ahead of that cap plus setup and any late-starting unit. Raise both
+    # together; nothing `needs` this job, so the larger cap delays nothing.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
