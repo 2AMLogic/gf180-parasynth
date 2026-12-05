@@ -10,6 +10,7 @@ They run the gate over files the repository has actually committed -- real
 board output -- and read the bench's own print sites, because a gate that
 refuses the runs it was written for is worse than no gate (rule 8).
 """
+import os
 import pathlib
 import re
 import subprocess
@@ -233,6 +234,21 @@ def test_indented_records_like_run_all_logs_are_still_counted_as_whole_records()
 
 # ---- the gate against what the repository has actually committed -----------
 
+def _committed_files_containing(root: pathlib.Path, *match: str) -> list[str]:
+    """Every tracked file under docs/ and fpga/reports holding `match`, each
+    by its real name.  NUL-delimited (#2250): without `-z`, `git grep -l`
+    prints a path with a space as it is and C-quotes one with a quote, a tab,
+    a newline or a non-ASCII byte, and `str.split()` returned `docs/a` and
+    `b.py` for `docs/a b.py` -- the transcript left the set, two names that
+    are not files took its place, and `read_text` raised on the first of
+    them.  A reader that is wrong only on a name the tree does not hold today
+    passes every test written against the tree;
+    `tools/test_git_path_lists_diff_grep.py` builds one."""
+    raw = subprocess.run(["git", "grep", "-lz", *match, "--", "docs", "fpga/reports"],
+                         cwd=root, capture_output=True, check=True).stdout
+    return [os.fsdecode(rel) for rel in raw.split(b"\0") if rel]
+
+
 def _committed_single_run_transcripts() -> dict[str, str]:
     """Every tracked file under docs/ and fpga/reports that is ONE run of the
     bench, captured on its own.
@@ -245,9 +261,7 @@ def _committed_single_run_transcripts() -> dict[str, str]:
     other than one is more than one run (`drum-d02a-i2s/controls-run_all.log`
     holds three)."""
     root = pathlib.Path(__file__).resolve().parents[1]
-    listed = subprocess.run(["git", "grep", "-l", "-e", SIMULATOR_LINE, "--",
-                             "docs", "fpga/reports"],
-                            cwd=root, capture_output=True, text=True, check=True).stdout.split()
+    listed = _committed_files_containing(root, "-e", SIMULATOR_LINE)
     texts = {rel: (root / rel).read_text(errors="replace") for rel in listed}
     return {rel: text for rel, text in texts.items()
             if gate.record_counts(text)["simulator backend declaration"] == 1
