@@ -899,13 +899,25 @@ def _git(*args) -> str:
         return ""
 
 
+def _diff_bytes() -> bytes | None:
+    """`git diff HEAD` as the bytes git emitted, or `None` when git could not
+    answer (#2299). Not through `_git`: its text pipe turned non-UTF-8 content
+    into "", and a modified tree read as clean and hashed like a clean one."""
+    try:
+        return subprocess.check_output(["git", "-C", str(ROOT), "diff", "HEAD"],
+                                       stderr=subprocess.DEVNULL)
+    except Exception:
+        return None
+
+
 def worktree_state() -> dict:
     """The commit AND a hash of everything uncommitted. A clean SHA that
     silently means 'plus whatever was in the working tree' is worse than no
     SHA; `tools/run_case.py` says the same and for the same reason."""
     h = hashlib.sha256()
-    diff = _git("diff", "HEAD")
-    h.update(diff.encode())
+    diff = _diff_bytes()
+    diff_ok = diff is not None
+    h.update(diff or b"")
     untracked = [f for f in _git("ls-files", "--others", "--exclude-standard").split("\n") if f]
     for rel in sorted(untracked):
         try:
@@ -915,8 +927,10 @@ def worktree_state() -> dict:
             h.update(b"?")
     return {"commit": (_git("rev-parse", "--short", "HEAD").strip() or "?"),
             "branch": (_git("rev-parse", "--abbrev-ref", "HEAD").strip() or "?"),
-            # `_git` returns "" on failure; unanswered git is not "clean" (#615)
-            "dirty": bool(diff.strip() or untracked) or not _git("rev-parse", "HEAD").strip(),
+            # `_git` returns "" and `_diff_bytes` None on failure; unanswered
+            # git is not "clean" (#615, #2299)
+            "dirty": (bool((diff or b"").strip() or untracked) or not diff_ok
+                      or not _git("rev-parse", "HEAD").strip()),
             "uncommitted_sha256": h.hexdigest()[:16],
             "untracked_files": len(untracked)}
 
