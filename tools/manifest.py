@@ -582,7 +582,9 @@ def analyse(render_manifest: dict, measurements: list, *, analyser: str,
     of dicts, normally built with `measurement()`; every one is validated
     (see `validate_measurement`) before anything is written -- an analysis
     that would produce one incomplete record writes none of them, so a
-    partial `analysis.json` is never mistaken for a complete one.
+    partial `analysis.json` is never mistaken for a complete one. Two
+    measurements may not share a name: the table is keyed by it, so that is
+    REFUSED, naming the name and its count, before anything is written.
 
     Separately hashed/versioned from the render it reads: the job id folds in
     the render id, the analyser's own name and version, and this call's
@@ -597,8 +599,22 @@ def analyse(render_manifest: dict, measurements: list, *, analyser: str,
             "recorded, and accept()'s bound ledger cannot be keyed by case "
             "without it; re-render the case rather than analysing it under an "
             "unknown case id")
+    by_name = {}
     for m in measurements:
         validate_measurement(m)
+        # The table is keyed by name, and `diagnose()` and `accept()` look a
+        # metric up by it. Built blind (#2215), of two measurements named
+        # alike the later replaced the earlier in analysis.json and nothing
+        # said so: a verdict on the name was computed from whichever survived.
+        name = m["name"]
+        if name in by_name:
+            n = sum(1 for other in measurements if other["name"] == name)
+            raise Refused(
+                f"{n} measurements are named {name!r}, and a table keyed by name "
+                f"would keep only the last of them -- the rest dropped from "
+                f"analysis.json without a word, and a verdict on {name!r} read off "
+                f"whichever survived; give each measurement a distinct name")
+        by_name[name] = m
     aid = analysis_id(render_manifest, analyser, analyser_version, config)
     out_dir = jobs_dir / aid
     trace_paths = _write_traces(out_dir, traces)
@@ -616,7 +632,7 @@ def analyse(render_manifest: dict, measurements: list, *, analyser: str,
         "analyser": analyser,
         "analyser_version": analyser_version,
         "config": config,
-        "measurements": {m["name"]: m for m in measurements},
+        "measurements": by_name,
         "trace_paths": trace_paths,
         "provenance": {"worktree": provenance.worktree_state(root=root),
                         "run_at": provenance.now()},

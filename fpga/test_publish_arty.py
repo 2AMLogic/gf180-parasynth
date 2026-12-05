@@ -328,6 +328,18 @@ def _stale_analysis(art):
     (ev / "dsp-opmode-analysis.json").write_text(keep)
 
 
+def _repeated_cell(art):
+    # the accepted analysis holds one cell twice, and the entry a lookup by
+    # name DROPS is the one that disagrees with the re-derivation: keyed blind
+    # (#2215), the publisher read the later, agreeing entry and called the
+    # review complete over an analysis that says P is reachable on that cell
+    p = art / "dsp-dpreg-evidence" / "dsp-opmode-analysis.json"
+    a = json.loads(p.read_text())
+    dissent = {**a["cells"][0], "p_feedback_reachable": not a["cells"][0]["p_feedback_reachable"]}
+    a["cells"] = [dissent, *a["cells"]]
+    p.write_text(json.dumps(a, indent=2))
+
+
 @pytest.mark.parametrize("mutate,reason", [
     (lambda art: __import__("shutil").rmtree(art / "dsp-dpreg-evidence"),
      "missing evidence: no dsp-dpreg-evidence directory"),
@@ -338,9 +350,10 @@ def _stale_analysis(art):
     (_incomplete_targets, "incomplete target set: accepted analysis covers 12 of 13"),
     (_reachable_counterexample, "reachable P-feedback counterexample"),
     (_stale_analysis, "accepted analysis is not of this dump"),
+    (_repeated_cell, "accepted analysis holds cell"),
 ], ids=["no-evidence-dir", "missing-dump", "missing-analysis", "no-dcp-digest",
         "wrong-dcp", "incomplete-targets", "reachable-counterexample",
-        "stale-analysis"])
+        "stale-analysis", "repeated-cell"])
 def test_publisher_refuses_the_dsp_review_for_its_reason(tmp_path, mutate, reason):
     art = _bound_artifact(tmp_path)
     mutate(art)
@@ -359,6 +372,15 @@ def test_counterexample_reason_names_the_cell_and_opmode(tmp_path):
     d = _publish(art, tmp_path)["dsp_disposition"]
     assert "osc2_path/p0/pair/dec/prod0__0" in d["reason"], d["reason"]
     assert "OPMODE 010" in d["reason"], d["reason"]
+
+
+def test_repeated_cell_reason_names_the_cell_and_its_count(tmp_path):
+    art = _bound_artifact(tmp_path)
+    p = art / "dsp-dpreg-evidence" / "dsp-opmode-analysis.json"
+    cell = json.loads(p.read_text())["cells"][0]["name"]
+    _repeated_cell(art)
+    d = _publish(art, tmp_path)["dsp_disposition"]
+    assert f"cell {cell!r} 2 times" in d["reason"], d["reason"]
 
 
 def test_committed_publications_carry_exactly_their_derived_dsp_state():
