@@ -360,16 +360,35 @@ def test_targets_refuses_a_non_finite_rho_in_any_window(tmp_path, where):
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("defect", v.DEFECTS)
 def test_every_injected_defect_turns_at_least_one_property_red(defect):
+    """Seen means MEASURED: a cell whose estimator refused under this defect is
+    no detection (#1872), the fold `check()` dropped in #1769. A mover beside a
+    refusal is still a detection -- two real defects do exactly that."""
     got = v.properties(defect=defect)
-    assert any(not got[p]["pass"] for p in v.PROPERTIES), \
-        f"{defect} is invisible to the suite"
+    states = {p: v._state(got[p]) for p in v.PROPERTIES}
+    moved = [p for p in v.PROPERTIES if states[p] == "fail"]
+    refused = [f"{p} ({got[p]['refused']})" for p in v.PROPERTIES if states[p] == "refused"]
+    assert moved, (
+        f"{defect} moved nothing MEASURABLE and REFUSED {'; '.join(refused)}: "
+        f"a refusal is not a detection" if refused
+        else f"{defect} is invisible to the suite")
 
 
 @pytest.mark.parametrize("defect", v.BLIND_BY_CONSTRUCTION)
 def test_the_blind_defects_are_verified_blind(defect):
+    """Verified blind needs every cell MEASURED: a measured fail is NOT BLIND,
+    a refusal leaves the blindness with NO VERDICT, and neither may pass."""
     got = v.properties(defect=defect)
-    bad = [p for p in v.PROPERTIES if not got[p]["pass"]]
-    assert not bad, f"{defect} was meant to be blind and moved {bad}"
+    states = {p: v._state(got[p]) for p in v.PROPERTIES}
+    moved = [p for p in v.PROPERTIES if states[p] == "fail"]
+    refused = [f"{p} ({got[p]['refused']})" for p in v.PROPERTIES if states[p] == "refused"]
+    if moved:
+        msg = f"{defect} was meant to be blind and moved {moved}"
+        if refused:
+            msg += f"; also REFUSED, not a detection: {'; '.join(refused)}"
+    else:
+        msg = (f"{defect}'s blindness has NO VERDICT -- REFUSED {'; '.join(refused)}: "
+               f"a refusal is not a measurement")
+    assert not moved and not refused, msg
 
 
 def test_the_clean_matrix_passes_and_main_refuses_when_it_does_not(monkeypatch):
@@ -593,6 +612,82 @@ def test_a_measured_control_failure_is_still_exit_1_and_outranks_a_refusal(monke
     assert len(res) == 3, "check() must return (ok, lines, status): the exit status is data"
     assert res[0] is False
     assert res[2] == exit_contract.FAIL
+
+
+# The same reading in the two pytest controls over the matrix (#1872). Both
+# asked `properties()` "not pass?" directly, so a REFUSED cell counted as a
+# detection and as NOT BLIND -- the fold `check()` stopped making in #1769,
+# left in the controls that sit beside it. They are called by hand over
+# scripted rows because no real defect isolates the case: every real defect
+# moves something measurable.
+def test_a_refusal_only_defect_fails_the_visibility_control_naming_the_refusal(monkeypatch):
+    """Wrong-then-right, as a control: on main `any(not got[p]["pass"])`
+    returned without raising here, so a defect that only silenced an estimator
+    passed the control whose job is to prove the suite SEES it. A refusal is
+    no detection -- and the defect is not "invisible" either: nothing was
+    measured."""
+    under = {"NO_NONLINEARITY": {"product-law": REFUSED_ROW}}
+    monkeypatch.setattr(v, "properties", _scripted({}, under))
+    with pytest.raises(AssertionError) as err:
+        test_every_injected_defect_turns_at_least_one_property_red("NO_NONLINEARITY")
+    msg = str(err.value)
+    assert "product-law" in msg and FORCED in msg, msg
+    assert "invisible to the suite" not in msg, msg
+
+
+def test_a_measured_mover_is_a_detection_beside_a_refusal_and_nothing_else_is(monkeypatch):
+    """The line between: a measured mover beside a refused cell IS a detection
+    (NO_NONLINEARITY and SYMMETRIC_NL do exactly that on the real tree), and a
+    row that neither moves nor refuses anything is still invisible."""
+    under = {"NO_NONLINEARITY": {"im-known-answer": FAILED_ROW, "product-law": REFUSED_ROW},
+             "SYMMETRIC_NL": {}}
+    monkeypatch.setattr(v, "properties", _scripted({}, under))
+    test_every_injected_defect_turns_at_least_one_property_red("NO_NONLINEARITY")
+    with pytest.raises(AssertionError, match="invisible to the suite"):
+        test_every_injected_defect_turns_at_least_one_property_red("SYMMETRIC_NL")
+
+
+def test_a_refusal_only_blind_defect_fails_without_being_called_not_blind(monkeypatch):
+    """Wrong-then-right, as a control: on main this raised `moved
+    ['product-law']` -- a refusal reported as a MEASURED violation of
+    blindness. It must still fail (a blind defect whose blindness went
+    unmeasured is not verified blind), but as NO VERDICT, never as `moved`."""
+    under = {"POST_GAIN_2X": {"product-law": REFUSED_ROW}}
+    monkeypatch.setattr(v, "properties", _scripted({}, under))
+    with pytest.raises(AssertionError) as err:
+        test_the_blind_defects_are_verified_blind("POST_GAIN_2X")
+    msg = str(err.value)
+    assert "product-law" in msg and FORCED in msg, msg
+    assert "moved" not in msg, msg
+
+
+def test_a_blind_defect_that_moves_a_bound_reports_moved_apart_from_a_refusal(monkeypatch):
+    """With a measured mover the diagnosis IS not blind, and `moved` lists only
+    what was measured; the refused cell is reported beside it, not inside it.
+    The all-pass row stays the passing path."""
+    under = {"POST_GAIN_2X": {"im-known-answer": FAILED_ROW, "product-law": REFUSED_ROW},
+             "SEED_PHASE": {}}
+    monkeypatch.setattr(v, "properties", _scripted({}, under))
+    with pytest.raises(AssertionError) as err:
+        test_the_blind_defects_are_verified_blind("POST_GAIN_2X")
+    msg = str(err.value)
+    assert "moved ['im-known-answer']" in msg, msg
+    assert "REFUSED" in msg and "product-law" in msg and FORCED in msg, msg
+    test_the_blind_defects_are_verified_blind("SEED_PHASE")
+
+
+def test_a_bound_implementation_error_escapes_both_matrix_controls_uncaught(monkeypatch):
+    """Rule 8 on the third state: a bound that CRASHES has not refused. Only
+    `Refused` may become a refusal in a control's message; anything else must
+    leave both controls as itself."""
+    def crash(**k):
+        raise ValueError("an implementation error, not a precondition")
+    for name in list(v._BOUNDS):
+        monkeypatch.setitem(v._BOUNDS, name, (crash, lambda x: True))
+    with pytest.raises(ValueError, match="an implementation error"):
+        test_every_injected_defect_turns_at_least_one_property_red("NO_NONLINEARITY")
+    with pytest.raises(ValueError, match="an implementation error"):
+        test_the_blind_defects_are_verified_blind("POST_GAIN_2X")
 
 
 def test_an_implementation_error_in_a_bound_is_not_relabelled_refused(monkeypatch):
