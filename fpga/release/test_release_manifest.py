@@ -4,16 +4,19 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
 HERE = Path(__file__).resolve().parent
-for _p in (HERE, HERE.parent):
+ROOT = HERE.parents[1]
+for _p in (HERE, HERE.parent, ROOT / "tools"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+import exit_contract                       # noqa: E402
 import release_manifest as rm            # noqa: E402
 
 
@@ -266,3 +269,136 @@ def test_control_a_key_dropped_from_the_derivation_is_stale_not_bound(monkeypatc
     assert verdict == "STALE", \
         f"a derivation that stopped emitting presets.default.calibration read {verdict}: {detail}"
     assert "presets.default.calibration" in detail, detail
+
+
+# ---- an unqualified preset is REFUSED, at the source (#2292) ----------------------
+# qualified_domain.Rejected is a ValueError, outside refusal.Refused, and
+# release_manifest.presets() is where it enters every release derivation. Before
+# #2292 it left `r1_candidate.py check` and tools/measure_m5_saw_drive.py as a
+# traceback, exit 1 -- FAIL's code for a precondition that was not met.
+
+#: the same directories release_manifest.py puts on sys.path, for a real
+#: interpreter that must import qualified_domain BEFORE running the file
+_IMPORT_PATHS = ("fpga/release", "fpga", "model", "audition", "tools", "rtl-sketch")
+_PRESET_REJECTION = "[PULSE2X] an unqualified preset"
+_CLI_REFUSAL = "release_manifest: REFUSED -- a shipped preset is outside the qualified domain: " \
+    + _PRESET_REJECTION
+
+
+def _reject_from_presets(monkeypatch):
+    """qd.check_patch refuses, but ONLY when release_manifest.presets() calls it.
+
+    The CLI capture (uart_host.qualify) qualifies the same presets through the
+    same function; it catches qd.Rejected itself and refuses the command, which
+    would reach REFUSED by another route and prove nothing about presets(). The
+    caller is told apart by name, so the refusal below can come from nowhere
+    but the derivation's own preset check."""
+    import inspect
+    import qualified_domain as qd
+    real = qd.check_patch
+
+    def check_patch(regs, **kw):
+        if inspect.stack()[1].function == "presets":
+            raise qd.Rejected("PULSE2X", "an unqualified preset")
+        return real(regs, **kw)
+    monkeypatch.setattr(qd, "check_patch", check_patch)
+
+
+def test_an_unqualified_preset_is_a_refusal_not_a_value_error(monkeypatch):
+    import qualified_domain as qd
+    import refusal
+    _reject_from_presets(monkeypatch)
+    with pytest.raises(rm.Refused, match=r"\[PULSE2X\].*unqualified preset") as caught:
+        rm.presets()
+    assert isinstance(caught.value, refusal.Refused)          # a base-class handler sees it
+    assert not isinstance(caught.value, (qd.Rejected, ValueError))
+
+
+def test_an_unqualified_preset_makes_check_refused(monkeypatch):
+    _reject_from_presets(monkeypatch)
+    verdict, detail = rm.check()
+    assert verdict == "REFUSED", f"an unqualified preset read {verdict}: {detail}"
+    assert "outside the qualified domain" in detail and _PRESET_REJECTION in detail, detail
+
+
+def test_an_unqualified_preset_refuses_the_cli_and_writes_no_manifest(monkeypatch, tmp_path):
+    out = tmp_path / "manifest.json"
+    _reject_from_presets(monkeypatch)
+    assert rm.main(["--manifest", str(out)]) == exit_contract.REFUSED
+    assert rm.main(["--write", "--manifest", str(out)]) == exit_contract.REFUSED
+    assert not out.exists(), "a refused derivation must write no manifest"
+
+
+def test_the_release_cli_process_leaves_as_refused_2(tmp_path):
+    """The real file in a real interpreter: the exit a batch runner sees."""
+    prelude = (
+        "import inspect, runpy, qualified_domain as qd\n"
+        "real = qd.check_patch\n"
+        "def check_patch(regs, **kw):\n"
+        "    if inspect.stack()[1].function == 'presets':\n"
+        "        raise qd.Rejected('PULSE2X', 'an unqualified preset')\n"
+        "    return real(regs, **kw)\n"
+        "qd.check_patch = check_patch\n"
+        f"runpy.run_path({str(HERE / 'release_manifest.py')!r}, run_name='__main__')\n"
+    )
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(str(ROOT / p) for p in _IMPORT_PATHS))
+    p = subprocess.run([sys.executable, "-c", prelude, "--manifest", str(tmp_path / "absent.json")],
+                       capture_output=True, text=True, cwd=ROOT, env=env, timeout=600)
+    assert p.returncode == exit_contract.REFUSED, (p.returncode, p.stdout[-300:], p.stderr[-400:])
+    assert [ln for ln in p.stdout.splitlines() if "REFUSED" in ln] == [_CLI_REFUSAL], p.stdout[-400:]
+    assert "Traceback" not in p.stderr and "REFUSED" not in p.stderr, p.stderr[-400:]
+
+
+def test_control_without_the_conversion_the_preset_rejection_escapes_check(monkeypatch):
+    """Injected bug: the conversion in presets() is removed -- its pre-#2292
+    body, verbatim from origin/main @ c4fd3043. The control must ESCAPE, and as
+    a ValueError no `except Refused` sees: that is what makes the REFUSED above
+    evidence of the conversion rather than of something else. It cannot no-op
+    (an untriggered rejection would run check() to BOUND and DID NOT RAISE)."""
+    import qualified_domain as qd
+    import uart_host as uh
+    import refusal
+    _reject_from_presets(monkeypatch)
+
+    def presets():                                          # named for the caller filter
+        out = {}
+        for p in rm.PRESETS:
+            regs = uh.preset_regs(None if p == "default" else p)
+            summary = qd.check_patch(regs, name=p)
+            image = uh.voice_image_writes(None if p == "default" else p) + \
+                uh.voice_mixer_writes(None if p == "default" else p)
+            out[p] = {**summary, "image_writes": len(image), "image_sha256": rm.sha_json(image)}
+        return out
+
+    monkeypatch.setattr(rm, "presets", presets)
+    assert not issubclass(qd.Rejected, refusal.Refused), "the premise: it is a ValueError"
+    with pytest.raises(qd.Rejected, match="unqualified preset"):
+        rm.check()
+
+
+# ---- what the conversion does NOT fix: a sibling handler (#1632's class) ----------
+# The conversion makes presets() raise release_manifest.Refused -- a
+# refusal.Refused, so a handler written against the base catches it
+# (measure_m5_saw_drive.main does). But r1_candidate, r1_release and r2_release
+# catch only their OWN Refused, a sibling of it, so the refusal still leaves
+# those CLIs as a traceback. That is the shape #1632 fixes at the r1_candidate
+# boundary, not this issue's ValueError class. Strict: each goes red the moment
+# its handler is widened, which is the signal to drop the marker.
+
+@pytest.mark.xfail(strict=True, raises=rm.Refused,
+                   reason="r1_candidate.check() catches only r1_candidate.Refused, a SIBLING of "
+                          "release_manifest.Refused: #1632 (open) widens it to refusal.Refused")
+def test_control_r1_candidate_check_does_not_yet_catch_the_converted_refusal(monkeypatch):
+    import r1_candidate as r1c
+    _reject_from_presets(monkeypatch)
+    assert r1c.check()[0] == "REFUSED"
+
+
+@pytest.mark.xfail(strict=True, raises=rm.Refused,
+                   reason="r1_release.check() and r2_release.check() catch only r1_release.Refused, "
+                          "a SIBLING of release_manifest.Refused: #2310")
+@pytest.mark.parametrize("module", ["r1_release", "r2_release"])
+def test_control_the_release_checks_do_not_yet_catch_the_converted_refusal(monkeypatch, module):
+    mod = __import__(module)
+    _reject_from_presets(monkeypatch)
+    assert mod.check()[0] == "REFUSED"
