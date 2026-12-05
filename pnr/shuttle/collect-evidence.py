@@ -5,12 +5,20 @@ Copies the config actually used, the per-step metrics, the reports worth opening
 the logs, then writes SUMMARY.md. Numbers come from the run's own metrics.json --
 nothing here is computed from a rule of thumb, and nothing is extrapolated.
 
+A run that cannot be read is REFUSED (exit 2, tools/exit_contract.py), not a
+result, and leaves nothing under evidence/.
+
   ./collect-evidence.py <run-dir> <evidence-name> [--rtl-sha SHA]
 """
 import json, os, shutil, subprocess, sys, argparse, glob
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
+# the refusal status is declared once in tools/exit_contract.py; read it from
+# there, as the sibling scripts here read tools/refusal.py
+if os.path.join(REPO, "tools") not in sys.path:
+    sys.path.append(os.path.join(REPO, "tools"))
+from exit_contract import REFUSED  # noqa: E402
 
 # metrics we always want on the front page, in order
 HEADLINE = [
@@ -90,11 +98,11 @@ def main():
 
     run = os.path.abspath(a.run_dir)
     out = os.path.join(HERE, "evidence", a.name)
-    os.makedirs(out, exist_ok=True)
 
     steps = sorted(d for d in os.listdir(run) if os.path.isdir(os.path.join(run, d)) and d[:2].isdigit())
     if not steps:
-        sys.exit(f"no step directories under {run}")
+        print(f"REFUSED: no step directories under {run}", file=sys.stderr)
+        sys.exit(REFUSED)
 
     # per-step metrics, and the final resolved config
     per_step = {}
@@ -108,9 +116,13 @@ def main():
         # LibreLane 3 does not write -- it carries the cumulative metrics inside
         # each step's state_out.json -- so it produced a summary with every number
         # missing and said nothing about it.
-        sys.exit(f"REFUSED: no step under {run} yielded metrics "
-                 f"(looked for state_out.json['metrics'] and metrics.json). "
-                 f"There is nothing to summarise.")
+        print(f"REFUSED: no step under {run} yielded metrics "
+              f"(looked for state_out.json['metrics'] and metrics.json). "
+              f"There is nothing to summarise.", file=sys.stderr)
+        sys.exit(REFUSED)
+    # created only once both refusals are past: a refused run used to leave an
+    # empty evidence/<name>/ behind
+    os.makedirs(out, exist_ok=True)
     for f in ("resolved.json", "config.json", "warning.log", "warnings.log", "error.log"):
         p = os.path.join(run, f)
         if os.path.exists(p):
