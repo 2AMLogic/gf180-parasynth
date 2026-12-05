@@ -124,6 +124,19 @@ def pcm_sha(pcm):
     return hashlib.sha256(np.asarray(pcm).astype("<i2").tobytes()).hexdigest()
 
 
+def committed_model_wav():
+    """The committed m1a-model.wav as int16 PCM at the render rate (#2155).
+
+    Format is a precondition of the baseline hash, not something the hash
+    stands in for: `pcm_sha` casts anything to int16, so a float32 or
+    wrong-rate copy holding the same integer samples reproduced the baseline."""
+    rate, committed = wavfile.read(bass.MANIFEST.parent / "m1a-model.wav")
+    if rate != bass.SR or committed.dtype != np.int16 or committed.ndim != 1:
+        raise Refused(f"committed m1a-model.wav must be mono signed-int16 at {bass.SR} Hz, "
+                      f"not {committed.dtype} in {committed.ndim} channel(s) at {rate} Hz")
+    return committed
+
+
 def clipping(pcm):
     pcm = np.asarray(pcm)
     return {"peak_dbfs": 20 * math.log10(max(int(np.max(np.abs(pcm.astype(np.int32)))), 1) / 32768),
@@ -163,7 +176,7 @@ def main():
 
         base_patch = phrase_patch(manifest, BASELINE_DRIVE)
         base_pcm = render_phrase(base_patch, n)
-        rate, committed = wavfile.read(bass.MANIFEST.parent / "m1a-model.wav")
+        committed = committed_model_wav()
         if pcm_sha(base_pcm) != pcm_sha(committed):
             raise Refused("baseline render does not reproduce the committed m1a-model.wav")
         base = bass.compare_audio(base_pcm.astype(np.float64) / 32768, reference)

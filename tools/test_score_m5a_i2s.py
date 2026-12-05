@@ -312,3 +312,33 @@ def test_committed_m5a_capture_accepts_marker_text_in_the_printed_wav_path(wav_p
     controls = validate_integration_report(replaced, sha)
     assert controls["simulator"] == "verilator"
     assert controls["saw_volume_correction_db"] == pytest.approx(-0.45428, abs=1e-5)
+
+
+def test_record_states_how_much_of_an_over_length_capture_was_scored(tmp_path):
+    """START RED (#2155): the committed saw-cutoff capture runs 21 samples past
+    the frozen phrase. The scorer cut them and digested the whole file, so the
+    record could not show that the scored audio was a prefix of the decoded
+    one. Through `main()`, on the real capture and its real transcript."""
+    import json
+
+    from scipy.io import wavfile
+
+    case_dir = scorer.ROOT / "docs/scorecard/mono-m5a-miniv3"
+    capture = case_dir / "saw-cutoff-20khz-i2s.wav"
+    audio = scorer.ROOT / "build" / "test_score_m5a_i2s" / f"{tmp_path.name}.wav"
+    out = tmp_path / "M5A.json"
+    try:
+        assert scorer.main(["--wav", str(capture), "--verification", str(case_dir / "saw-cutoff-20khz-i2s.txt"),
+                            "--audio", str(audio), "--out", str(out)]) == 0
+    finally:
+        audio.unlink(missing_ok=True)
+    record = json.loads(out.read_text())
+    phrase = json.loads((case_dir / "manifest.json").read_text())["audio"]["samples"]
+    _, captured = wavfile.read(capture)
+    assert len(captured) - phrase == 21
+    assert record["diagnostics"]["decoded_i2s_sha256"] == hashlib.sha256(capture.read_bytes()).hexdigest()
+    assert record["diagnostics"]["decoded_i2s_scored"] == {
+        "sha256": hashlib.sha256(captured[:phrase].astype("<i2").tobytes()).hexdigest(),
+        "samples": phrase, "captured_samples": int(len(captured)),
+        "discarded_tail_samples": 21}
+    assert record["diagnostics"]["decoded_i2s_scored"]["sha256"] != record["diagnostics"]["decoded_i2s_sha256"]

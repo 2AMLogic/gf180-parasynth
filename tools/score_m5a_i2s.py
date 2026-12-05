@@ -222,6 +222,7 @@ def main(argv=None) -> int:
             "reference_sha256": measured["reference_sha256"],
             "reference_manifest_sha256": measured["manifest_sha256"],
             "decoded_i2s_sha256": wav_sha256,
+            "decoded_i2s_scored": measured["candidate_i2s_scored"],
             "scored_audio_artifact_sha256": hashlib.sha256(candidate_audio.read_bytes()).hexdigest(),
             "spi_i2s_report_sha256": hashlib.sha256(verification.read_bytes()).hexdigest(),
             "events": measured["event_diagnostics"],

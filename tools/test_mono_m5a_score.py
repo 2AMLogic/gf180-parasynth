@@ -67,13 +67,24 @@ def test_decoded_i2s_candidate_requires_full_mono_int16_phrase(tmp_path):
     with pytest.raises(score.Refused, match="mono signed-int16"):
         score._load_i2s_candidate(stereo, 100)
 
-    valid = tmp_path / "complete.wav"
+    # A capture may run past the phrase (verify_synth_top sizes its window by
+    # where the last write landed): it is scored on its prefix and says so.
     samples = np.arange(128, dtype=np.int16)
-    wavfile.write(valid, score.SR, samples)
-    loaded, digest = score._load_i2s_candidate(valid, 100)
-    assert loaded.shape == (100,)
-    assert loaded[12] == pytest.approx(12 / 32768)
-    assert digest == hashlib.sha256(valid.read_bytes()).hexdigest()
+    prefix = tmp_path / "prefix.wav"
+    wavfile.write(prefix, score.SR, samples)
+    got = score._load_i2s_candidate(prefix, 100)
+    assert got.pcm.shape == (100,)
+    assert got.pcm[12] == pytest.approx(12 / 32768)
+    assert got.sha256 == hashlib.sha256(prefix.read_bytes()).hexdigest()
+    assert (got.captured_samples, len(got.pcm), got.discarded_tail_samples) == (128, 100, 28)
+    assert got.scored_sha256 == hashlib.sha256(samples[:100].tobytes()).hexdigest()
+    assert got.scored_sha256 != got.sha256            # the digested file is not the scored audio
+
+    exact = tmp_path / "exact.wav"
+    wavfile.write(exact, score.SR, samples[:100])
+    got = score._load_i2s_candidate(exact, 100)
+    assert (got.captured_samples, got.discarded_tail_samples) == (100, 0)
+    assert got.scored_sha256 == hashlib.sha256(samples[:100].tobytes()).hexdigest()
 
 
 def test_cleaner_alias_output_is_not_penalized():
@@ -349,6 +360,17 @@ def test_supplied_i2s_audio_is_scored_without_rendering_the_software_voice(monke
     assert measured["metrics"] == expected["metrics"]
     assert measured["candidate_i2s_sha256"] == hashlib.sha256(candidate.read_bytes()).hexdigest()
     # The raw I2S capture has 21 extra tail samples outside the frozen phrase.
+    # START RED (#2155): the record digested the whole file while scoring its
+    # prefix, and nothing in it said so.
+    from scipy.io import wavfile
+
+    phrase = json.loads(score.MANIFEST.read_text())["audio"]["samples"]
+    _, captured = wavfile.read(candidate)
+    assert len(captured) == phrase + 21
+    assert measured["candidate_i2s_scored"] == {
+        "sha256": hashlib.sha256(captured[:phrase].astype("<i2").tobytes()).hexdigest(),
+        "samples": phrase, "captured_samples": len(captured),
+        "discarded_tail_samples": 21}
     # Reproduce the committed scored WAV after the scorer's timeline trim.
     expected_audio = score.ROOT / expected["audio"]
     assert hashlib.sha256(output.read_bytes()).hexdigest() == hashlib.sha256(expected_audio.read_bytes()).hexdigest()
