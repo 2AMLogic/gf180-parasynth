@@ -220,6 +220,14 @@ people's work gets trained away. This tool prints how far behind origin/main
 the tree it ran against is, because a census quoted from a stale tree is a
 claim about a tree the reader cannot see.
 
+THE ONE THING IT REFUSES ON. An empty scan is not a clean census (#2204):
+when `tracked_files()` lists nothing, or nothing under `SCAN_ROOTS`, `main()`
+prints a `REFUSED:` reason to stderr, nothing to stdout (text and `--json`
+alike), and exits 2 (`exit_contract.REFUSED`) -- "0 files, 0 call sites"
+over a checkout with no index reads exactly like a tree with no sites. One
+tracked file under a root clears it; a positive floor is deliberately not
+chosen here.
+
     python tools/refusal_sibling_scan.py            # human table
     python tools/refusal_sibling_scan.py --json     # machine-readable
 """
@@ -231,6 +239,10 @@ import json
 import pathlib
 import subprocess
 import sys
+
+if str(pathlib.Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from exit_contract import REFUSED  # noqa: E402  -- 2: the declared refusal status
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCAN_ROOTS = ("tools", "model", "pnr", "fpga", "rtl-sketch", "audition")   # tools/ includes tools/probes/
@@ -847,6 +859,19 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     files = tracked_files()
     scope = [f for f in files if any(str(f.relative_to(ROOT)).startswith(r + "/") for r in SCAN_ROOTS)]
+    # an empty scan is not a clean census (#2204): "0 files, 0 call sites" over
+    # a checkout with no index, or with none of the roots, reads exactly like a
+    # tree with no sites. Nothing reaches stdout in either mode.
+    if not files:
+        print("REFUSED: tracked_files() lists no production .py file -- no index, "
+              "or a sparse/partial checkout; an empty scan is not a clean census",
+              file=sys.stderr)
+        return REFUSED
+    if not scope:
+        print(f"REFUSED: {len(files)} tracked production .py file(s), none under "
+              f"SCAN_ROOTS {'/'.join(SCAN_ROOTS)} -- a checkout missing every root; "
+              f"an empty scan is not a clean census", file=sys.stderr)
+        return REFUSED
     idx = build_index(files)
     sites = scan(scope, idx)
     rev = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"],
