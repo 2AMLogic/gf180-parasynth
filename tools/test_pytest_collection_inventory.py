@@ -22,7 +22,7 @@ import pytest_collection_inventory as inv  # noqa: E402
 #: them (scope, path, parsing) cannot let the real-tree check pass vacuously.
 #: A count here goes UP when a module gains a test.
 #:
-#: model/discrimination_features.py, 13 -> 32, and this line is RE-DERIVED BY
+#: model/discrimination_features.py, 13 -> 35, and this line is RE-DERIVED BY
 #: COLLECTION rather than picked from either side of a merge: #773 landed with
 #: this line conflicting, and NEITHER side was right (merge-base 13, that
 #: branch 14, origin/main 18 -- the two branches added disjoint tests, so
@@ -38,7 +38,7 @@ import pytest_collection_inventory as inv  # noqa: E402
 #: had added a test at 91dd5b6e without bumping the pin, so it arrived carrying
 #: 32-collected/pin-31, and the merged tree collects 32. Re-derive it with
 #: `inv.expected_nodes("model/discrimination_features.py", src)`, never by
-#: adding the two diffs. The thirty-two, by the side that added each:
+#: adding the two diffs. The thirty-five, by the side that added each:
 #:   13  the merge base (#763's
 #:       test_the_dphase_floor_refuses_the_input_that_defeats_it, 12 -> 13)
 #:   +5  origin/main, the #767 fold interpolator:
@@ -70,11 +70,19 @@ import pytest_collection_inventory as inv  # noqa: E402
 #:   +1  #895, this branch: the 191-column feature-vector guard,
 #:       test_the_feature_vector_is_still_191_columns (added at 91dd5b6e
 #:       without bumping this pin -- the fifth re-derivation above)
+#:   +3  #2112, this branch: the tabulated fold-kernel tests
+#:       (test_the_kernel_is_tabulated_not_evaluated_per_position,
+#:       test_at_an_integer_position_the_table_is_the_formula_to_the_bit,
+#:       test_the_kernel_table_is_the_formula_over_the_whole_fractional_part)
 ISSUE_564_MODULES = {
     "tools/probes/excitation_energy.py": 22,
     "tools/probes/dc_blocker.py": 17,
     "tools/probes/trajectory_within_rate_drift.py": 5,  # #1129 Doctor pass: the within-rate drift instrument
-    "model/discrimination_features.py": 32,
+    "model/discrimination_features.py": 35,
+    #   +3  #2112, this branch: the tabulated fold-kernel controls
+    #       (tabulated not evaluated per position; integer position matches
+    #       the formula to the bit; fractional-part error bound with coarse
+    #       control)
     #   +5  #1129, this branch: the known-answer unit controls (a cell is a
     #       share of the clip at any rate; the same tone at two rates
     #       differences to zero; DC and Nyquist weighted once; the floor
