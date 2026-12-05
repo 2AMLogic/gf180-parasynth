@@ -89,6 +89,10 @@ PRECONDITIONS, ASSERTED AT THE POINT OF USE, REFUSED WHEN UNMET:
     reason and exits REFUSED, and `--json` writes no record (#2056 -- it was
     a traceback and exit 1). The injected-defect loop books its own refusals
     the same way (#1819); the blindness loop has no handler yet (#1842).
+    `record()` then evaluates the clean run once more for the record itself,
+    and a `Refused` there -- from `properties()` or from `envelope_record()`,
+    which re-reads the gap through the same refusing accessor -- is booked as
+    the clean run's own and writes no record either (#2188).
 
 THE COLLECTOR SUPPLY (#432, step 12), AND THE HYPOTHESIS IT REFUTES. Step 11
 left one per-band freedom open: the three envelope generators' peak collector
@@ -1458,13 +1462,25 @@ BLIND = {
 def record(cfg=None) -> dict:
     """The evidence record behind `vca-drive.json`. When the clean run
     REFUSED nothing was measured, so there is nothing to record: the gate
-    alone comes back, saying so (#2056)."""
+    alone comes back, saying so (#2056). The record then evaluates that clean
+    run once more, for itself -- `properties()`, and `envelope_record()`
+    through the same refusing accessor -- and a `Refused` from either is the
+    clean run's refusal too: booked first, so `main()` reads it, and the gate
+    alone comes back (#2188)."""
     cfg = cfg if cfg is not None else config()
     targets = balance_targets()
     ok, lines, refused = check(targets=targets)
     gate = {"ok": ok and not refused, "refused": refused, "lines": lines}
     if clean_run_refusal(refused) is not None:
         return {"tool": "tools/cymbal_vca_drive.py", "gate": gate}
+    try:
+        props = properties(cfg, targets)
+        env = envelope_record(cfg)
+    except Refused as exc:
+        return {"tool": "tools/cymbal_vca_drive.py",
+                "gate": {"ok": False,
+                         "refused": [f"{CLEAN_RUN}: {exc}", *refused],
+                         "lines": [*lines, f"  REFUSED  {CLEAN_RUN}: {exc}"]}}
     peaks = {w: dict(zip(("f_hz", "gain_db"), bandpass_peak(w, cfg))) for w in ("low", "high")}
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT,
                             capture_output=True, text=True).stdout.strip() or None
@@ -1488,9 +1504,9 @@ def record(cfg=None) -> dict:
         "vca_term_db": vca_term_db(cfg),
         "balance": targets,
         "required_collector_load": required_collector_load(cfg, targets),
-        "properties": properties(cfg, targets),
+        "properties": props,
         "defects": list(DEFECTS),
-        "envelope": envelope_record(cfg),
+        "envelope": env,
         "gate": gate,
     }
 
