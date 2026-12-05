@@ -19,6 +19,7 @@ import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import xdist_run_table as xt  # noqa: E402
+import check_collection_union as ccu  # noqa: E402
 
 ENV = """date_utc 2026-11-28T14:38:01Z
 head 7a3455a6d2c6fe082cdaa07ca2b69800849cba84
@@ -456,3 +457,140 @@ def test_the_cli_writes_markdown(tmp_path, capsys):
     assert "| candidate |" in capsys.readouterr().out
     assert xt.main([]) == 2
     assert xt.main([str(tmp_path / "nope")]) == 2
+
+
+# ---- the union cell is the collection check's to state (#2178) ---------------
+# read_run_dir kept run.verdict and render() never read it. Every REFUSED
+# record the check writes carries the collection's count and no holes -- a hole
+# is a FAIL, and each of its other refusals comes only after the holes were
+# found empty -- so the cell read "6678 ran once; outcomes identical to
+# baseline", exit 0: two claims the check had just declined to make. A run
+# with no union.json read "0 ran once; outcomes identical to baseline" the
+# same way. The records below are the producer's own, not this file's idea of
+# them: each is check_collection_union.check()'s output for 6678 collected ids.
+COLLECTED = [f"tools/test_x.py::test_{i}" for i in range(6678)]
+#: the hosted n1 runs: 6649 PASSED, 27 SKIPPED, 2 XFAILED (docs/, table.md)
+N1_SUMMARY = "6649 passed, 27 skipped, 2 xfailed in 4366.77s (1:12:46)"
+
+
+def _outcome_of(i: int) -> str:
+    return ccu.PASSED if i < 6649 else ccu.SKIPPED if i < 6676 else ccu.XFAILED
+
+
+def _junit(outcome=_outcome_of) -> list[ccu.Case]:
+    """One junit row per collected id, keyed as pytest writes them."""
+    return [ccu.Case(*ccu.junit_key(n), outcome(i)) for i, n in enumerate(COLLECTED)]
+
+
+def _one_failed_baseline() -> list[ccu.Case]:
+    return _junit(lambda i: ccu.FAILED if i == 0 else _outcome_of(i))
+
+
+def union_of(log: str = N1_SUMMARY, **kw) -> dict:
+    """A ``union.json`` as ``tools/check_collection_union.py`` writes one."""
+    return ccu.check(expected=COLLECTED, log=log, **kw).as_json()
+
+
+REFUSED_JUNIT = union_of(cases=[])                      # the run left no junit record
+REFUSED_SUMMARY = union_of(cases=_junit(), log="6648 passed, 1 failed, 27 skipped, 2 xfailed in 4366.77s")
+JUNIT_SAID = ("union.json says REFUSED [junit]: no junit testcases: the run left no record")
+SUMMARY_SAID = ("union.json says REFUSED [summary]: pytest's summary line says [6648 passed, 1 failed, "
+                "27 skipped, 2 xfailed] but the junit parses to [6649 passed, 27 skipped, 2 xfailed]: "
+                "the record disagrees with itself -- no verdict")
+
+
+@pytest.mark.parametrize("union, named", [(REFUSED_JUNIT, JUNIT_SAID), (REFUSED_SUMMARY, SUMMARY_SAID)],
+                         ids=["junit-refused", "summary-refused"])
+def test_a_union_json_the_check_refused_refuses_the_table_with_its_property_and_reason(tmp_path, union, named):
+    """The issue's repro: REFUSED, expected 6678, no holes, no differences."""
+    assert union["verdict"] == "REFUSED" and union["expected"] == 6678      # the record is as described
+    assert not any(union[k] for k in ("missing", "extra", "duplicate", "outcome_diffs"))
+    with pytest.raises(xt.Refusal) as e:
+        xt.build_table([write_run(tmp_path, "n2", 1, union=union)])
+    assert f"xdist-n2-r1: {named}" in str(e.value), str(e.value)
+
+
+@pytest.mark.parametrize("verdict", ["pass", "NOT EVALUATED", ""], ids=repr)
+def test_a_verdict_the_check_never_writes_is_refused_naming_it(tmp_path, verdict):
+    d = write_run(tmp_path, "n2", 1, union=dict(UNION, verdict=verdict))
+    with pytest.raises(xt.Refusal) as e:
+        xt.build_table([d])
+    assert f"xdist-n2-r1: union.json verdict is {verdict!r}" in str(e.value), str(e.value)
+
+
+def test_a_run_with_no_union_json_is_refused_not_read_as_zero_tests_ran_once(tmp_path):
+    d = write_run(tmp_path, "n2", 1)
+    (d / "union.json").unlink()
+    with pytest.raises(xt.Refusal) as e:
+        xt.build_table([d])
+    assert "xdist-n2-r1: no union.json" in str(e.value), str(e.value)
+
+
+CLI = [sys.executable, str(pathlib.Path(xt.__file__).resolve())]
+
+
+def _shell(*argv) -> subprocess.CompletedProcess:
+    return subprocess.run([*CLI, *argv], capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("union, drop, named", [
+    (REFUSED_JUNIT, False, JUNIT_SAID),
+    (REFUSED_SUMMARY, False, SUMMARY_SAID),
+    (dict(UNION, verdict="pass"), False, "union.json verdict is 'pass'"),
+    (None, True, "no union.json"),
+], ids=["refused-junit", "refused-summary", "verdict-the-check-never-writes", "no-union-json"])
+def test_the_shipped_cli_exits_2_with_no_table_for_a_run_whose_union_cell_was_never_established(
+        tmp_path, union, drop, named):
+    """What a shell sees for the issue's row, which was exit 0 and a table
+    holding the claim. The tests above drive build_table(); this drives
+    ``python tools/xdist_run_table.py``."""
+    d = write_run(tmp_path, "n2", 1, union=union or UNION)
+    if drop:
+        (d / "union.json").unlink()
+    r = _shell(str(d))
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "Traceback" not in r.stderr, r.stderr
+    assert "REFUSED:" in r.stderr and f"xdist-n2-r1: {named}" in r.stderr, r.stderr
+    assert "ran once" not in r.stdout and "| candidate |" not in r.stdout, r.stdout   # no table, no half of one
+
+
+@pytest.mark.parametrize("kw, verdict, cell", [
+    (dict(cases=_junit()), "PASS", "6678 ran once; outcomes identical to baseline"),
+    (dict(cases=_junit(), baseline_cases=_one_failed_baseline()), "FAIL",
+     "6678 ran once; 1 outcome differences vs baseline"),
+    (dict(cases=_junit()[:-1], log="6648 passed, 27 skipped, 2 xfailed in 4366.77s"), "FAIL",
+     "UNION BROKEN: 1 not run exactly once"),
+], ids=["pass", "fail-outcome-differences", "fail-hole"])
+def test_the_shipped_cli_still_renders_what_the_check_did_establish(tmp_path, kw, verdict, cell):
+    """The control for the guard: PASS and FAIL are verdicts, well-formed, and
+    must still reach the table with exit 0 -- a FAIL is a finding, and six of
+    the hosted runs are one. The record's verdict is asserted first: a refusal
+    read as ``outcomes identical to baseline`` made this row green on the
+    unguarded tool while the record was REFUSED, not PASS."""
+    union = union_of(**kw)
+    assert union["verdict"] == verdict, union
+    r = _shell(str(write_run(tmp_path, "n1", 1, union=union)))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert cell in r.stdout and "REFUSED" not in r.stderr, r.stdout + r.stderr
+
+
+def test_the_eighteen_hosted_records_still_render_the_committed_table(tmp_path, monkeypatch):
+    """The guard's external referent: the document's own table (docs/
+    ci-tools-xdist-measurement-2026-11-28/table.md) is rebuilt here from the 18
+    records the producers wrote on the hosted runs of #1947 and the two jobs
+    documents, the committed pytest tails standing in for the logs, and must
+    come out byte for byte. Twelve say PASS and six FAIL; a guard too strict for
+    any of them would refuse the table the document's numbers come from."""
+    docs = pathlib.Path(__file__).resolve().parent.parent / "docs" / "ci-tools-xdist-measurement-2026-11-28"
+    for src in docs.glob("xdist-*-r*"):
+        d = tmp_path / src.name
+        d.mkdir()
+        for f in ("env.txt", "mem.json", "union.json"):
+            (d / f).write_bytes((src / f).read_bytes())
+        (d / "pytest.log").write_bytes((src / "pytest-tail.txt").read_bytes())
+    monkeypatch.setattr(xt, "CANDIDATES", ("n1", "n2", "nauto", "n8", "s0", "s1"))   # derive.py's rows
+    jobs = {}
+    for j in ("jobs-xdist.json", "jobs-shards.json"):
+        jobs.update(xt.read_jobs(docs / j))
+    table = xt.build_table(sorted(tmp_path.glob("xdist-*"), key=lambda d: xt.read_run_dir(d).key), jobs)
+    assert table.render() + "\n\n" + table.render_summary() + "\n" == (docs / "table.md").read_text()
