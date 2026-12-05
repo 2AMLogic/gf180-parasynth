@@ -57,6 +57,7 @@ the repaired one (exit 2), so it does not go red when PR #1574 merges.
 from __future__ import annotations
 
 
+import ast
 import json
 import pathlib
 import shutil
@@ -103,13 +104,16 @@ def _write(tmp_path: pathlib.Path, name: str, body: str) -> pathlib.Path:
     return tmp_path / name
 
 
-def _tail(main_body: str) -> str:
+def _tail(main_body: str, bare: bool = False) -> str:
+    """`main` over `main_body`, then the `__main__` guard. Unless `bare`, a
+    `return 0` follows the body, so the frame always carries on past the
+    body's last statement; bare leaves that statement as the frame's last
+    (#2142: the one shape where a lost handler moved the verdict)."""
     return f'''
 
 
 def main(argv=None):
-{main_body}
-    return 0
+{main_body}''' + ("" if bare else "\n    return 0") + '''
 
 
 if __name__ == "__main__":
@@ -367,11 +371,14 @@ class Other(Exception):
         d = {v: callee.maybe(v) for v in (1, 2)}
     return len([n for n in (1, 2)])
 '''),
+    # the swallow where the carry-on IS the frame's last statement (#2142):
+    # bare, so no `return 0` follows it -- the one shape where the span rule
+    # moved the verdict HANDLED -> UNRESOLVED, not just the handler's line
     "inlined_swallow_then_comprehension_last": "import contextlib\n" + HEAD + _tail('''\
     with contextlib.suppress(callee.Refused):
         d = {v: callee.maybe(v) for v in (1, 2)}
     e = [n * 2 for n in (1, 2)]
-'''),
+''', bare=True),
 }
 
 
@@ -682,19 +689,33 @@ def test_a_swallow_around_a_comprehension_is_recorded_where_the_frame_carried_on
     assert [w["line"] for w in follow["with_unwind"]] == [_line_of(path, "with contextlib.suppress(")]
 
 
-@pytest.mark.parametrize("name,carry_on", [
-    ("inlined_swallow_then_comprehension", "e = [n * 2 for n in (1, 2)]"),
-    ("inlined_swallow_then_return_comprehension", "return len([n for n in (1, 2)])"),
-    ("inlined_swallow_then_comprehension_last", "e = [n * 2 for n in (1, 2)]"),
+def _main_ends_at(path: pathlib.Path, needle: str) -> bool:
+    """Whether the line `needle` is on holds `main`'s last statement -- the
+    shape the `_last` row is named for, asserted rather than assumed (#2142:
+    with a `return 0` after the carry-on the row read the same and pinned
+    nothing)."""
+    [main] = [n for n in ast.parse(path.read_text()).body
+              if isinstance(n, ast.FunctionDef) and n.name == "main"]
+    return main.body[-1].lineno == _line_of(path, needle)
+
+
+@pytest.mark.parametrize("name, carry_on, last", [
+    ("inlined_swallow_then_comprehension", "e = [n * 2 for n in (1, 2)]", False),
+    ("inlined_swallow_then_return_comprehension", "return len([n for n in (1, 2)])", False),
+    ("inlined_swallow_then_comprehension_last", "e = [n * 2 for n in (1, 2)]", True),
 ])
-def test_a_swallow_whose_carry_on_holds_a_comprehension_is_still_recorded(tmp_path, name, carry_on):
+def test_a_swallow_whose_carry_on_holds_a_comprehension_is_still_recorded(tmp_path, name, carry_on, last):
     """The premise "the statement after a `with` starts a line of its own, so
     it is never inside a comprehension's span" is false when that statement
     holds a comprehension. A line-span rule read the carry-on as the cleanup
     and lost the handler (and in the entry frame moved the verdict to
-    UNRESOLVED); the cleanup is told from a carry-on by its opcode."""
+    UNRESOLVED); the cleanup is told from a carry-on by its opcode. The move
+    happens only where the carry-on is the frame's LAST statement (`last`):
+    with a statement after it the frame resumes there instead, and the handler
+    is merely recorded on the wrong line (#2142)."""
     _needs_inlined_comprehensions()
     rec, path = _trace_inlined(tmp_path, name)
+    assert _main_ends_at(path, carry_on) == last   # the shape each row is named for
     assert _ran(path).returncode in (0, 2)        # exit 2 only from `len(...)`, not a refusal
     assert "Refused" not in _ran(path).stderr     # nothing escaped: a swallow
     assert rec["verdict"] == rct.HANDLED, rec["verdict"]
