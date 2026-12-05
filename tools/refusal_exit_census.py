@@ -205,6 +205,10 @@ REFUSAL_CLASSES = frozenset({
     "MidiPortRefused", "ControlRefused", "StaleBase",
     "Infeasible", "CalibrationError",
     "Refusal", "ToleranceUncited",
+    # tools/f1_level_capture.py (#1469): the refusal family of the tier-3
+    # capture tool.  Registered so their handlers are counted, not invisible.
+    "CaptureIdentityError", "LevelBindingError", "ConditionBindingError",
+    "FrozenReferenceUnavailable", "ProjectionError",
 })
 
 # WRONG BEFORE IT WAS RIGHT, recorded because the first table this tool printed
