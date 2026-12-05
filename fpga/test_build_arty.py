@@ -64,6 +64,96 @@ def test_verification_cannot_be_missing_stale_or_mutated(tmp_path):
         build.validate_verification(result, [source])
 
 
+# ---- #2213: ONE comparison contract for the gate and verify_uart_bridge.analyze ----
+# The gate read 11 of the 15 zero-error counters the bench counts and none of
+# #300's completeness keys, so a UART proof with X-corrupted writes, missing
+# ACKs or an incomplete I2S capture built a bitstream -- and because bool is an
+# int, a JSON true in a counter's place passed too.
+UART_PROOF = build.ROOT / "fpga/reports/arty/r2-clean/verification.json"
+PASSING_RECORDS = [p for p in sorted((build.ROOT / "fpga/reports/arty").glob("*/verification.json"))
+                   if json.loads(p.read_text())["state"] == "PASS"]
+
+
+def _bound(tmp_path, record):
+    """`record` bound to a tmp source and transcript, so the gate reads the
+    comparison and not a hash of the tree it was recorded on."""
+    source = tmp_path / "core.v"
+    source.write_text("module core; endmodule")
+    path = tmp_path / "verification.json"
+    path.with_name("verification.txt").write_text("numerical pass")
+    record = {**record, "configuration": build.CONFIG,
+              "source_sha256": {str(source): build.sha(source)},
+              "transcript_sha256": build.sha(path.with_name("verification.txt"))}
+    return path, source, record
+
+
+def _gate(tmp_path, record, **mutation):
+    path, source, record = _bound(tmp_path, record)
+    path.write_text(json.dumps({**record, "comparison": {**record["comparison"], **mutation}}))
+    return build.validate_verification(path, [source])
+
+
+def test_the_shipped_r2_uart_proof_passes_and_names_its_own_contract(tmp_path):
+    record = json.loads(UART_PROOF.read_text())
+    assert record["scenario"] == "phrase" and "periods_required" in record["comparison"]
+    assert _gate(tmp_path, record)["periods"] == record["comparison"]["periods"]
+    assert build.comparison_problems(record["comparison"]) == []
+
+
+@pytest.mark.parametrize("mutation", [
+    {"x_bad": 5}, {"collisions": 3}, {"ack_missing": 10}, {"status_bad": 2},
+    {"i2s_incomplete": True},
+    {"periods": 100},                                           # periods_required stays
+    {"periods": True, "writes_seen": True, "writes_sent": 1},   # bool is an int
+    {"wire_mismatch": False}, {"worst_strobe_cycle": True},
+])
+def test_the_gate_rejects_every_uart_defect_the_bench_counts(tmp_path, mutation):
+    with pytest.raises(ValueError, match="numerical comparison") as e:
+        _gate(tmp_path, json.loads(UART_PROOF.read_text()), **mutation)
+    assert next(iter(mutation)) in str(e.value)
+
+
+@pytest.mark.parametrize("record_edit", [
+    # the scenario stripped at both levels, a UART counter left non-zero
+    lambda r: {**r, "scenario": None, "comparison": {**r["comparison"], "scenario": None, "x_bad": 5}},
+    # the scenario kept, three of the four counters dropped
+    lambda r: {**r, "comparison": {k: v for k, v in r["comparison"].items()
+                                   if k not in ("x_bad", "ack_missing", "status_bad")}},
+    # half of #300: one completeness key without the other
+    lambda r: {**r, "comparison": {k: v for k, v in r["comparison"].items() if k != "periods_required"}},
+    lambda r: {**r, "comparison": {k: v for k, v in r["comparison"].items() if k != "i2s_incomplete"}},
+])
+def test_the_gate_cannot_be_talked_out_of_the_uart_contract(tmp_path, record_edit):
+    with pytest.raises(ValueError, match="numerical comparison"):
+        _gate(tmp_path, record_edit(json.loads(UART_PROOF.read_text())))
+
+
+@pytest.mark.parametrize("path", PASSING_RECORDS, ids=lambda p: p.parent.name)
+def test_every_committed_passing_record_meets_the_shared_contract(path):
+    """The SPI-only R0 records (no scenario, no bridge counters), the pre-#300
+    UART proofs (counters, no completeness keys) and r2-clean (both) all pass
+    the one contract -- none of them is re-judged by a key it never had."""
+    record = json.loads(path.read_text())
+    assert build.comparison_problems(record["comparison"],
+                                     require_uart=bool(record.get("scenario"))) == []
+
+
+def test_the_contract_demands_uart_counters_only_when_asked_or_present():
+    record = json.loads(UART_PROOF.read_text())
+    spi_only = {k: v for k, v in record["comparison"].items()
+                if k not in ("x_bad", "collisions", "ack_missing", "status_bad", "scenario",
+                             "i2s_incomplete", "periods_required")}
+    assert build.comparison_problems(spi_only) == []
+    assert build.comparison_problems(spi_only, require_uart=True)      # the bench's own verdict
+    assert {p.split(" is ")[0] for p in build.comparison_problems(spi_only, require_uart=True)} \
+        == {"x_bad", "collisions", "ack_missing", "status_bad"}
+    assert "x_bad" in build.comparison_problems({**spi_only, "x_bad": 5})[0]   # no scenario needed
+    for field, value in (("wire_mismatch", False), ("periods", True), ("writes_seen", True),
+                         ("worst_strobe_cycle", True), ("periods", 20.0)):
+        problems = build.comparison_problems({**spi_only, field: value})
+        assert problems[0].startswith(f"{field} is {value!r}"), (field, problems)
+
+
 def test_clock_parameters_have_exact_nominal_sample_rate():
     from fractions import Fraction
     # Independently calculate the MMCM clock from parameters in the RTL.
