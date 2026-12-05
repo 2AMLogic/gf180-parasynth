@@ -340,13 +340,15 @@ def main(argv=None) -> int:
     ap.add_argument("--inject", default=None, help="voice level: passed through to verify_voice")
     ap.add_argument("--level", choices=("voice", "wrapper"), default="voice")
     a = ap.parse_args(argv)
-    if a.summarize:
+    if a.summarize is not None:
+        if not a.summarize:
+            ap.error("--summarize needs a tools/run_all.py JSON record")
         return summarize(a.summarize, os.path.join(HERE, "evidence", "glide-boundary"))
     if not a.case:
         ap.error("--case is required")
     outdir = a.outdir or os.path.join(ROOT, "build", "release-glide", f"{a.level}-{a.case}")
     if a.level == "wrapper":
-        if a.inject:
+        if a.inject is not None:
             ap.error("--inject is a voice-level option")
         print(f"glide_boundary: wrapper case {a.case}; INC_LO {LO}, INC_HI {HI}")
         return run_wrapper(a.case, os.path.abspath(outdir), a.expect_fail)
@@ -354,7 +356,9 @@ def main(argv=None) -> int:
     args = ["--osc2x", "--filter2x", "--outdir", outdir]
     if a.expect_fail:
         args.append("--expect-fail")
-    if a.inject:
+    if a.inject is not None:
+        if not a.inject:
+            ap.error("--inject needs a bug name")
         args += ["--inject", a.inject]
     print(f"glide_boundary: case {a.case}; INC_LO {LO}, INC_HI {HI} (0x{HI:06X}); "
           f"2^23 = {1 << 23}")

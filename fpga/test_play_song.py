@@ -199,6 +199,54 @@ def test_the_device_fires_every_song_write_in_its_frame(epoch, fixture):
     assert max(abs(o - e) for o, e in zip(offs, gate_offs_from_text(text, bpm, 0.85))) <= 6
 
 
+# ---- an empty option value is REFUSED, not read as "omitted" (#2273) --------------------
+# `--opt ""` (a shell-expanded $UNSET_VAR) used to fall through every truthiness test:
+# --notes "" and --song-file "" silently parsed the default song "ode", and --render ""
+# fell through to --dry-run or LIVE board playback. Every refusal below is driven with a
+# port present and a tripwire factory standing in for the UART bridge, so "the bridge was
+# never opened" is asserted under the condition that makes it a claim.
+def _tripwire_factory(calls):
+    def factory(port, baud):
+        calls.append((port, baud))
+        raise AssertionError(f"the UART bridge was opened on {port!r}")
+    return factory
+
+
+@pytest.mark.parametrize("argv, reason", [
+    (["--notes", ""], "no notes"),
+    (["--notes="], "no notes"),
+    (["--song-file", ""], "No such file"),
+    (["--song-file="], "No such file"),
+])
+@pytest.mark.parametrize("tail", [[], ["--dry-run"]], ids=["board", "dry-run"])
+def test_empty_song_source_is_refused_not_defaulted(monkeypatch, argv, reason, tail):
+    monkeypatch.delenv("UART_BRIDGE_PORT", raising=False)
+    calls = []
+    rc, out, err = run(argv + ["--port", "sim"] + tail, factory=_tripwire_factory(calls))
+    assert rc == 2 and "REFUSED" in err, (rc, out, err)
+    assert reason in err, err
+    assert calls == []
+
+
+@pytest.mark.parametrize("tail", [[], ["--dry-run"]], ids=["board", "dry-run"])
+def test_empty_render_path_is_refused_before_board_or_plan(monkeypatch, tail):
+    monkeypatch.delenv("UART_BRIDGE_PORT", raising=False)
+    calls = []
+    rc, out, err = run(["--render", "", "--notes", "C3:1", "--port", "sim"] + tail,
+                       factory=_tripwire_factory(calls))
+    assert rc == 2 and "REFUSED" in err and "--render" in err, (rc, out, err)
+    assert calls == []
+
+
+def test_omitted_source_and_render_options_still_take_the_default_path():
+    """The control for the two above, green before and after the fix by design: with
+    --notes, --song-file and --render all omitted, the default song "ode" is planned.
+    30 notes, counted from the song text (15 a line, no rests), not from the code."""
+    rc, out, err = run(["--dry-run"])
+    assert rc == 0, err
+    assert "play_song: 30 notes" in out and "preflight FEASIBLE" in out, out
+
+
 def test_the_note_off_check_catches_a_wrong_gate_fraction():
     # control: schedules built at the wrong gate must disagree with the text
     for text_bpm, text in (FIXTURES["twinkle"], LONG_REST):

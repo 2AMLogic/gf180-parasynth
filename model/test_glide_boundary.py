@@ -13,11 +13,16 @@ The reference below is written from the contract text with `divmod` and
 explicit branches rather than the model's shifts/min/max, so a shared
 truncation cannot make the two agree by construction.
 """
+import contextlib
+import io
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                os.pardir, "fpga", "release"))
 import numpy as np
 import pytest
 import voice_fx as vf
+import glide_boundary as gb  # noqa: E402  the bench CLI, fpga/release/glide_boundary.py
 
 TOP = 0xFFFFFF          # largest register-legal increment
 HALF = 0x800000         # 2^23: Nyquist
@@ -126,3 +131,75 @@ def test_controls_turn_the_comparison_red():
             wrap += _mutant_wrap32(a * 256, b, g, n) != want
             inc23 += _mutant_inc23(a * 256, b, g, n) != want
     assert wrap > 0 and inc23 > 0     # the comparison sees each; counts are not asserted
+
+
+# ---- the bench's own CLI: dispatch on presence, not truthiness (#2273) ------------------
+# `--opt ""` (a shell-expanded $UNSET_VAR) used to read as "omitted". --summarize ""
+# ran a simulation instead of summarizing; --inject "" under --level wrapper skipped
+# ap.error and ran the wrapper; at voice level it dropped the injection and ran CLEAN
+# RTL -- a control that passes while injecting nothing. Every test below replaces
+# main()'s three exits (vv.main, run_wrapper, summarize) with recorders, so what was
+# reached is asserted directly and no simulation runs here.
+def _stub_exits(monkeypatch):
+    log = {"vv": [], "wrapper": [], "summarize": []}
+    monkeypatch.setattr(gb.vv, "main", lambda argv: log["vv"].append(argv) or 0)
+    monkeypatch.setattr(gb, "run_wrapper",
+                        lambda case, outdir, expect_fail: log["wrapper"].append((case, outdir, expect_fail)) or 0)
+    monkeypatch.setattr(gb, "summarize",
+                        lambda run_json, out_dir: log["summarize"].append((run_json, out_dir)) or 0)
+    return log
+
+
+def _main_capturing_stderr(argv, err):
+    """ap.error prints usage + the message into `err` before raising SystemExit(2)."""
+    with contextlib.redirect_stderr(err):
+        return gb.main(argv)
+
+
+@pytest.mark.parametrize("extra", [[], ["--case", "accept-default"]], ids=["no-case", "with-case"])
+def test_empty_summarize_refuses_without_running_anything(monkeypatch, extra):
+    log = _stub_exits(monkeypatch)
+    err = io.StringIO()
+    with pytest.raises(SystemExit) as e:
+        _main_capturing_stderr(["--summarize", ""] + extra, err)
+    assert e.value.code == 2
+    assert "--summarize needs" in err.getvalue()
+    assert log["vv"] == [] and log["wrapper"] == [] and log["summarize"] == []
+
+
+@pytest.mark.parametrize("inject", [["--inject", ""], ["--inject="]], ids=["separate", "equals"])
+def test_empty_inject_under_wrapper_level_is_an_error_not_a_wrapper_run(monkeypatch, inject):
+    log = _stub_exits(monkeypatch)
+    err = io.StringIO()
+    with pytest.raises(SystemExit) as e:
+        _main_capturing_stderr(["--level", "wrapper", "--case", "accept-default"] + inject, err)
+    assert e.value.code == 2
+    assert "--inject" in err.getvalue()
+    assert log["wrapper"] == [] and log["vv"] == []
+
+
+@pytest.mark.parametrize("inject", [["--inject", ""], ["--inject="]], ids=["separate", "equals"])
+def test_empty_inject_at_voice_level_never_runs_clean_rtl(monkeypatch, inject):
+    log = _stub_exits(monkeypatch)
+    err = io.StringIO()
+    with pytest.raises(SystemExit) as e:
+        _main_capturing_stderr(["--level", "voice", "--case", "accept-default"] + inject, err)
+    assert e.value.code == 2
+    assert "--inject" in err.getvalue()
+    assert log["vv"] == [] and log["wrapper"] == []
+
+
+def test_omitted_and_nonempty_options_still_reach_their_handlers(monkeypatch):
+    """The controls for the three above: omitted options take the default path, and a
+    non-empty value is still forwarded. Green before and after the fix by design."""
+    log = _stub_exits(monkeypatch)
+    assert gb.main(["--case", "accept-default"]) == 0
+    assert len(log["vv"]) == 1 and "--inject" not in log["vv"][0]
+    assert gb.main(["--case", "accept-default", "--inject", "GLIDE_FLOOR"]) == 0
+    assert log["vv"][1][-2:] == ["--inject", "GLIDE_FLOOR"]
+    assert gb.main(["--level", "wrapper", "--case", "accept-default"]) == 0
+    case, outdir, expect_fail = log["wrapper"][0]
+    assert (case, expect_fail) == ("accept-default", False) and outdir.endswith("wrapper-accept-default")
+    assert gb.main(["--summarize", "rec.json"]) == 0
+    run_json, out_dir = log["summarize"][0]
+    assert run_json == "rec.json" and out_dir == os.path.join(gb.HERE, "evidence", "glide-boundary")
