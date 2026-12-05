@@ -41,6 +41,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -100,13 +101,23 @@ def _resolve(root: pathlib.Path, dotted: str):
 def tracked_entries(root: pathlib.Path) -> list[tuple[str, str, str]]:
     """(kind, digest, subject) for everything the freeze covers, enumerated
     from the tracked tree. Used by --generate only: check() must work on any
-    tree rooted like this one, including a copy that is not a git repo."""
+    tree rooted like this one, including a copy that is not a git repo.
+
+    NUL-delimited (#2244): without `-z`, git prints a path with a space as
+    it is and C-quotes one with a quote, a tab or a newline, and
+    `str.split()` tore a frozen `a b.wav` into two subjects -- hashed
+    twice over if fragments of that shape were tracked too, the spaced
+    file never, and nothing raised: a manifest that silently did not cover
+    a file in its own scope.  The scope test (tools/test_reference_freeze.py)
+    lists the tree separately and stays separate: a manifest generated from
+    a list that dropped a file is still one a reader that did not drop it
+    finds uncovered."""
     entries: list[tuple[str, str, str]] = []
     for d in rs.SUITE_RECORDS[rs.SUITE_V3_FROZEN]:
-        rel = subprocess.run(
-            ["git", "ls-files", d], cwd=root, capture_output=True, text=True,
-            check=True).stdout.split()
-        for path in sorted(rel):
+        raw = subprocess.run(
+            ["git", "ls-files", "-z", d], cwd=root, capture_output=True,
+            check=True).stdout
+        for path in sorted(os.fsdecode(p) for p in raw.split(b"\0") if p):
             entries.append(("file", _sha256(root / path), path))
     for path in FREEZE_DOCS:
         entries.append(("file", _sha256(root / path), path))
