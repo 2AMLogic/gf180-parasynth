@@ -168,3 +168,32 @@ def test_verdict_json_records_that_no_signoff_check_ran(tmp_path):
     v = rh.verdict_json(str(tmp_path), "48-x", metrics(drc=0, ss=12.0), POST, {}, CENSUS)
     assert v["signoff_checks_run"] == []
     assert "NOT run" in v["note"]
+
+
+# ---- a corner two keys name (#2332) --------------------------------------------
+SLOW = "timing__setup__ws__corner:nom_ss_125C_4v50"
+SLOW_AGAIN = SLOW + "corner:retry"
+
+
+def test_worst_setup_refuses_a_corner_two_keys_name():
+    """`per` keyed the per-corner setup keys by the text after `corner:`,
+    blind, so of two keys naming one corner only the later was read: the
+    worst-corner line would have named the later's slack as the slow
+    corner's. Measured on the unfixed tree: keys at -178.0 and +5.0 returned
+    (5.0, 'nom_ss_125C_4v50') -- the slow corner reading clean. The second
+    `corner:` in a key is the only shape two distinct keys can share, and
+    LibreLane writes no such corner name; the guard is here so that stays a
+    fact about the data rather than an assumption in the reader."""
+    m = {SLOW: -178.0, SLOW_AGAIN: 5.0}
+    with pytest.raises(cr.Refusal, match=r"'nom_ss_125C_4v50'.*\b2\b"):
+        rh.worst_setup(m, set(m))
+
+
+def test_worst_setup_names_the_slowest_of_distinct_corners():
+    """Disjoint control: three corners, three keys -- the worst is the slow
+    corner's own slack, by its own name."""
+    m = {"timing__setup__ws__corner:nom_tt_025C_5v00": 12.5,
+         SLOW: -3.25, "timing__setup__ws__corner:nom_ff_n40C_5v50": 40.0}
+    assert rh.worst_setup(m, set(m)) == (-3.25, "nom_ss_125C_4v50")
+    assert rh.worst_setup(m, set()) == (None, "no per-corner setup slack was recorded after "
+                                              "detailed routing")

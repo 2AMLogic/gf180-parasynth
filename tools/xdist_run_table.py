@@ -199,8 +199,19 @@ def read_run_dir(path) -> Run:
 
 
 def read_jobs(path) -> dict:
-    """``{'tools-n2-r1': job}`` from the Actions API's jobs document."""
-    return {j["name"]: j for j in json.loads(pathlib.Path(path).read_text())["jobs"]}
+    """``{'tools-n2-r1': job}`` from the Actions API's jobs document. A name
+    the document holds in more than one record REFUSES: the table reads a
+    job's wall by name, so of two records only the later would be read
+    (#2332)."""
+    jobs = json.loads(pathlib.Path(path).read_text())["jobs"]
+    by_name = {}
+    for j in jobs:
+        if j["name"] in by_name:
+            n = sum(1 for other in jobs if other["name"] == j["name"])
+            raise Refusal(f"the jobs document holds job {j['name']!r} in {n} records, and "
+                          "read_jobs keys them by name: of two only the later would be read")
+        by_name[j["name"]] = j
+    return by_name
 
 
 def _attach_jobs(run: Run, jobs: dict | None) -> None:
@@ -394,14 +405,14 @@ def render_summary(runs: list[Run]) -> str:
 def main(argv: list[str]) -> int:
     jobs = None
     dirs = list(argv)
-    if argv and argv[0].endswith(".json"):
-        jobs = read_jobs(argv[0])
-        dirs = argv[1:]
-    if not dirs:
-        print(__doc__, file=sys.stderr)
-        print("REFUSED: no run directories given", file=sys.stderr)
-        return 2
     try:
+        if argv and argv[0].endswith(".json"):
+            jobs = read_jobs(argv[0])       # inside the try: its refusal is this tool's
+            dirs = argv[1:]
+        if not dirs:
+            print(__doc__, file=sys.stderr)
+            print("REFUSED: no run directories given", file=sys.stderr)
+            return 2
         table = build_table(dirs, jobs)
     except (Refusal, OSError, KeyError, json.JSONDecodeError) as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)

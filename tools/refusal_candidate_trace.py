@@ -185,6 +185,10 @@ def _brief(value, depth: int = 0) -> object:
     if isinstance(value, dict):
         if depth:
             return f"dict({len(value)})"
+        # keyed by the key's first 40 characters, blind: a brief, not a
+        # record -- two keys sharing those characters read as one here, which
+        # is the brief losing nothing it claims to keep (the same is true of
+        # its 12-item and depth-1 limits; #2332).
         return {str(k)[:40]: _brief(v, depth + 1) for k, v in list(value.items())[:12]}
     if isinstance(value, (list, tuple)):
         if depth:
@@ -562,6 +566,10 @@ def run_child(run: dict, workdir: pathlib.Path, wrap: list[str], sites: list[str
     workdir.mkdir(parents=True, exist_ok=True)
     stamp = time.time_ns()
     log, plan_path = workdir / f"log-{stamp}.json", workdir / f"plan-{stamp}.json"
+    # "wrap" is keyed by the wrapped function's module, blind: every value is
+    # the same empty list and the loop that follows files every wrap entry
+    # under its module, so of two wraps of one module nothing is dropped --
+    # the collapse here is the grouping the plan wants (#2332).
     plan = {"log": str(log), "wrap": {w.split(".")[0]: [] for w in wrap},
             "path": [str(p) for p in run.get("path", ())],
             "prelude": run.get("prelude"), "inject": list(run.get("inject", ())),

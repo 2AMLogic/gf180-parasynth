@@ -368,6 +368,23 @@ def _sources_agree(sources: dict, pub_sources: dict, what: str) -> None:
             raise Refused(f"{what} ran on {f} {h[:12]}, the image was built from {pub_sources[f][:12]}")
 
 
+def variant_rcs(probes: list) -> dict:
+    """``{variant: rc}`` from probe-247's run record, the variant read out of
+    each command line. A variant two records ran REFUSES: the table is keyed
+    by it, so of a run and its re-run only the later's exit status would be
+    read (#2332)."""
+    out = {}
+    for r in probes:
+        variant = r["cmd"].split("--variant ")[1].split()[0]
+        if variant in out:
+            n = sum(1 for other in probes
+                    if other["cmd"].split("--variant ")[1].split()[0] == variant)
+            raise Refused(f"the probe-247 record holds variant {variant!r} in {n} records, and "
+                          "the evidence keys them by variant: of two only the later would be read")
+        out[variant] = r["rc"]
+    return out
+
+
 def evidence(image: dict) -> dict:
     pub_sources = image["source_sha256"]
     out = {"rolling_playback": {}, "held_note": {}, "glide_boundary": None}
@@ -396,8 +413,7 @@ def evidence(image: dict) -> dict:
                        "runs_sha256": sha(_need(dl / "runs/run_all.json"))}
     pr = EVIDENCE_DIR / "probe-247" / "run_all.json"
     probes = json.loads(_need(pr).read_text())
-    out["probe_247"] = {"record": _rel(pr), "sha256": sha(pr),
-                        "rc": {r["cmd"].split("--variant ")[1].split()[0]: r["rc"] for r in probes}}
+    out["probe_247"] = {"record": _rel(pr), "sha256": sha(pr), "rc": variant_rcs(probes)}
     gb = EVIDENCE_DIR / "glide-boundary" / "summary.json"
     s = json.loads(_need(gb).read_text())
     for case, r in s["wrapper_identities"].items():

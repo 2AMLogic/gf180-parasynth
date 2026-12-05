@@ -6,10 +6,10 @@ Reads work/logs/gf180/<design>/<variant>/{1_synth,2_1_floorplan,3_5_place_dp,4_1
 reports/.../synth_stat.txt and (if present) logs/.../sta_corners.log. Prints markdown.
 
 EXIT 0 report / 1 nothing to report / 2 REFUSED: the die area is not quotable,
-or a required metric is duplicated with differing values in a stage metrics
-file. Exit 2 is not a failure of the run; it means this tool will not present
-a die/cell-area ratio -- or a number it can only attribute to emission order --
-whose value it cannot attribute. `area_provenance.py`
+a required metric is duplicated with differing values in a stage metrics
+file, or two metric keys name one cell class. Exit 2 is not a failure of the
+run; it means this tool will not present a die/cell-area ratio -- or a number
+it can only attribute to emission order -- whose value it cannot attribute. `area_provenance.py`
 decides that from the run's own config.mk or par_request.json and explains
 itself in the output -- a `CORE_UTILIZATION` target makes the die a restatement
 of the cell area, so the ratio only recovers 1/target (issue #245,
@@ -110,6 +110,25 @@ def pick(d, suffix):
         if k.endswith(suffix) and ":" not in k.split("__")[-1]: return v
     return None
 
+
+def by_class(fin, suffix):
+    """``({class: value}, [(class, [keys])])`` for the finish metrics keyed
+    ``...<suffix><class>``: the class is what follows the first ``class:`` of
+    the key, the form OpenROAD writes (``finish__design__instance__count__class:tap_cell``).
+    A class two keys name is the second element, in the order met: OpenROAD
+    writes some metrics bare and some under a step prefix, and of two keys
+    naming one class only the later would be read (#2332). The table keeps the
+    later's value, as the duplicate-metric notes below keep theirs, and the
+    caller marks it unattributed."""
+    rows = [(k, v) for k, v in fin.items() if suffix in k]
+    out, dups = {}, []
+    for k, v in rows:
+        c = k.split("class:")[1]
+        if c in out and c not in [d for d, _ in dups]:
+            dups.append((c, [kk for kk, _ in rows if kk.split("class:")[1] == c]))
+        out[c] = v
+    return out, dups
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     design = args[0]; variant = args[1] if len(args) > 1 else "base"
@@ -156,8 +175,12 @@ def main():
         note = {"synth": "yosys+ABC, DONT_USE *_1", "floorplan": "+ 0 (taps/endcaps not counted as std cells)", "place": "+ input/output buffers, resizing", "cts": "+ clock tree", "finish": "incl. fillers/taps/endcaps in count; area = std cells only"}[s]
         print(f"| {s} ({note}) | {n} | {a:,.0f} | {'' if u is None else f'{u*100:.1f} %'} | {'' if ws is None else f'{ws:+.2f}'} |")
     print()
-    cls = {k.split("class:")[1]: v for k, v in fin.items() if "instance__count__class:" in k}
-    cla = {k.split("class:")[1]: v for k, v in fin.items() if "instance__area__class:" in k}
+    cls, cls_dups = by_class(fin, "instance__count__class:")
+    cla, cla_dups = by_class(fin, "instance__area__class:")
+    if cls_dups or cla_dups:
+        print("- two metric keys naming one cell class (OpenROAD writes some metrics bare and some under a step prefix):")
+        for c, keys in cls_dups + cla_dups:
+            print(f"  - **REFUSED** (duplicate-class): `{c}` is named by {len(keys)} keys ({', '.join('`' + k + '`' for k in keys)}); a last-wins reader sees the later. The class table below prints that value unchanged -- it is not attributed.")
     print("| Cell class (final) | count | area (um2) |"); print("|---|---|---|")
     for c in sorted(cls, key=lambda c: -cla.get(c, 0)): print(f"| {c} | {cls[c]} | {cla.get(c,0):,.1f} |")
     print()
@@ -194,6 +217,6 @@ def main():
         rows = [(int(m.group(1)), m.group(2)) for m in re.finditer(r"^\s+(\d+)\s+\S+\s+\d+\s+\S+\s+gf180mcu_fd_sc_mcu7t5v0__(\S+)", open(ss).read(), re.M)]
         rows.sort(reverse=True)
         print(f"- synth cell mix (top 8 of {len(rows)} types): " + ", ".join(f"{c}x {n}" for c, n in rows[:8]))
-    return 2 if (dup_refusals or not prov.quotable) else 0
+    return 2 if (dup_refusals or cls_dups or cla_dups or not prov.quotable) else 0
 
 if __name__ == "__main__": sys.exit(main())

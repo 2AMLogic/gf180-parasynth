@@ -427,3 +427,41 @@ def test_publisher_refuses_a_build_whose_configuration_is_not_its_images(tmp_pat
         "image": image, "configuration": config, "source_sha256": expected}))
     with pytest.raises(ValueError, match="not a successful, current, selected"):
         publish.publish(tmp_path, tmp_path / "out")
+
+
+# ---- a DRC rule two rows name (#2332) ------------------------------------------
+def _drc_with(tmp_path, insert_before):
+    for p in FIXTURE.glob("*.rpt"):
+        shutil.copyfile(p, tmp_path / p.name)
+    p = tmp_path / "drc.rpt"
+    text = p.read_text()
+    assert text.count(insert_before) == 1, "the fixture's DPIP-1 row is where the control expects"
+    p.write_text(text.replace(insert_before, _DRC_ERROR_ROW + insert_before))
+    return tmp_path
+
+
+_DRC_ERROR_ROW = "| DPIP-1  | Error    | Input pipelining            | 0      |\n"
+
+
+def test_a_drc_table_naming_one_rule_twice_refuses_the_report(tmp_path):
+    """`drc` keyed the DRC summary rows by rule, blind, so of two rows under
+    one rule only the later was read and the earlier never mentioned. The
+    function's own checks do not see it: an Error row carrying no checks,
+    above the fixture's Warning row, leaves `sum(counts) == Checks found`
+    and no Error in the table. Measured on the unfixed tree: that report
+    passed with `drc == _BASELINE['drc']`, the Error row gone."""
+    with pytest.raises(ValueError, match=r"'DPIP-1'.*\b2\b"):
+        publish.inspect_reports(_drc_with(tmp_path, "| DPIP-1  | Warning  |"))
+
+
+def test_a_drc_table_with_each_rule_once_reads_as_before(tmp_path):
+    """Disjoint control: the committed report's table is unchanged, and a
+    repeated row is counted wherever it stands, not only above the original."""
+    for p in FIXTURE.glob("*.rpt"):
+        shutil.copyfile(p, tmp_path / p.name)
+    assert publish.inspect_reports(tmp_path)["drc"] == _BASELINE["drc"]
+    p = tmp_path / "drc.rpt"
+    text = p.read_text()
+    p.write_text(text.replace("| DPREG-4 | Warning  |", "| DPREG-4 | Warning  | DSP48E1_PregDynOpmodeZmuxP: | 0      |\n| DPREG-4 | Warning  |"))
+    with pytest.raises(ValueError, match=r"'DPREG-4'.*\b2\b"):
+        publish.inspect_reports(tmp_path)

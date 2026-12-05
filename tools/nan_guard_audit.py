@@ -1475,14 +1475,6 @@ AGGREGATE_VERDICTS: dict[tuple, tuple] = {
     ('tools/measure_saw_alias_after_2x.py', 'min', 'verdict', 'min(r["improvement_db"] for r in alias_rows)'):
         _v(UNREACHABLE,
            "the worst end of the same differences."),
-    ('tools/mono_artifact_probe.py', 'max', 'summarize', 'max(v)'):
-        _v(UNDETERMINED,
-           "the other end of the same tallies."),
-    ('tools/mono_artifact_probe.py', 'min', 'summarize', 'min(v)'):
-        _v(UNDETERMINED,
-           ("computed in process: the candidate-less-baseline differences of the probe's measurements "
-            "(`p[prop]`, L737-740) and of the intended level (L741-742), reported as each tally's "
-            "min.")),
     ('tools/mono_m1a_score.py', 'max', 'qualify_envelope_basis', 'max(abs(v - expected) for v in values)'):
         _v(UNDETERMINED,
            ("computed in process: `envelope_timing()`'s `release_t20_ms` off `lead.am.rms_envelope` "

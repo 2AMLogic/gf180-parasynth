@@ -82,13 +82,31 @@ def receipt_from(text: str) -> str | None:
     return None
 
 
+def _repeated_control_ids(controls: list) -> list[str]:
+    """A problem per control id the receipt lists more than once (#2237): `check`
+    summarises the controls by id, so of two carrying one id only the later
+    would be read -- and a forged receipt lists the caught one last. `check` runs
+    the JUDGED tree's own checker, which may predate #283's multiplicity
+    comparison and say VALID, so the guard does not lean on it. Each problem
+    names the id and its count."""
+    ids = [c.get("id") for c in controls]
+    return [f"control {i!r} is listed {ids.count(i)} times among the receipt's controls, and "
+            "check() summarises a control by id: only the later would be read"
+            for i in sorted({i for i in ids if ids.count(i) > 1}, key=str)]
+
+
 def check(tree: pathlib.Path, py: str, receipt: str | None) -> dict:
-    """Check a receipt with the judged tree's own checker (not this one's)."""
+    """Check a receipt with the judged tree's own checker (not this one's). A
+    receipt that lists one control id more than once is reported invalid with
+    that problem, as one with no receipt is: there is no one control to read."""
     if not receipt:
         return {"valid": False, "verdict": None, "problems": ["no receipt was written"]}
     r = subprocess.run([py, str(tree / "tools/trial.py"), "check-receipt", receipt],
                        cwd=tree, capture_output=True, text=True)
     rec = json.loads(pathlib.Path(receipt).read_text())
+    repeated = _repeated_control_ids(rec["controls"])
+    if repeated:
+        return {"valid": False, "verdict": None, "problems": repeated}
     return {"valid": r.returncode == 0, "check": r.stdout.strip().splitlines()[-3:],
             "verdict": rec["verdict"], "execution": rec["execution"]["status"],
             "reasons": rec["verdict_reasons"][:4],

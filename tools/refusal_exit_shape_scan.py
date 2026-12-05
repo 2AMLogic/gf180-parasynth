@@ -249,13 +249,13 @@ def _eval(test, env: _Env):
             return None
         return all(vals) if isinstance(test.op, ast.And) else any(vals)
     if isinstance(test, ast.Compare) and len(test.ops) == 1 and len(test.comparators) == 1 \
-            and isinstance(test.ops[0], (ast.Equal, ast.NotEqual, ast.Is, ast.IsNot)):
+            and isinstance(test.ops[0], (ast.Eq, ast.NotEq, ast.Is, ast.IsNot)):
         left = _int_of(test.left, env)
         right = _int_of(test.comparators[0], env)
         if left is None or right is None:
             return None
         same = left == right
-        return same if isinstance(test.ops[0], (ast.Equal, ast.Is)) else (not same)
+        return same if isinstance(test.ops[0], (ast.Eq, ast.Is)) else (not same)
     return None
 
 
@@ -716,17 +716,8 @@ def _entry(file, func, shape, count, owner, reason):
 
 # --- the issue's excluded sites: owned by other open issues (#1807's scope note)
 EXPECTED += [
-    _entry("tools/cymbal_m_origin.py", "main", "print-exit", 1,
-           "#1806 (same family as #1786; #1789 names the same line)",
-           "'the shared instrument's own controls do not pass': a precondition refusal exiting 1"),
     _entry("tools/cymbal_tone_knob.py", "_report", "print-exit", 1, "#1786",
            "'this instrument's own controls do not pass' behind one bool that also carries a measured disagreement"),
-    _entry("tools/cymbal_vca_clip.py", "main", "print-exit", 1, "#1769 (PR #1792)",
-           "'this instrument's own controls do not pass': a precondition refusal exiting 1"),
-    _entry("tools/cymbal_vca_drive.py", "main", "print-exit", 2,
-           "pinned also in tools/refusal_exit_census.py EXPECTED.sites_outside_set (#804)",
-           "the --require-source exit 1 is that tool's documented contract (argparse help, "
-           "docs/scorecard/cymbal-369/vca-drive/README.md)"),
 ]
 
 # --- found by this scanner on origin/main @ 03148399, NOT TRACED: #1841 owns
@@ -753,6 +744,10 @@ EXPECTED += [
            "no .py files under the root"),
     _entry("tools/probes/hihat/hh_probe.py", "derive_filters", "systemexit-str", 1, "#1841",
            "the formula does not reproduce the two already-stated filters"),
+    _entry("tools/probes/hihat/hh_probe.py", "out_dir", "systemexit-str", 2, "#1841",
+           "the output directory cannot be created, or is not writable"),
+    _entry("tools/nan_guard_audit.py", "py_sources", "systemexit-str", 2, "#1841",
+           "the revision to audit is not in the repo, or `git archive` of it failed"),
     _entry("tools/probes/trajectory_within_rate_drift.py", "load_old", "systemexit-str", 1, "#1841",
            "the merge-base estimator cannot be read from git"),
     _entry("tools/verify_voice_scoped.py", "parse_expect_first", "systemexit-str", 2, "#1841",
