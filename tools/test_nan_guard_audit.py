@@ -482,7 +482,10 @@ def test_the_committed_aggregate_table_is_complete_fresh_and_its_controls_exist(
     assert unparsed == []
     assert sites, "the search found nothing; it is not running"
     assert nga.aggregate_gaps(sites) == []
-    assert {v[0] for v in nga.AGGREGATE_VERDICTS.values()} == set(nga.VERDICTS)
+    # every verdict is one of the three words; since #2086 settled the 61, the third is
+    # not in use, and a UNDETERMINED entry coming back is a site whose injection was undone
+    used = {v[0] for v in nga.AGGREGATE_VERDICTS.values()}
+    assert used <= set(nga.VERDICTS) and used == {nga.REACHABLE, nga.UNREACHABLE}
     # the name filter's blind spot is a number on every run, never hidden
     assert any(s.named == "refuses" for s in sites)
     # a REACHABLE verdict either cites a control or says where its repair is
@@ -569,4 +572,164 @@ def test_the_aggregate_report_names_its_tree_the_filed_subtotal_and_what_it_does
     assert len(marked) == sum(1 for s in live if nga.AGGREGATE_VERDICTS[s.key][2])
     unmarked = [l for l in out.splitlines() if " REACHABLE  " in l]
     assert len(unmarked) == sum(1 for s in live if not nga.AGGREGATE_VERDICTS[s.key][2])
-    assert len(marked) + len(unmarked) == len(live) == 12
+    assert len(marked) + len(unmarked) == len(live) == 71      # 13 at #2014 + the 58 #2086 settled
+
+
+# ---------------------------------------------------------------------------
+# #2086: the coverage decision -- a registered producer the name filter misses
+# ---------------------------------------------------------------------------
+#
+# The name filter is the filed walk's and it is blind to a function that
+# refuses under a name like `measured_energies`. The control for the registry
+# is the input that defeats that blindness: a NaN-blind `max()` injected into
+# an UN-NAMED function must turn `--aggregates --check` red once the function
+# is registered, and must stay invisible while it is not -- so the control
+# shows both the blind spot and what closes it, through the production audit.
+
+#: A registered producer whose name matches neither the verdict regex nor its
+#: widening, refuses, and holds ONE eligible aggregate with a verdict.
+PRODUCER = '''def level_floor(rows):
+    if not rows:
+        raise Refused("no rows")
+    worst = max(abs(r["err"]) for r in rows)
+    return worst
+'''
+KEY_FLOOR = ("tools/producer.py", "max", "level_floor", 'max(abs(r["err"]) for r in rows)')
+#: One eligible aggregate nobody has triaged: a first-argument population.
+INJECTED = '    span = max(r["span"] for r in rows)\n'
+
+
+def _tree(root: pathlib.Path, body: str):
+    (root / "tools").mkdir(parents=True, exist_ok=True)
+    (root / "tools" / "producer.py").write_text(body)
+    return root
+
+
+def _run_gate(root, registry, capsys, table=None) -> tuple[int, str]:
+    """`aggregates_main(True, ...)` -- the function the CLI's `--aggregates
+    --check` runs -- against a synthetic tree, with the registry and the
+    verdict table the test wants."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(nga, "AGGREGATE_REGISTRY", registry)
+        mp.setattr(nga, "AGGREGATE_VERDICTS",
+                   {KEY_FLOOR: nga._v(nga.REACHABLE, "why")} if table is None else table)
+        code = nga.aggregates_main(True, None, root=root)
+    return code, capsys.readouterr().out
+
+
+def test_a_registered_unnamed_producer_is_gated_and_its_injection_is_red(tmp_path, capsys, monkeypatch):
+    """CONTROL (#2086, verification rule 8). Through `aggregates_main`, the
+    function the CLI runs: with the producer registered, a second eligible
+    aggregate injected into it is named as UNTRIAGED and the gate exits 1;
+    with the clean body restored it exits 0."""
+    assert nga.AGGREGATE_NAME.search("level_floor") is None      # the filter misses this name
+    registered = (("tools/producer.py", "level_floor", "why"),)
+    clean = _tree(tmp_path, PRODUCER)
+    code, out = _run_gate(clean, registered, capsys)
+    assert code == 0 and "OK       every in-scope site has a verdict" in out
+    line = PRODUCER.index("    return worst")
+    injected = _tree(tmp_path / "injected", PRODUCER[:line] + INJECTED + PRODUCER[line:])
+    code, out = _run_gate(injected, registered, capsys)
+    assert code == 1
+    gaps = [l for l in out.splitlines() if l.startswith("GAP")]
+    assert gaps == ["GAP      UNTRIAGED tools/producer.py:5 [max] level_floor: "
+                    'max(r["span"] for r in rows)']
+    assert "1 gap(s) against tools/nan_guard_audit.py::AGGREGATE_VERDICTS" in out
+    restored = _tree(tmp_path / "restored", PRODUCER)
+    code, out = _run_gate(restored, registered, capsys)
+    assert code == 0, out[-400:]
+
+
+def test_the_same_injection_is_invisible_while_the_producer_is_unregistered(tmp_path, capsys):
+    """The blind half of the control, so the red above is not read as the gate
+    being general: with no registry entry the injected producer is a function
+    that refuses under an un-matched name, and the gate passes it -- counted
+    under NOT GATED, never triaged. This is policy (2)'s cost, as a test."""
+    line = PRODUCER.index("    return worst")
+    injected = _tree(tmp_path, PRODUCER[:line] + INJECTED + PRODUCER[line:])
+    code, out = _run_gate(injected, (), capsys, table={})
+    assert code == 0, out[-400:]
+    assert "NOT GATED (2)" in out and "tools/producer.py:level_floor" in out
+    assert "GAP" not in out
+    # and a verdict written for a site the walk no longer visits is itself a gap:
+    # the registry and the table cannot silently disagree
+    code, out = _run_gate(injected, (), capsys)
+    assert code == 1 and sum(1 for l in out.splitlines() if l.startswith("GAP      STALE")) == 1
+    assert "GAP      UNTRIAGED" not in out
+
+
+def test_the_two_registered_feeders_are_what_gates_their_sites(monkeypatch):
+    """On this tree: each #2086 registry entry is load-bearing. Removing it
+    moves the function's site out of scope, and the gate says so as a STALE
+    verdict rather than passing silently."""
+    sites, _ = nga.aggregate_sites(nga.py_sources(roots=nga.AGGREGATE_ROOTS))
+    for path, func, _why in nga.AGGREGATE_REGISTRY:
+        if (path, func) not in {("tools/cymbal_m_origin.py", "measured_energies"),
+                                ("tools/werner_fig9.py", "truncation_control")}:
+            continue
+        mine = [s for s in sites if s.func == func and s.path == path]
+        assert mine and all(s.named == "registered" for s in mine), (path, func)
+        without = tuple(e for e in nga.AGGREGATE_REGISTRY if (e[0], e[1]) != (path, func))
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(nga, "AGGREGATE_REGISTRY", without)
+            sites2, _ = nga.aggregate_sites(nga.py_sources(roots=nga.AGGREGATE_ROOTS))
+            assert [s.named for s in sites2 if s.func == func and s.path == path] == ["refuses"]
+            gaps = nga.aggregate_gaps(sites2)
+        assert sum(1 for g in gaps if g.startswith("STALE") and str(mine[0].key) in g) == 1
+
+
+def test_policy_counts_read_both_policies_off_one_walk():
+    """The decision's denominators: discovered, eligible by the filed test, and
+    un-gated under each policy, from `aggregate_sites` itself with every
+    function visited -- so the count cannot drift from what the gate sees."""
+    src = {"tools/agg.py": AGG_TOOL}
+    c = nga.policy_counts(src)
+    kinds = {s.func: s.named for s in nga.aggregate_sites(src, every_function=True)[0]}
+    assert kinds["_helper"] == "neither" and kinds["tally"] == "neither"
+    # `outer` is counted with `verify`'s call as well as `verify` being visited
+    # on its own: the shared walk (`vacuous_guard_audit._own_nodes`) descends
+    # one level into a nested def. Pre-existing, and the same for the gate.
+    assert kinds["outer"] == "neither" and kinds["outer.verify"] == "name"
+    assert c["discovered"] == 11 + 4            # the fixture's 11 + four the default walk skips
+    assert c["name"] == 10 and c["registered"] == 0
+    assert c["refuses"] == 1 and c["refuses_functions"] == 1 and c["neither"] == 4
+    assert c["neither_functions"] == 3          # _helper, tally, outer
+    p2, p1 = (lbl for lbl, _k in nga.POLICIES)
+    assert c["gated"][p2] == 10 and c["ungated"][p2] == 5
+    assert c["gated"][p1] == 11 and c["ungated"][p1] == 4
+    assert c["untriaged_under_1"] == 1
+    assert c["eligible"] == sum(s.filed for s in nga.aggregate_sites(src, every_function=True)[0])
+    # registration moves a function from (1)'s extra column into (2)'s gated column
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(nga, "AGGREGATE_REGISTRY", (("tools/agg.py", "quiet_level", "why"),))
+        c2 = nga.policy_counts(src)
+    assert c2["gated"][p2] == 11 and c2["refuses"] == 0 and c2["untriaged_under_1"] == 0
+    assert c2["gated"][p1] == 11 and c2["discovered"] == c["discovered"]
+
+
+def test_model_and_fpga_are_scanned_by_the_standing_report_with_the_gates_exclusions(capsys):
+    """`model/` and `fpga/` are walked and counted on every run, with tests and
+    tools/probes/ excluded as the gate excludes them, and are not gated: the
+    report says how many name-matched sites each holds, which is the triage
+    backlog that gating them would create."""
+    for r in nga.AGGREGATE_SCAN_ROOTS:
+        assert r not in nga.AGGREGATE_ROOTS
+        c = nga.policy_counts(nga.py_sources(None, nga.ROOT, (r,)), (r,))
+        assert c["discovered"] > 0 and c["unparsed"] == []
+        live = [s for s in nga.py_sources(None, nga.ROOT, (r,)) if s]
+        assert c["files"] <= len(live)
+        assert c["gated"][nga.POLICIES[0][0]] == c["name"] + c["registered"]
+    assert nga.aggregates_main(False, None) == 0
+    out = capsys.readouterr().out
+    block = out.split("COVERAGE DECISION (#2086)", 1)[1]
+    assert "(2) named for a verdict or registered -- IN FORCE" in block
+    assert "(1) every function that refuses" in block
+    assert "UNTRIAGED -- the gate would go red on every one" in block
+    for r in nga.AGGREGATE_SCAN_ROOTS:
+        assert f"{r}/ (scanned, not gated):" in block and f"{r}: " in block
+    # tests and probes are excluded from every count, as from the gate
+    every = nga.aggregate_sites(nga.py_sources(roots=nga.AGGREGATE_ROOTS), every_function=True)[0]
+    assert any(s.is_test or s.in_probes for s in every)          # they are there to be excluded
+    c = nga.policy_counts(nga.py_sources(roots=nga.AGGREGATE_ROOTS))
+    assert c["discovered"] == sum(1 for s in every if not (s.is_test or s.in_probes))
+    assert c["discovered"] == sum(c[k] for k in ("name", "registered", "refuses", "neither"))

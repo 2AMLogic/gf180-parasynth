@@ -151,6 +151,47 @@ def test_measured_energies_refuses_a_result_whose_controls_did_not_pass():
         mo.measured_energies({"windows": {}})
 
 
+def _nan_in(band: str, label: str = "CY0010", window: str = "2.0s") -> dict:
+    """The committed result with ONE band energy replaced by a NaN, as a
+    `json.loads` of a file carrying the `NaN` literal would hand it over.
+    `label` is an 808 setting under `fischer`, or `shipped` / `candidate`."""
+    r = json.loads(RESULT.read_text())
+    w = r["windows"][window]
+    row = w["fischer"][label] if label.startswith("CY") else w[label]
+    row["bands"][band]["energy_j"] = math.nan
+    return r
+
+
+@pytest.mark.parametrize("label,band", [
+    ("CY0010", "M"), ("CY0010", "Mn"), ("CY0010", "Ln"),   # first, middle, last of e.values()
+    ("shipped", "M"), ("candidate", "Ln"),
+])
+def test_measured_energies_refuses_a_non_finite_band_energy_before_min_drops_it(label, band):
+    """CONTROL for the NaN-blind min() at the eligibility floor (#2086). The
+    result file is read with `json.loads`, which admits a `NaN` literal; the
+    floor `min(e.values()) <= 0` drops a NaN that is not its first argument and
+    is False for one that is, so the row passed either way. Measured without
+    the guard on the committed file (2.0 s window): a NaN in CY0010's M energy
+    left the row in with `M_re_Ln = nan`, and `gap()` reported the headline as
+    `nan` dB with 19 of 20 settings above the bound -- the 808 silently gone
+    from the count. A NaN in `shipped` reached the printed `ours:` line. With
+    the guard each is REFUSED, naming the window, the setting and the band."""
+    if not RESULT.is_file():
+        pytest.skip(f"{RESULT} is not present")
+    clean = json.loads(RESULT.read_text())
+    before = mo.gap(clean)["bands"]["M"]
+    assert math.isfinite(before["gap_median_db"]) and before["n_808_above_bound"] == 20
+    r = _nan_in(band, label)
+    row = r["windows"]["2.0s"]["fischer"][label] if label.startswith("CY") else r["windows"]["2.0s"][label]
+    assert math.isnan(row["bands"][band]["energy_j"])
+    with pytest.raises(mo.Refused, match=rf"2\.0s/{label}: a band energy is not a finite number.*{band}=nan"):
+        mo.measured_energies(r)
+    with pytest.raises(mo.Refused):
+        mo.gap(r)
+    # the finite baseline is untouched by the guard: same numbers as before it
+    assert mo.gap(json.loads(RESULT.read_text()))["bands"]["M"] == before
+
+
 # --------------------------------------------------------------------------
 # the attack smoother is load-bearing, not decoration
 # --------------------------------------------------------------------------
