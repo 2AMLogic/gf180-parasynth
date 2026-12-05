@@ -381,3 +381,34 @@ def test_an_unrelated_error_at_the_same_boundary_is_an_execution_error(
     assert "REFUSED" not in out.err, \
         "an execution error must not be relabelled a refusal"
     _nothing_written(results)
+
+
+def test_a_substituted_paths_refusal_under_another_class_name_is_refused_naming_the_path(
+        tmp_path, monkeypatch, capsys):
+    """#2171, through the CLI that substitutes a path. The RTL path refusing in
+    `curve()` with a `refusal.Refused` subclass that is not NAMED `Refused`:
+    `run_filter_case` recognised a substituted path's refusal by that name and
+    let this one leave as its own class. The exit was already REFUSED (2),
+    because `main` catches the family (#1643); what was lost is the relabel
+    that names the path's engine."""
+    import numpy as np
+
+    class ToleranceUncited(refusal.Refused):
+        pass
+
+    class _Path(_RtlPathStandIn):
+        def curve(self, freqs, cut_hz, res, amp):
+            raise ToleranceUncited("<control> no tolerance is cited for the probe")
+
+    freqs = np.geomspace(100.0, 8000.0, 24)
+    clip = (freqs, np.zeros(len(freqs)), {"sha256": "0" * 64, "rig": None})
+    monkeypatch.setattr(rc, "load_filter_reference", lambda clip_id, inject="": clip)
+    monkeypatch.setattr(rc, "dut_probe_grid", lambda meta: freqs)
+    monkeypatch.setattr(rtlpath, "RtlFilterChainPath", lambda **kw: _Path())
+    _stale_base_fixed(monkeypatch)
+    code, results = _run(tmp_path, "--no-audio")
+    out = capsys.readouterr()
+    assert code == exit_contract.REFUSED, (code, out.out[-400:], out.err[-400:])
+    assert _refused_line(out) == (f"{REFUSED_PREFIX}F1 {rtlpath.ENGINE} filter path: "
+                                  "<control> no tolerance is cited for the probe")
+    _nothing_written(results)
