@@ -32,6 +32,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -2628,6 +2629,55 @@ def test_a_refusal_from_the_write_path_ends_the_batch_by_design(tmp_path, monkey
     with pytest.raises(rc.Refused):
         rc.main(["--batch", "First 32", "--results", str(tmp_path)])
     assert len(ran) == 1
+
+
+def _cases_csv_holding_first_row(tmp_path, times):
+    """A private cases.csv: the committed rows with the first held `times` times
+    in all (the copies after the original), and the committed first case id."""
+    import csv
+    with open(rc.CASES_CSV) as fh:
+        rows = list(csv.DictReader(fh))
+    rows += [dict(rows[0]) for _ in range(times - 1)]
+    p = tmp_path / "cases.csv"
+    with open(p, "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+    return p, rows[0]["case_id"]
+
+
+@pytest.mark.parametrize("times", [2, 3])
+def test_main_refuses_a_case_id_cases_csv_holds_twice_or_more(tmp_path, monkeypatch, capsys, times):
+    """#2222. `main` keyed `load_cases()` by case_id blind, so of n rows of one id
+    only the later was selected and run, and the earlier rows never seen;
+    cases.csv is read by a bare `csv.DictReader`, with no validator ahead of
+    that. REFUSED (2), naming the id and its count, and no case is reached."""
+    csv_path, cid = _cases_csv_holding_first_row(tmp_path, times)
+    ran = []
+    monkeypatch.setattr(rc, "CASES_CSV", csv_path)
+    monkeypatch.setattr(rc, "base_check", lambda allow_stale: {"checked": False, "why": "t"})
+    monkeypatch.setattr(rc, "run_case", lambda c, *a, **k: ran.append(c["case_id"]) or {})
+    monkeypatch.setattr(rc, "verdict_of", lambda c, res: ("no verdict", None, ""))
+    monkeypatch.setattr(rc, "plan_for", lambda cid: "drum")
+    assert rc.main([cid, "--dry-run", "--no-audio", "--results", str(tmp_path / "out")]) == 2
+    out = capsys.readouterr()
+    assert ran == []
+    assert re.search(rf"REFUSED: cases.csv holds case {cid!r} {times} times", out.err), out.err
+
+
+def test_main_runs_over_a_cases_csv_whose_ids_are_distinct(tmp_path, monkeypatch, capsys):
+    """Disjoint control: the committed table, whose 100 ids are distinct, still
+    reaches the case -- the guard above refuses the repeat, not the table."""
+    csv_path, cid = _cases_csv_holding_first_row(tmp_path, 1)
+    ran = []
+    monkeypatch.setattr(rc, "CASES_CSV", csv_path)
+    monkeypatch.setattr(rc, "base_check", lambda allow_stale: {"checked": False, "why": "t"})
+    monkeypatch.setattr(rc, "run_case", lambda c, *a, **k: ran.append(c["case_id"]) or {})
+    monkeypatch.setattr(rc, "verdict_of", lambda c, res: ("no verdict", None, ""))
+    monkeypatch.setattr(rc, "plan_for", lambda cid: "drum")
+    rc.main([cid, "--dry-run", "--no-audio", "--results", str(tmp_path / "out")])
+    out = capsys.readouterr()
+    assert ran == [cid] and "cases.csv holds case" not in out.err, out.err
 
 
 # --- #720: a flag or a string is not a measurement ---------------------------
