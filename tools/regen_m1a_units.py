@@ -12,7 +12,10 @@ re-render through the plugin host or pick up changed DSP by accident.
 
 Every numeric field must be unchanged; only the label and the provenance
 that names this run may differ. The script exits nonzero without writing
-if any number moved.
+if any number moved. Those two gates are comparisons that RAN and
+disagreed -- exit 1 (FAIL, a RESULT) -- and are never labelled REFUSED,
+which tools/exit_contract.py reserves for a precondition that was not met;
+the one precondition here, a reanalysis that cannot run, is REFUSED (2).
 """
 from __future__ import annotations
 
@@ -87,7 +90,8 @@ def main() -> int:
     # quote. Event-level diagnostics are reanalysis of the same cached
     # audio on this numpy/scipy build; last-ulp drift there is expected and
     # bounded at 1e-9 relative (measured: 5.5e-13 across the 160 moved
-    # leaves). Anything else moved at all is a refusal, no write.
+    # leaves). Anything else moved at all is a FAIL (exit 1: the reanalysis
+    # ran and disagreed), no write.
     old_n, new_n = numeric(old), numeric(new)
     exact_zones = (".metrics.", ".properties.")
     # scoring-layer stamps: absent from raw run() output BY SHAPE, restored
@@ -109,7 +113,7 @@ def main() -> int:
         else:
             fp.append((k, a, b))
     if hard:
-        print("regen_m1a_units: REFUSED -- published numbers moved "
+        print("regen_m1a_units: FAIL -- published numbers moved "
               f"({len(hard)}):", file=sys.stderr)
         for k, a, b in sorted(hard)[:20]:
             print(f"  {k}: {a} -> {b}", file=sys.stderr)
@@ -118,7 +122,7 @@ def main() -> int:
     # The cached-audio path must be BYTE-IDENTICAL: the rewritten WAV is the
     # cached pcm, so its hash must equal the published one.
     if keep_audio_check(new, old):
-        print("regen_m1a_units: REFUSED -- reanalysed audio hash differs from "
+        print("regen_m1a_units: FAIL -- reanalysed audio hash differs from "
               "the published one", file=sys.stderr)
         return 1
 

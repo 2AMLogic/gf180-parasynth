@@ -59,7 +59,8 @@ LO247, HI247 = (0xC00000, 0xC80000, 0xD00000), (0xFF0000, 0xF80000, 0xF00000)
 def load_bench(root: str):
     path = os.path.join(root, "rtl-sketch", "verify_deadline.py")
     if not os.path.exists(path):
-        raise SystemExit(f"probe_247: REFUSED -- no verify_deadline.py under {root}")
+        print(f"probe_247: REFUSED -- no verify_deadline.py under {root}", file=sys.stderr)
+        raise SystemExit(2)
     sys.path[:0] = [os.path.join(root, d) for d in ("rtl-sketch", "model", "audition", "fpga", "tools")]
     spec = importlib.util.spec_from_file_location("verify_deadline", path)
     vd = importlib.util.module_from_spec(spec)

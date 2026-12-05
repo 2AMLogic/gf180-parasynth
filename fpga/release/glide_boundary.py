@@ -242,7 +242,9 @@ def wrapper_capture(case, prefix):
     rows = uh.plan_show(cmds)
     verdict = uh.preflight(rows)
     if verdict["verdict"] != "FEASIBLE":
-        raise SystemExit(f"glide_boundary: REFUSED -- {case} is not deliverable: {verdict['reason']}")
+        print(f"glide_boundary: REFUSED -- {case} is not deliverable: {verdict['reason']}",
+              file=sys.stderr)
+        raise SystemExit(2)
     uh.write_capture(prefix, rows, origin=0)
     return prefix
 

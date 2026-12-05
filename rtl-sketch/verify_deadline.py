@@ -38,7 +38,9 @@ VERDICT, from checked facts only:
   REFUSED (2) the apparatus could not establish the result: the simulation did
              not run, the monitor file is missing or short, the scenario did
              not reach what it claims to cover (e.g. three active 2x saws with
-             the gate on), or `go` was not at synth_top's GO_CYCLE
+             the gate on), `go` was not at synth_top's GO_CYCLE, or a --mutant
+             could not be generated (an unknown kind, or an anchor in
+             voice_dp.v that no longer occurs exactly once)
 
   --expect-fail  exit 0 only if the verdict is FAIL *for a deadline reason*
                  (a miss / overrun), never for an I2S mismatch alone
@@ -116,12 +118,14 @@ MUTANTS = {
 def make_mutant(spec: str, outdir: str) -> str:
     kind, _, arg = spec.partition(":")
     if kind not in MUTANTS:
-        raise SystemExit(f"verify_deadline: REFUSED -- unknown mutant {kind!r}")
+        print(f"verify_deadline: REFUSED -- unknown mutant {kind!r}", file=sys.stderr)
+        raise SystemExit(2)
     src = open(os.path.join(HERE, "voice_dp.v")).read()
     for anchor, insert in MUTANTS[kind]:
         if src.count(anchor) != 1:
-            raise SystemExit(f"verify_deadline: REFUSED -- mutant {kind} anchor occurs "
-                             f"{src.count(anchor)} times in voice_dp.v: {anchor.strip()!r}")
+            print(f"verify_deadline: REFUSED -- mutant {kind} anchor occurs "
+                  f"{src.count(anchor)} times in voice_dp.v: {anchor.strip()!r}", file=sys.stderr)
+            raise SystemExit(2)
         if kind == "late" and anchor.strip() == "S_OUT2: begin":
             src = src.replace(anchor, f"                S_OUT2: if (late_cnt != 9'd{int(arg)}) "
                                       f"late_cnt <= late_cnt + 9'd1; else begin   // MUTANT late\n")
