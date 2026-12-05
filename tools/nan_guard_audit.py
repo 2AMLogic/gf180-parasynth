@@ -906,10 +906,15 @@ def sites_main(gate: bool, ref: str | None, root: pathlib.Path = ROOT) -> int:
     sites, untokenised = comparison_sites(sources)
     scoped = [s for s in sites if s.in_scope]
     by_verdict = {v: 0 for v in VERDICTS}
+    untriaged = 0
     files_with_call = {path for path, src in sources.items()
                        if any(k in src for k in FINITENESS_NAMES)}
     for s in scoped:
-        by_verdict[SITE_VERDICTS[s.key][0]] += 1
+        verdict = SITE_VERDICTS.get(s.key)
+        if verdict is None:
+            untriaged += 1
+        else:
+            by_verdict[verdict[0]] += 1
     a = [s for s in sites if s.shape == "A"]
     print(f"NaN-blind comparison sites, read from {tree_label(ref, root)}")
     behind = _git(root, "rev-list", "--count", "HEAD..origin/main")
@@ -924,7 +929,11 @@ def sites_main(gate: bool, ref: str | None, root: pathlib.Path = ROOT) -> int:
     print(f"  in scope (non-test, outside tools/probes/): {len(scoped)} sites in "
           f"{len({s.path for s in scoped})} files = {n_yes} in files with a finiteness call "
           f"somewhere + {n_no} in files with none")
+    # A site with no entry is counted where it can be seen, not subscripted into
+    # a KeyError before the report gets to name it (#2358). The bucket is only
+    # printed when it is non-empty, so a triaged tree's line is what it was.
     print("  verdicts: " + ", ".join(f"{by_verdict[v]} {v}" for v in VERDICTS)
+          + (f", {untriaged} <no verdict>" if untriaged else "")
           + f"   table: {len(SITE_VERDICTS)} entries")
     for s in scoped:
         verdict, why, control = SITE_VERDICTS.get(s.key, ("<no verdict>", "", None))
