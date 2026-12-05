@@ -7,6 +7,7 @@ exercise the voice only to show the controls turn the probe red.
 """
 from __future__ import annotations
 
+import functools
 import gzip
 import json
 import math
@@ -118,6 +119,47 @@ def test_oversampled_stage_counts_supra_band_separately():
 def test_silence_is_refused_not_scored():
     with pytest.raises(p.Refused, match="silent"):
         p.split_spectrum(np.zeros(N), SR, F0)
+
+
+def test_constant_offset_is_refused_not_scored():
+    """The stuck-DC ladder output (#2202): -12 LSB at every sample, AC rms 0.
+    Its level, -68.7 dBFS, is pure offset and cleared the silence gate, and the
+    mean-removed spectrum behind it was empty: every band on the -300 dBFS
+    floor, unwanted relative to intended 0.00 dB -- a note with no unwanted
+    energy at all."""
+    x = np.full(N, -12.0 / 32768.0)
+    with pytest.raises(p.Refused, match="no AC energy"):
+        p.split_spectrum(x, SR, F0)
+
+
+def test_offset_plus_sub_floor_ac_is_refused():
+    """An above-floor offset carrying AC under the floor: still nothing to score."""
+    x = np.full(N, 0.5) + 1e-6 * np.sin(2 * math.pi * 1000.0 * T)      # AC -93 dBFS
+    with pytest.raises(p.Refused, match="no AC energy"):
+        p.split_spectrum(x, SR, F0)
+
+
+def test_offset_plus_note_measures_as_the_note():
+    """Injected-bug control: the guard is not 'any DC refuses'. A large offset
+    on the saw leaves every split where the saw's was -- mean removal takes the
+    offset out before the FFT -- while level_dbfs, which includes the offset,
+    rises to it."""
+    clean = p.split_spectrum(bl_saw(F0), SR, F0)
+    r = p.split_spectrum(bl_saw(F0) + 0.5, SR, F0)
+    for key in ("intended_dbfs", "unwanted_dbfs", "unwanted_rel_db"):
+        assert r[key] == pytest.approx(clean[key], abs=0.02)
+    assert r["level_dbfs"] == pytest.approx(db(0.25 + analytic_saw_power(F0)), abs=0.02)
+    assert r["level_dbfs"] > clean["level_dbfs"] + 3.0            # the offset is IN level_dbfs
+
+
+def test_ac_with_no_harmonic_energy_is_refused():
+    """The input that gets past the AC gate: wobble over the floor with none of
+    it at the harmonics (the archived n120/c400 rows at q 0.9, drive 1.6 held
+    intended -112 dBFS beside unwanted -80 dBFS). With no note to measure
+    against, the relative numbers have no meaning."""
+    tone = math.sqrt(2) * 10 ** (-80 / 20) * np.sin(2 * math.pi * 0.5 * F0 * T)   # between harmonics
+    with pytest.raises(p.Refused, match="no harmonic energy"):
+        p.split_spectrum(0.5 + tone, SR, F0)
 
 
 def test_unresolvable_low_note_is_refused():
@@ -249,6 +291,63 @@ def test_a_control_moved_the_wrong_way_is_not_caught():
     assert not p._moved_way("image_dbfs", -60.0, -60.5, +1)        # inside MOVE_DB
     assert p._moved_way("output_rail_samples", 0, 5, +1)
     assert not p._moved_way("output_rail_samples", 5, 0, +1)
+
+
+# ---- the voice: a stuck-DC ladder output (#2202) --------------------------------
+STUCK_DC = dict(cutoff=(40, 40), drive=0.75)      # note 84: ladder_out_96k is -12 LSB throughout
+
+
+@functools.cache
+def stuck_dc_row() -> dict:
+    """The issue's one-liner: measure_point("r1", 84, held_patch(cutoff=(40, 40), drive=0.75))."""
+    return p.measure_point("r1", 84, p.held_patch(**STUCK_DC))
+
+
+def test_stuck_dc_ladder_output_fails_activity_not_measures():
+    """Before the fix this row was MEASURED with every spectral number of the
+    ladder, decimated-ladder and output stages on the -300 dBFS floor."""
+    row = stuck_dc_row()
+    assert row["verdict"] == "FAIL-ACTIVITY" and row["stages"] == {}
+    a = row["activity"]
+    assert a["ok"] is False
+    assert a["output_level_dbfs"] == pytest.approx(-74.746, abs=0.01)       # -6 LSB: offset
+    assert a["output_ac_dbfs"] < p.SILENT_DBFS
+    assert "no AC energy" in row["reason"]
+
+
+def test_stuck_dc_refuses_at_the_ladder_and_nowhere_upstream():
+    """Where the AC disappears. The stage arrays are the render's own, so this
+    is split_spectrum's gate on what the voice really produced."""
+    r = p.render_held("r1", 84, p.held_patch(**STUCK_DC))
+    for name in ("ladder_out_96k", "ladder_out", "output"):
+        x, sr, band = r["stages"][name]
+        with pytest.raises(p.Refused, match="no AC energy"):
+            p.split_spectrum(x, sr, r["f0"], band_hz=band)
+    for name in ("oscillator", "mixer", "ladder_in_96k"):
+        x, sr, band = r["stages"][name]
+        p.split_spectrum(x, sr, r["f0"], band_hz=band)
+
+
+def test_stuck_dc_row_is_no_measurement_to_its_readers():
+    """#1628: the readers that index a row must refuse it, not read a number."""
+    row = stuck_dc_row()
+    assert p._output_status(row) == "FAIL-ACTIVITY"
+    with pytest.raises(p.Refused, match="no AC energy"):
+        p.require_measured(row, "output", ("unwanted_dbfs",), "where")
+    line = p._sweep_refusal_line([row])
+    assert line.startswith("REFUSED: 1 of 1 rows holds no output number") and "no AC energy" in line
+
+
+def test_non_finite_output_is_refused_at_the_activity_gate(monkeypatch):
+    """#134 class: `nan < floor` is False, so a NaN output level used to pass
+    the activity gate (ok=True) and write junk before a later stage refused."""
+    monkeypatch.setattr(p, "_apply_output_injection",
+                        lambda inject, x, f0: np.full_like(x, np.nan))
+    row = p.measure_point("r1", 84, p.held_patch(**STUCK_DC))
+    assert row["verdict"] == "FAIL-ACTIVITY"
+    assert row["activity"]["ok"] is False and row["stages"] == {}
+    assert p._activity_reason(float("nan"), 0.0) is not None
+    assert p._activity_reason(0.0, float("nan")) is not None
 
 
 # ---- exit status: a row that holds no output number is no verdict (#1770) ----
