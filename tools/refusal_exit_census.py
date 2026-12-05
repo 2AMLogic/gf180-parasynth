@@ -205,6 +205,7 @@ REFUSAL_CLASSES = frozenset({
     "MidiPortRefused", "ControlRefused", "StaleBase",
     "Infeasible", "CalibrationError",
     "Refusal", "ToleranceUncited",
+    "Unverified", "RegistryError",
 })
 
 # WRONG BEFORE IT WAS RIGHT, recorded because the first table this tool printed
@@ -230,12 +231,16 @@ REFUSAL_CLASSES = frozenset({
 # class is named HERE so the pass stops asking for it, with its reason
 # written above its entry the way sites_outside_set entries are.
 #
-# EMPTY.  Keyed on the finding, (file, class name), never on the bare name:
+# Keyed on the finding, (file, class name), never on the bare name:
 # a bare-name entry would also hide a real subclass of that name in every
 # other file, which is the silence the pass exists to prevent.  The handler
 # pass reads names, so a homonym's handlers stay uncounted either way; this
 # constant only records that the omission is a decision.
-EXCLUDED_HOMONYMS: frozenset[tuple[str, str]] = frozenset()
+EXCLUDED_HOMONYMS: frozenset[tuple[str, str]] = frozenset({
+    # Homonym of tools/check_f1_rtl_record.py:48 `class Rejected(RuntimeError)`
+    # (a verdict whose exit 1 is intentional — see the block above).
+    ("fpga/release/qualified_domain.py", "Rejected"),
+})
 
 
 class Refused(refusal.Refused, Exception):

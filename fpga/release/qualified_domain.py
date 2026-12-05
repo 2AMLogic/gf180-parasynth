@@ -55,7 +55,11 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 for _p in (os.path.join(ROOT, "model"), os.path.join(ROOT, "audition")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+_REFUSAL_TOOLS = os.path.join(ROOT, "tools")
+if _REFUSAL_TOOLS not in sys.path:
+    sys.path.append(_REFUSAL_TOOLS)
 
+import refusal                                 # noqa: E402
 import voice_fx as vf                          # noqa: E402
 from dsp import SR, note_hz, phase_inc         # noqa: E402
 
@@ -93,9 +97,13 @@ RULES = ("INC_WIDTH", "INC_RANGE", "GLIDE_SOURCE", "GLIDE_247", "MOD_EXCURSION",
          "WAVES", "CALIBRATION_RESONANCE", "PULSE2X", "ROUTE_DRUMFILTER", "NOT_IN_IMAGE")
 
 
-class Rejected(ValueError):
-    """A write, patch or note outside the qualified domain. `rule` is one of
-    RULES; `index` the offending write's position (or None)."""
+class Rejected(refusal.Refused, ValueError):
+    """A write, patch or note outside the qualified domain -- a REFUSAL, on
+    `refusal.Refused` so an `except refusal.Refused` boundary catches it by
+    class (#2311; as a bare ValueError it escaped four entry points as an
+    exit-1 traceback, #2292). `ValueError` stays a base so every `except
+    ValueError` consumer keeps working. `rule` is one of RULES; `index` the
+    offending write's position (or None)."""
 
     def __init__(self, rule: str, message: str, index: int | None = None):
         assert rule in RULES, rule

@@ -78,6 +78,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import capture_commands                                        # noqa: E402
 import provenance                                              # noqa: E402
+import refusal                                                 # noqa: E402
 import run_all                                                 # noqa: E402
 import trial_env                                               # noqa: E402
 
@@ -126,8 +127,11 @@ FORBIDDEN_KEYS = {"cmd", "command", "covers", "verifier", "state", "result", "st
 
 
 # ---- registry ---------------------------------------------------------------
-class RegistryError(ValueError):
-    pass
+class RegistryError(refusal.Refused, ValueError):
+    """A registry or trial request the tool cannot bind -- malformed JSON,
+    a missing key, an unknown trial or mode: a REFUSAL (`main` prints REFUSED
+    and exits 2), on `refusal.Refused` so a base handler catches it by class
+    (#2311); `ValueError` stays a base, so nothing that caught it as one stops."""
 
 
 def _walk_keys(obj, where=""):

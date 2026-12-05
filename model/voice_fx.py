@@ -81,11 +81,15 @@ import math
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "audition"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_REFUSAL_TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools")
+if _REFUSAL_TOOLS not in sys.path:
+    sys.path.append(_REFUSAL_TOOLS)
 import numpy as np
 import dsp
 from dsp import SR, PHASE_BITS, PHASE_MASK, note_hz, phase_inc
 import fixed
 from fixed import LadderFx, sat, shl, usat
+import refusal  # noqa: E402
 
 CYCLE = 1 << PHASE_BITS
 ENV_BITS = 24
@@ -127,9 +131,11 @@ FILTER_CALIBRATIONS = {
 }
 
 
-class CalibrationError(ValueError):
+class CalibrationError(refusal.Refused, ValueError):
     """An unknown calibration, or one whose words cannot be carried by the
-    register: REFUSED, never clamped or silently replaced by the default."""
+    register: REFUSED, never clamped or silently replaced by the default. On
+    `refusal.Refused` (#2311) so a base handler catches it by class;
+    `ValueError` stays a base for its `except ValueError` consumers."""
 
 
 def filter_calibration(name: str) -> dict:
