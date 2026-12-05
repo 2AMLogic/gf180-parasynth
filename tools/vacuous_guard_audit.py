@@ -105,6 +105,10 @@ BOUNDARIES = (
      "rule-bind takes max() over the gaps and the bounds, and max() drops a "
      "NaN that is not its first argument, so the property passed on an "
      "understated widest bound"),
+    ("tools/check_attested_hashes.py", "check_tree", ("not pathed",), "#1998",
+     "an inventory with no file list and an envelope with no pathed check "
+     "attest nothing between them, and the loop that counts recomputed files "
+     "never runs, so the success line read as a pass over nothing"),
 )
 
 #: What a refusal looks like in this repository.
@@ -162,25 +166,59 @@ def _iter_base(node: ast.expr) -> ast.expr:
             return node
 
 
+def _concat_mark(marks) -> str:
+    """`a + b` and `[*a, *b]`: non-empty if any operand is, so the strongest
+    operand decides, and an unmarkable operand leaves the sum unmarked."""
+    marks = list(marks)
+    if not marks or not all(marks):
+        return ""
+    return "const?" if "const?" in marks else "int?"
+
+
+def _product_mark(marks) -> str:
+    """`product(a, b)` and `zip(a, b)`: empty if ANY operand is, so the
+    weakest operand decides."""
+    marks = list(marks)
+    if not marks or not all(marks):
+        return ""
+    return "int?" if "int?" in marks else "const?"
+
+
+def _operand(arg: ast.expr) -> ast.expr:
+    """A combinator's operand; `*[range(n) for _ in xs]` contributes its
+    element, the way `*xs` contributes `xs`."""
+    if isinstance(arg, ast.Starred) and isinstance(
+            arg.value, (ast.GeneratorExp, ast.ListComp, ast.SetComp)):
+        return _iter_base(arg.value.elt)
+    return _iter_base(arg)
+
+
 def _domain(base: ast.expr) -> str:
-    """'' for a population an input can empty, else the advisory mark."""
-    if isinstance(base, (ast.Tuple, ast.List, ast.Set, ast.Dict, ast.Constant)):
+    """'' for a population an input can empty, else the advisory mark. A
+    display is constant only when an input cannot empty it: `[]`, `[*a, *b]`
+    and `{**d}` are open, `[1, *xs]` is not (#1998)."""
+    if isinstance(base, ast.Constant):
         return "const?"
+    if isinstance(base, (ast.Tuple, ast.List, ast.Set)):
+        if any(not isinstance(e, ast.Starred) for e in base.elts):
+            return "const?"
+        return _concat_mark(_domain(e.value) for e in base.elts)
+    if isinstance(base, ast.Dict):
+        if any(k is not None for k in base.keys):
+            return "const?"
+        return _concat_mark(_domain(v) for v in base.values)
     if isinstance(base, ast.Call):
         n = _call_name(base)
-        if n == "range":
+        if n in ("range", "geomspace", "linspace", "logspace"):
             return "int?"
-        if n in ("zip", "product", "combinations", "permutations") and all(
-                _domain(_iter_base(a)) for a in base.args):
-            return "const?"
+        if n in ("zip", "product", "combinations", "permutations"):
+            return _product_mark(_domain(_operand(a)) for a in base.args)
     if isinstance(base, ast.Name) and base.id.isupper():
         return "const?"
     if isinstance(base, ast.Attribute) and base.attr.isupper():
         return "const?"
     if isinstance(base, ast.BinOp):
-        left, right = _domain(base.left), _domain(base.right)
-        if left and right:
-            return "const?" if "const?" in (left, right) else "int?"
+        return _concat_mark([_domain(base.left), _domain(base.right)])
     return ""
 
 

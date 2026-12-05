@@ -452,6 +452,10 @@ def check() -> tuple[int, list[str]]:
     `tools/refprofile.py --verify` and the repository's verifiers."""
     lines: list[str] = []
     worst = OK
+    if not SEAL_DIR.is_dir():
+        return REFUSED, [f"REFUSED  the holdout directory {_rel(SEAL_DIR)} does "
+                         f"not exist -- no seal was checked, and a missing "
+                         f"directory is not an empty one"]
     try:
         led = load_ledger()
     except Refused as why:
