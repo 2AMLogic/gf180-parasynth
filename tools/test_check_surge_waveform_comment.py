@@ -14,6 +14,7 @@ repository keeps having to un-build.
 """
 from __future__ import annotations
 
+import os
 import pathlib
 import subprocess
 import sys
@@ -350,6 +351,50 @@ def test_dead_citations_finds_a_tracked_file_that_cites_it(tmp_path):
     subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
     subprocess.run(["git", "commit", "-qm", "x"], cwd=tmp_path, check=True)
     assert ck.dead_citations(tmp_path) == ["a.py"]
+
+
+#: Every name git C-quotes without `-z` (issue #2253), the two a line reader
+#: survives, and the two that defeat `-z` + `text=True`: CR, which universal
+#: newlines rewrites to LF, and `\xff`, which the strict UTF-8 decode refuses.
+#: Compared AS BYTES throughout.
+CITING = [b"plain.py", b"a b.py", b'c"d.py', b"e\nf.py", b"a\rb.py",
+          "caf\u00e9.py".encode(), b"a\xffb.py"]
+NOT_CITING = b"quiet.py"
+
+
+def _odd_repo(path):
+    """A repository at `path` where every tracked file named in CITING cites
+    the dead citation and NOT_CITING does not. Asserts the filesystem held
+    every name before any reader runs -- a filesystem that cannot hold one
+    would make the control vacuous, not green."""
+    path.mkdir()
+    citing = f"# see docs/{ck.DEAD_CITATION}.txt\n".encode()
+    for cmd in (["git", "init", "-q"],
+                ["git", "config", "user.email", "t@example.com"],
+                ["git", "config", "user.name", "t"],
+                ["git", "config", "commit.gpgsign", "false"],
+                ["git", "config", "core.quotePath", "true"]):
+        subprocess.run(cmd, cwd=path, check=True, capture_output=True)
+    for rel in CITING + [NOT_CITING]:
+        with open(os.path.join(os.fsencode(path), rel), "wb") as f:
+            f.write(citing if rel in CITING else b"# nothing to see\n")
+    subprocess.run(["git", "add", "-A"], cwd=path, check=True)
+    subprocess.run(["git", "commit", "-qm", "x"], cwd=path, check=True)
+    on_disk = {n for n in os.listdir(os.fsencode(path)) if n != b".git"}
+    assert on_disk == set(CITING) | {NOT_CITING}, "the filesystem did not hold the odd names"
+    return path
+
+
+def test_dead_citations_returns_every_quoted_name_once_whole(tmp_path):
+    """THE control (issue #2253). Unfixed, `git grep -lI` + `.splitlines()`
+    handed back five C-quoted strings for the six citing files -- `"a\\rb.py"`,
+    `"a\\377b.py"`, `"c\\"d.py"`, `"caf\\303\\251.py"`, `"e\\nf.py"` -- which
+    `check()` would report as "still cites" under a name nothing on disk
+    holds. The list is compared AS BYTES against the fixture, which `_odd_repo`
+    has already checked is what the disk holds; `quiet.py` must stay absent."""
+    repo = _odd_repo(tmp_path / "odd")
+    got = ck.dead_citations(repo)
+    assert sorted(os.fsencode(p) for p in got) == sorted(CITING), got
 
 
 def test_dead_citations_refuses_outside_a_repository(tmp_path):
