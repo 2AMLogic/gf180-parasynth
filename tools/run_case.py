@@ -4577,7 +4577,11 @@ def main(argv=None) -> int:
             uniq.append(c)
     chosen = uniq
 
-    outdir = pathlib.Path(a.results) if a.results else RESULTS
+    if a.results is not None and not a.results.strip():
+        print("REFUSED: --results needs a directory: an empty or blank string "
+              "is not a path", file=sys.stderr)
+        return 2
+    outdir = pathlib.Path(a.results) if a.results is not None else RESULTS
     # An injected control's output is not evidence. It must not be able to
     # land on the board, whatever else goes wrong in this invocation.
     if a.inject and outdir.resolve() == RESULTS.resolve():
