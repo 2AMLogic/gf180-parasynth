@@ -347,8 +347,9 @@ def _v(verdict: str, why: str, control: str | None = None) -> tuple:
 #: one still open -- either a repair on another branch or the #1929 follow-up.
 #:
 #: 71 sites on origin/main @ dd0449e0, and the same 71 at e2d1bae7 (non-test, outside tools/probes/):
-#: 18 REACHABLE (6 repaired in #1929, 3 with a repair already
-#: on another branch, 9 filed as one follow-up), 24 UNREACHABLE, 29 UNDETERMINED.
+#: 18 REACHABLE (6 repaired in #1929, 2 repaired by #1837 (PR #1871), 1 with a
+#: repair already on another branch, 9 filed as one follow-up), 24 UNREACHABLE,
+#: 29 UNDETERMINED.
 #:
 #: WRONG BEFORE RIGHT (71 sites): 0 were first judged unreachable and then
 #: found reachable -- the direction that hides a defect. Two were first judged
@@ -402,17 +403,34 @@ SITE_VERDICTS = {
            "the string 'nan'. Measured: a NaN in either band is returned as data; +-inf is "
            'caught by the drift guard.'),
            control='tools/test_cymbal_vca_drive.py::test_balance_targets_refuses_a_non_finite_gap'),
-    # --- REACHABLE, repair already on another branch (3) ---
+    # --- REACHABLE, repaired by #1837 (PR #1871): filter_record() asserts every
+    # ordinate and every level finite before either cross-check (2) ---
     ('tools/cymbal_band_balance.py', 'A',
      'for k, v in peak_db.items() if abs(v - want_peak[k]) > FILTER_TOL_DB'):
         _v(REACHABLE,
-           ('filter_record(): no finiteness call in this function. Repair in flight: #1837 (PR '
-           '#1871).')),
+           ("filter_record(): wf.peak answered a non-finite ordinate with a NaN peak and raised "
+           'nothing, and three finite ordinates can overflow np.polyfit to a NaN peak too; '
+           'abs(nan - want) > tol is False, so this cross-check saw neither. Stopped by #1837 '
+           '(PR #1871) at tools/cymbal_band_balance.py:268 (every ordinate finite) and :290 '
+           '(every peak finite), origin/main @ edb777a5. Measured: with :290 removed and :268 '
+           'in place the control is the one test in its file that goes red, by DID NOT RAISE '
+           '-- the NaN peak is accepted THROUGH this comparison; with :268 removed and :290 in '
+           'place it stays green.'),
+           control='tools/test_cymbal_band_balance.py::'
+                  'test_finite_ordinates_whose_parabola_overflows_are_refused'),
     ('tools/cymbal_band_balance.py', 'A',
      'for k, v in pass_db.items() if abs(v - want_pass[k]) > FILTER_TOL_DB'):
         _v(REACHABLE,
-           ('filter_record(): no finiteness call in this function. Repair in flight: #1837 (PR '
-           '#1871).')),
+           ("filter_record(): nothing asserted the Hh1-Hh3 ordinates, or the pass_db levels "
+           'wf.fit_structure returns, finite; abs(nan - want) > tol is False. Stopped by #1837 '
+           '(PR #1871) at tools/cymbal_band_balance.py:268 (every ordinate finite) and :290 '
+           '(every pass band finite), origin/main @ edb777a5. Measured: with :268 removed and '
+           ":290 in place, all 18 of the control's Hh* params go red because fit_structure "
+           'raises on the poisoned ordinate and the generic catch refuses without naming the '
+           'curve; with :290 removed alone, no test in the file is red on the Hh* path.'),
+           control='tools/test_cymbal_band_balance.py::'
+                  'test_the_filter_record_refuses_a_non_finite_ordinate_naming_the_curve'),
+    # --- REACHABLE, repair already on another branch (1) ---
     ('tools/cymbal_band_balance.py', 'A', 'and abs(entry["hz"] - CENTRE_HZ[band]) > 1e-6:'):
         _v(REACHABLE,
            ('schematic_tone_term(): no finiteness call in this function. Repair in flight: '
