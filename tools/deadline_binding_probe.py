@@ -5,6 +5,12 @@
     .venv/bin/python tools/deadline_binding_probe.py --only voice-inc
     .venv/bin/python tools/deadline_binding_probe.py --history 8c3de22 a224050   # no simulator
 
+`--only NAME` (repeatable) runs a subset, but `voice-inc` is the control -- the
+one perturbation that must move the schedule -- so a subset that leaves it out
+exits REFUSED (2) before anything runs: without the control, "admitted,
+schedule identical" on the other rows is not evidence (#2336). `--only
+voice-inc` on its own runs just the control.
+
 `--history A B` is the natural experiment, read from git rather than re-run:
 the committed `-l2` capture at two revisions, file by file, with what the
 binding says about the two stimuli. For #426 (8c3de22 -> a224050) it reports
@@ -51,6 +57,7 @@ ROOT = os.path.dirname(HERE)
 sys.path[:0] = [HERE, os.path.join(ROOT, "rtl-sketch")]
 
 import verify_deadline as vd  # noqa: E402
+import exit_contract  # noqa: E402
 from exit_contract import REFUSED  # noqa: E402  -- 2: the declared refusal status
 
 RECORD = "prod-stress-saw-l2"
@@ -96,7 +103,22 @@ def perturb(cmds, name):
     raise SystemExit(REFUSED)
 
 
-PROBES = ("drum-426", "drum-all-params", "drum-env-ctl", "voice-inc")
+#: the control: the one perturbation the schedule MUST move on, which is what
+#: makes every other probe's "admitted, schedule identical" a statement about
+#: the relaxation rather than about a bench that cannot see a move.
+CONTROL = "voice-inc"
+PROBES = ("drum-426", "drum-all-params", "drum-env-ctl", CONTROL)
+
+
+def missing_control(names):
+    """None when `names` can be evidence; else why it cannot. A run without the
+    control never shows the bench can see a schedule move, so "identical" on the
+    other rows demonstrates nothing (#2336)."""
+    if CONTROL in names:
+        return None
+    return (f"--only left out the control {CONTROL!r}: without a perturbation that moves the "
+            f"schedule, 'schedule identical' on the other rows shows nothing. Add --only {CONTROL}, "
+            f"or pass --only {CONTROL} alone to run the control by itself")
 
 
 def classify(kind, base_rows, rows, expect_moves):
@@ -173,7 +195,9 @@ def history(rev_a, rev_b):
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--only", action="append", choices=PROBES)
+    ap.add_argument("--only", action="append", choices=PROBES,
+                    help="run just this probe (repeatable). The control voice-inc must be among them: "
+                         "a subset without it exits REFUSED (2). --only voice-inc runs the control alone")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--history", nargs=2, metavar=("REV_A", "REV_B"))
     ap.add_argument("--json", default=os.path.join(ROOT, "build", "dl-probe", "probe.json"))
@@ -181,6 +205,11 @@ def main(argv=None) -> int:
     if a.history:
         print(json.dumps(history(*a.history), indent=1))
         return 0
+    names = a.only or list(PROBES)
+    why = missing_control(names)
+    if why:
+        print(f"deadline_binding_probe: REFUSED -- {why}")
+        return exit_contract.REFUSED
     cmds, _, _ = vd.SPI_SCENARIOS["stress-saw"](False)
     with gzip.open(os.path.join(TRACE, "top_bx_cmds.txt.gz"), "rt") as fh:
         captured = [tuple(int(x) for x in ln.split()) for ln in fh if ln.strip()]
@@ -191,7 +220,6 @@ def main(argv=None) -> int:
     if vd.drum_rtl_hashes() != vd.DRUM_LATENCY_ARGUED_AT:
         print("deadline_binding_probe: REFUSED -- the drum RTL is not the RTL the argument was made on")
         return 2
-    names = a.only or list(PROBES)
     with ProcessPoolExecutor(max_workers=a.jobs) as ex:
         results = list(ex.map(run_one, names))
     for r in results:
