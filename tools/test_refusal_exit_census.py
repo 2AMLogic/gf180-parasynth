@@ -46,6 +46,7 @@ under-count it repairs.
 from __future__ import annotations
 
 import ast
+import functools
 import collections
 import pathlib
 import sys
@@ -599,6 +600,88 @@ def test_leaf_skipping_walkers_equal_the_full_walk_on_deeply_nested_input():
     assert [(s[0], s[1]) for s in sites] == [(2, "inner")], sites
 
 
+# ---- REFUSAL_CLASSES agrees with check_refused_base (#2337) --------------------
+# Until #2337 this set was a second hand list: check_refused_base re-based a
+# class onto refusal.Refused and the census kept reading handlers by a name
+# somebody had to remember to add here.  Five names already on the base were
+# missing (Refusal, NotQualified, ToleranceUncited, Unverified, RegistryError)
+# and four named classes that were not on it.  The census still spells the set out -- it runs on its own and
+# must not parse the tree twice -- so this test holds the two to each other.
+
+@functools.lru_cache(maxsize=1)
+def _refusal_names_from_the_guard():
+    """(names on the base, names a conforming and a non-conforming class
+    share, {name: the files defining the conforming one}), all read through
+    check_refused_base's own resolution over the tracked, non-test tree --
+    the same Index and _conforms its gate runs.  Cached: the tree does not
+    change under one pytest run, and the index is ~4 s to build."""
+    import check_refused_base as cb
+    root = cb.repo_root()
+    ix = cb.build_index(cb._collect(root, None), root)
+    on_base, not_on_base = {}, {}
+    for (path, name), node in ix.every_class.items():
+        if pathlib.Path(path).name.startswith("test_") or cb._dataclass_record(node):
+            continue
+        (on_base if cb._conforms(ix, path, name, frozenset()) else not_on_base).setdefault(name, []).append(path)
+    ambiguous = {n for n in on_base if n in not_on_base}
+    return frozenset(on_base), frozenset(ambiguous), {n: tuple(v) for n, v in on_base.items()}
+
+
+def test_refusal_classes_agree_with_check_refused_base():
+    # red first on feature/issue-2311 @ 9e653a14: the census set held four
+    # names (ScanRefused, KitRefused, MidiPortRefused, ControlRefused) whose
+    # classes were NOT on the base, and lacked six whose classes were
+    on_base, ambiguous, where = _refusal_names_from_the_guard()
+    expected = (on_base - ambiguous) | census_mod.NOT_A_REFUSAL_BUT_NO_EVIDENCE
+    assert census_mod.REFUSAL_CLASSES == expected, (
+        "REFUSAL_CLASSES drifted from the tree",
+        sorted(census_mod.REFUSAL_CLASSES - expected), sorted(expected - census_mod.REFUSAL_CLASSES))
+    assert ambiguous == census_mod.AMBIGUOUS_NAMES, (
+        "a name is now shared by a refusal and a non-refusal, or stopped being",
+        sorted(ambiguous), sorted(census_mod.AMBIGUOUS_NAMES))
+    # the two documented deviations are what they say they are
+    import check_refused_base as cb
+    for name in census_mod.NOT_A_REFUSAL_BUT_NO_EVIDENCE:
+        assert name not in on_base, name                      # genuinely not a refusal ...
+        assert any(k.endswith(":" + name) for k in cb.NON_REFUSAL_ALLOWLIST), name   # ... and pinned so
+    # the Rejected pair the census has documented since #804 is still the pair
+    verdict = str(pathlib.PurePosixPath("tools/check_f1_rtl_record.py"))
+    refusal_mod = str(pathlib.PurePosixPath("fpga/release/qualified_domain.py"))
+    assert "Rejected" not in census_mod.REFUSAL_CLASSES
+    assert where["Rejected"] == (str(cb.repo_root() / refusal_mod),), where["Rejected"]
+    assert str(cb.repo_root() / verdict) not in where["Rejected"]
+
+
+def test_agreement_control_a_name_without_a_class_on_the_base_is_red():
+    # a name added by hand, for a class nothing resolves to the base: the
+    # census would read any `except ThatName:` as a refusal handler
+    on_base, ambiguous, _ = _refusal_names_from_the_guard()
+    expected = (on_base - ambiguous) | census_mod.NOT_A_REFUSAL_BUT_NO_EVIDENCE
+    drifted = census_mod.REFUSAL_CLASSES | {"InventedRefused"}
+    assert drifted != expected and sorted(drifted - expected) == ["InventedRefused"]
+
+
+def test_agreement_control_a_rebased_class_missing_here_is_red():
+    # the under-count this test exists for: a class on the base, its name
+    # dropped from the set, is a handler the census stops seeing
+    on_base, ambiguous, _ = _refusal_names_from_the_guard()
+    expected = (on_base - ambiguous) | census_mod.NOT_A_REFUSAL_BUT_NO_EVIDENCE
+    for name in ("UnwrapRefused", "Refusal", "NotQualified"):
+        assert name in expected, name
+        assert census_mod.REFUSAL_CLASSES - {name} != expected
+
+
+def test_every_name_in_the_set_is_a_class_the_guard_classified():
+    # no name here is unclassified: each is on the base, or pinned as a
+    # non-refusal with a reason, so the census never vouches for a class the
+    # guard has not read
+    on_base, _, _ = _refusal_names_from_the_guard()
+    import check_refused_base as cb
+    pinned = {k.rsplit(":", 1)[-1] for k in cb.NON_REFUSAL_ALLOWLIST}
+    assert census_mod.REFUSAL_CLASSES <= (on_base | pinned), sorted(
+        census_mod.REFUSAL_CLASSES - on_base - pinned)
+
+
 # --------------------------------------------------------------- issue #2162
 # REFUSAL_CLASSES is a hand-maintained set of NAMES, and both passes that read
 # it are blind to a refusal class defined as a SUBCLASS under a name it does
@@ -901,10 +984,12 @@ def test_subclass_pass_honours_a_documented_homonym_exclusion_per_file(monkeypat
     assert _unlisted(src) == [("x.py", "Rejected")]
 
 
-def test_the_homonym_exclusion_ships_empty():
-    """Pinned empty: adding a pair is a documented decision in this file,
-    visible in review, like an entry in sites_outside_set."""
-    assert census_mod.EXCLUDED_HOMONYMS == frozenset()
+def test_the_homonym_exclusion_is_exactly_the_documented_pair():
+    """Pinned: adding a pair is a documented decision in this file, visible
+    in review, like an entry in sites_outside_set.  The one pair is the
+    refusal `Rejected` (#2311 re-based it) whose name a verdict shares."""
+    assert census_mod.EXCLUDED_HOMONYMS == frozenset(
+        {("fpga/release/qualified_domain.py", "Rejected")})
 
 
 def test_subclass_pass_ignores_scope_toward_reporting():

@@ -98,6 +98,19 @@ WHAT THIS SCAN RESOLVES that the #1160 one-off dotted-call grep could not:
     it; an import that rebinds the subclass's own name afterwards does --
     the name is then no longer the class -- and a def's own import of that
     name binds it there and only there, as for any name.
+  * a class whose base is the COMMON base itself is a family of its own
+    module's whatever it is called (#2311): `class Rejected(refusal.Refused,
+    ValueError)` in qualified_domain -- a refusal the name-keyed readings
+    could not see, which escaped four entry points as a traceback (#2292) --
+    is read on the raise side as origin `qualified_domain.Rejected`, THE
+    CLASS, never the base's module, so `except qd.Rejected` and `from
+    qualified_domain import Rejected; except Rejected` cover exactly it and
+    an `except qd.Refused` beside it covers nothing of it (siblings). The
+    base is read dotted (`refusal.Refused`) or borrowed by from-import
+    (`from refusal import Refused as R`). This is the canonical-base part of
+    #2011's shape; a dotted base through ANOTHER module's family (`class
+    Sub(x.Refused)`) and a non-root subclass under another module's name
+    (#2015) stay in the blind-spot list below;
   * a RELATIVE from-import is a binding (#2093): `from . import X` rebinds
     `X` like any import, to a module this scan cannot name. A family
     subclass, or the family NAME, that it shadows is unbound -- at module
@@ -213,6 +226,27 @@ relative from-import bound nothing and left the family name or subclass it
 shadowed standing; closed (#2093), with the two limits above left in the
 list where they sit.
 
+TWO FURTHER PASSES over the same tree (#2311), inventories like the rest:
+
+  * the INVERSE term. A refusal that kept a builtin base -- every
+    `class X(refusal.Refused, ValueError)` -- is caught by any `except
+    ValueError` around it, in the order Python tries handlers, and rendered
+    as whatever that handler renders: a refusal absorbed by class. A site
+    whose refusal no refusal handler covers, but an `except <builtin>` does
+    (around the call: `absorbed(ValueError)`; at the CLI boundary:
+    `absorbed(cli-ValueError)`), is reported as that and never as
+    `candidate-escape`, which would say no guard caught it. A refusal
+    handler that comes AFTER the absorbing one in the same try is not
+    reached; the walk reads handlers in order, so such a site reads
+    absorbed, not covered;
+  * the BY-NAME filter. `except Exception as e:` whose body tests
+    `type(e).__name__` is a refusal caught by NAME -- the form the common
+    base exists to make unnecessary. Each is listed with the name it
+    filters and whether an earlier handler of the same try already catches
+    that class (`dead`, as play_song's was: the `except (ValueError,
+    OSError)` above it caught qualified_domain.Rejected first), whether the
+    class resolves at all (`unresolved`), or `live`.
+
 NOT A GATE. Totals are reported, never pinned: the exit-status census
 (`tools/refusal_exit_census.py`) learned that a totals pin reds on every
 unrelated merge that touches a refusal site, and a gate that reds on other
@@ -315,6 +349,15 @@ class ModInfo:
         self.refused_names: dict[str, str] = {}  # family name -> stem it last resolved to
         # module-level class -> the lender stems of the family it subclasses
         self.family_subclasses: dict[str, frozenset[str]] = {}
+        # (#2311) a class whose base is the COMMON base itself, under any name
+        # (`class Rejected(refusal.Refused, ValueError)`): name -> origin
+        # `<stem>.<Name>`, the class itself, so a handler naming it covers
+        # exactly it and no sibling
+        self.root_subclasses: dict[str, str] = {}
+        self.module_classes: dict[str, list[str]] = {}      # top-level class -> its bases, unparsed
+        # per class, the bare builtin bases (`ValueError`, ...) an `except
+        # <builtin>` handler catches it by: the inverse term's input
+        self.builtin_bases: dict[str, frozenset[str]] = {}
         self.has_local_family = False            # a local `class Refused` def (maybe shadowed)
         self.has_family = False                  # a family path anywhere: a name, a subclass, a def's own
         self.parents: dict[ast.AST, ast.AST] = {}          # child -> parent, for the scope walk
@@ -381,10 +424,19 @@ class ModInfo:
         own. Called while the module's bindings are those of the class
         statement, which is when Python reads a base (#1956)."""
         txt = ast.unparse(base)
+        if txt == f"{BASE_STEM}.{FAMILY_NAME}":
+            return {BASE_STEM}          # the common base itself, dotted (#2311)
         fam = self.family_name_at(txt, base)
         if fam is not None:
             return {fam}
         return set(self.family_subclasses.get(txt, ()))
+
+    def _bound_here(self, name: str) -> bool:
+        """Whether `name` is the module's own at the point of reading: a class
+        defined above it, or an import's. Anything else written as a bare base
+        is a builtin (`ValueError`, `Exception`)."""
+        return (name in self.module_classes or name in self.imports
+                or name in self.from_imports or name in self.relative)
 
     def _enclosing_scopes(self, at: ast.AST | None):
         """The bindings of the function scopes `at` sits in, innermost
@@ -412,6 +464,8 @@ class ModInfo:
                 # the name is an import's now, whatever class it named before
                 for nm in bound:
                     self.family_subclasses.pop(nm, None)
+                    self.root_subclasses.pop(nm, None)
+                    self.module_classes.pop(nm, None)
                 if isinstance(node, ast.Import):
                     for a in node.names:
                         self.refused_names.pop(a.asname or a.name.split(".")[0], None)
@@ -444,7 +498,20 @@ class ModInfo:
                 fams: set[str] = set()
                 for base in node.bases:
                     fams |= self._family_through(base)
+                spellings = [(ast.unparse(b), isinstance(b, ast.Name)) for b in node.bases]
+                self.module_classes[node.name] = [sp for sp, _ in spellings]
+                self.builtin_bases[node.name] = frozenset(
+                    sp for sp, is_name in spellings if is_name and not self._bound_here(sp))
                 self.family_subclasses.pop(node.name, None)
+                self.root_subclasses.pop(node.name, None)
+                if node.name != FAMILY_NAME and BASE_STEM in fams:
+                    # (#2311) a family of THIS module's under another name: the
+                    # origin is the class itself, never the base's module
+                    origin = f"{self.path.stem}.{node.name}"
+                    fams = (fams - {BASE_STEM}) | {origin}
+                    self.root_subclasses[node.name] = origin
+                elif node.name == FAMILY_NAME:
+                    fams.discard(BASE_STEM)      # the family class itself: no subclass of anything
                 if fams:
                     self.family_subclasses[node.name] = frozenset(fams)
                 if node.name == FAMILY_NAME:
@@ -555,7 +622,11 @@ def raise_origins(mod: ModInfo, fname: str,
             txt = ast.unparse(exc)
             fam = mod.family_name_at(txt, node)
             subs = mod.family_subclasses_at(txt, node) if fam is None else ()
-            if fam is not None:
+            root = (_root_origin_named(mod, by_stem or {}, txt, node)
+                    if fam is None and not subs and by_stem is not None else None)
+            if root is not None:
+                out.add(root)
+            elif fam is not None:
                 out.add(defining(fam))
             elif subs:
                 # a class DEFINED in this module is the definer of what
@@ -564,8 +635,30 @@ def raise_origins(mod: ModInfo, fname: str,
             elif "." in txt:
                 head = txt.split(".")[0]
                 stem = mod.resolve_head(head, node) or head
-                out.add(defining(stem) if txt.endswith(f".{FAMILY_NAME}") else stem)
+                if txt.endswith(f".{FAMILY_NAME}"):
+                    out.add(defining(stem))
+                    continue
+                out.add(_root_origin(by_stem, stem, txt.split(".", 1)[1]) or stem)
     return out
+
+
+def _root_origin(by_stem: dict[str, list[ModInfo]] | None, stem: str, name: str) -> str | None:
+    """The origin of a ROOT subclass `name` of the module `stem` names, when
+    exactly one indexed module carries that stem (#2311); None otherwise."""
+    mods = by_stem.get(stem, []) if by_stem is not None else []
+    return mods[0].root_subclasses.get(name) if len(mods) == 1 else None
+
+
+def _root_origin_named(mod: ModInfo, by_stem: dict[str, list[ModInfo]], name: str,
+                       at: ast.AST) -> str | None:
+    """`except <Name>` / `raise <Name>` where `<Name>` is a root subclass:
+    one defined in this module (live where `at` sits, so a def's own import
+    of the name unbinds it, as for any class), or one borrowed by from-import
+    from its unique-stem definer."""
+    if name in mod.root_subclasses and mod.family_subclasses_at(name, at):
+        return mod.root_subclasses[name]
+    ent = mod.from_import(name, at)
+    return _root_origin(by_stem, ent[0], ent[1]) if ent else None
 
 
 # ---------------------------------------------------------------------------
@@ -612,11 +705,19 @@ def handler_origins(mod: ModInfo, by_stem: dict[str, list[ModInfo]],
                 origins.add(o)
                 # `import refusal as rf; except rf.Refused` is the base too
                 shapes.add("base" if o == BASE_STEM else "exact")
+            elif (root := _root_origin(by_stem, stem, txt.split(".", 1)[1])):
+                # `except qd.Rejected`: exact for that class alone (#2311)
+                origins.add(root)
+                shapes.add("exact")
             else:
                 shapes.add("other")
         else:
             fam = mod.family_name_at(txt, handler)
-            if fam is None:
+            root = _root_origin_named(mod, by_stem, txt, handler) if fam is None else None
+            if root is not None:
+                origins.add(root)               # a root subclass by its bare name
+                shapes.add("exact")
+            elif fam is None:
                 shapes.add("other")
             else:
                 o = origin_of(by_stem, fam)
@@ -668,19 +769,10 @@ def _entry_calls(guard: ast.If) -> set[str]:
     return out
 
 
-def cli_boundary_guards(mod: ModInfo, by_stem: dict[str, list[ModInfo]]) -> list[tuple[set[str], str]]:
-    """The refusal handlers at the module's CLI boundary -- try statements
-    that sit directly in a `main()` def, `def` or `async def` (#1718), or in the
-    `if __name__ == "__main__"` dispatch, where #1160/#1162's repairs live, or
-    directly in a module-level function the DISPATCH calls by bare name: the
-    `_cli()` wrapper hh_probe5's repair first used and this census read as no
-    guard at all (#1641). One level only, and from the dispatch only -- a
-    function `main()` calls is a sibling of main's other callees, and its try
-    guards its own branch alone (#1656 has the tree that showed it). Returns
-    (origins, shape) per
-    handler: `except refusal.Refused` covers every origin; an exact/alias
-    handler covers only its own origin (measure_partial_balance's `except
-    Refused` with `Refused = pc.Refused` is exact, not local-only)."""
+def _boundary_tries(mod: ModInfo) -> list[ast.Try]:
+    """The module's CLI-boundary try statements in source order: what
+    `cli_boundary_guards` reads, kept as the tries themselves so a walk can
+    read their handlers in Python's order (#2311)."""
     parents: dict[ast.AST, ast.AST] = {}
     for node in ast.walk(mod.tree):
         for ch in ast.iter_child_nodes(node):
@@ -703,11 +795,223 @@ def cli_boundary_guards(mod: ModInfo, by_stem: dict[str, list[ModInfo]]) -> list
             cur = parents.get(cur)
         return False
 
+    return sorted((n for n in ast.walk(mod.tree)
+                   if isinstance(n, ast.Try) and in_boundary(n)),
+                  key=lambda n: (n.lineno, n.col_offset))
+
+
+def cli_boundary_guards(mod: ModInfo, by_stem: dict[str, list[ModInfo]]) -> list[tuple[set[str], str]]:
+    """The refusal handlers at the module's CLI boundary -- try statements
+    that sit directly in a `main()` def, `def` or `async def` (#1718), or in the
+    `if __name__ == "__main__"` dispatch, where #1160/#1162's repairs live, or
+    directly in a module-level function the DISPATCH calls by bare name: the
+    `_cli()` wrapper hh_probe5's repair first used and this census read as no
+    guard at all (#1641). One level only, and from the dispatch only -- a
+    function `main()` calls is a sibling of main's other callees, and its try
+    guards its own branch alone (#1656 has the tree that showed it). Returns
+    (origins, shape) per
+    handler: `except refusal.Refused` covers every origin; an exact/alias
+    handler covers only its own origin (measure_partial_balance's `except
+    Refused` with `Refused = pc.Refused` is exact, not local-only)."""
     out: list[tuple[set[str], str]] = []
-    for node in ast.walk(mod.tree):
-        if isinstance(node, ast.Try) and in_boundary(node):
-            out.extend(handler_origins(mod, by_stem, h) for h in node.handlers)
+    for tr in _boundary_tries(mod):
+        out.extend(handler_origins(mod, by_stem, h) for h in tr.handlers)
     return out
+
+
+# ---------------------------------------------------------------------------
+# the inverse term (#2311): a refusal absorbed by a builtin-base handler
+# ---------------------------------------------------------------------------
+def _handler_builtins(handler: ast.ExceptHandler) -> frozenset[str]:
+    """The bare builtin names an `except` type spells, in order:
+    `except (ValueError, OSError)` -> {ValueError, OSError}. A bound or
+    dotted name is no builtin here."""
+    t = handler.type
+    if t is None:
+        return frozenset()
+    return frozenset(ast.unparse(p) for p in (t.elts if isinstance(t, ast.Tuple) else [t])
+                     if isinstance(p, ast.Name) and ast.unparse(p) not in ("Exception", "BaseException"))
+
+
+def absorbable_bases(origin: str, by_stem: dict[str, list[ModInfo]]) -> frozenset[str]:
+    """The builtin bases an `except <builtin>` catches `origin`'s class by:
+    a root subclass's own (`<stem>.<Name>`), or the Refused/Refusal-named
+    family classes of the module that defines the origin. `Exception` and
+    `BaseException` are not absorbable bases -- a handler naming them is the
+    broad shape, read as its own guard."""
+    stem, _, name = origin.partition(".")
+    mods = by_stem.get(stem, [])
+    if len(mods) != 1:
+        return frozenset()
+    if name:
+        found = [mods[0].builtin_bases.get(name, frozenset())]
+    else:
+        defining = by_stem.get(origin_of(by_stem, stem) or stem, [])
+        if len(defining) != 1:
+            return frozenset()
+        found = [defining[0].builtin_bases.get(n, frozenset()) for n in ("Refused", "Refusal")]
+    return frozenset(b for bs in found for b in bs
+                     if b not in ("Exception", "BaseException"))
+
+
+def _first_catch(mod: ModInfo, by_stem: dict[str, list[ModInfo]],
+                 handlers: list[ast.ExceptHandler], origin: str) -> str | None:
+    """What the FIRST handler in `handlers` that matches `origin` does, as
+    Python tries them: 'guard' for a refusal handler (base, broad, or one
+    naming the origin), 'absorb' for an `except <builtin>` naming one of the
+    class's bases, None when none matches. A refusal handler written AFTER an
+    absorbing one is never reached, which is the defect this reads."""
+    bases = absorbable_bases(origin, by_stem)
+    for h in handlers:
+        ho, shape = handler_origins(mod, by_stem, h)
+        if shape in ("base", "broad") or origin in ho:
+            return "guard"
+        if bases & _handler_builtins(h):
+            return "absorb"
+    return None
+
+
+def absorbed_origins(mod: ModInfo, by_stem: dict[str, list[ModInfo]], call: ast.Call,
+                     origins: set[str], runs_here: bool) -> dict[str, str]:
+    """Per origin, 'call' or 'cli' when an `except <builtin>` is what catches
+    it -- no refusal handler does, in Python's order: the tries around the
+    call innermost first, the CLI boundary last. Origins a refusal handler
+    catches first, or nothing catches, are absent."""
+    out: dict[str, str] = {}
+    levels = [("call", tr.handlers)
+              for tr in (enclosing_try_parents(mod.tree, call) if runs_here else [])]
+    levels.append(("cli", [h for tr in _boundary_tries(mod) for h in tr.handlers]))
+    for o in origins:
+        if not absorbable_bases(o, by_stem):
+            continue                          # nothing but a refusal handler can catch it
+        for where, handlers in levels:
+            if _first_catch(mod, by_stem, handlers, o) == "absorb":
+                out[o] = where
+                break
+            if _first_catch(mod, by_stem, handlers, o) == "guard":
+                break
+    return out
+
+
+# ---------------------------------------------------------------------------
+# the by-name filter (#2311): `except Exception as e` + type(e).__name__
+# ---------------------------------------------------------------------------
+def _filtered_names(handler: ast.ExceptHandler) -> list[str]:
+    """The class NAMES an `except Exception as e` handler's body filters on:
+    a `type(e).__name__ == "X"`, `!= "X"`, `in ("X", "Y")` or `not in (...)`
+    compare anywhere in the handler -- as its first statement, under another
+    condition (`engine_path is not None and type(e).__name__ == "Refused"`,
+    tools/run_case.py), or deeper. A name only PRINTED (`f"{type(e).__name__}:
+    {e}"`) is a log line, not a filter, and is not read: the compare is what
+    makes it one. Empty for any other handler."""
+    if handler.name is None or handler.type is None or ast.unparse(handler.type) not in (
+            "Exception", "BaseException"):
+        return []
+
+    def names_in(node: ast.AST) -> list[str]:
+        if isinstance(node, ast.Compare) and len(node.comparators) == 1:
+            left, op, right = node.left, node.ops[0], node.comparators[0]
+            if isinstance(left, ast.Attribute) and left.attr == "__name__" \
+                    and isinstance(left.value, ast.Call) and isinstance(left.value.func, ast.Name) \
+                    and left.value.func.id == "type" and len(left.value.args) == 1 \
+                    and isinstance(left.value.args[0], ast.Name) \
+                    and left.value.args[0].id == handler.name \
+                    and isinstance(op, (ast.Eq, ast.NotEq, ast.In, ast.NotIn)):
+                elts = right.elts if isinstance(right, ast.Tuple) else [right]
+                if all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in elts):
+                    return [e.value for e in elts]
+        return []
+
+    out: list[str] = []
+    for node in ast.walk(handler):            # anywhere in the handler: the compare
+        out.extend(names_in(node))            # may sit under `x is not None and ...`
+    return out
+
+
+def _filtered_class(mod: ModInfo, by_stem: dict[str, list[ModInfo]], name: str,
+                    at: ast.AST, origins_here: set[str]) -> tuple[ModInfo, str] | None:
+    """The class a by-name filter's `name` means: first the class a census
+    origin in THIS module names (`qualified_domain.Rejected` for a filter on
+    "Rejected" in a module that calls qd.check_patch) -- the filter can only
+    ever see what the module raises -- then a from-import, then a class of
+    this module. None when nothing in the module raises, imports or defines
+    the name: a string matched against type names, with no class behind it
+    here, is what the row reports as unresolved."""
+    hits = {o for o in origins_here if o.endswith(f".{name}")}
+    if len(hits) == 1:
+        stem, cls = hits.pop().split(".", 1)
+        mods = by_stem.get(stem, [])
+        return (mods[0], cls) if len(mods) == 1 else None
+    ent = mod.from_import(name, at)
+    if ent:
+        mods = by_stem.get(ent[0], [])
+        return (mods[0], ent[1]) if len(mods) == 1 and ent[1] in mods[0].module_classes else None
+    if name in mod.module_classes and not any(
+            name in b.imports or name in b.from_imports or name in b.relative
+            for b in mod._enclosing_scopes(at)):
+        return mod, name
+    return None
+
+
+def name_filtered_refusals(mod: ModInfo, by_stem: dict[str, list[ModInfo]],
+                           origins_here: set[str]) -> list[dict]:
+    """(#2311) every `except Exception as e` whose body filters on
+    `type(e).__name__`: a class caught by NAME, the form the common base
+    exists to make unnecessary. Per filtered name: `dead` when an earlier
+    handler of the same try already catches the class (a broad one; the
+    base, for a refusal; the class itself; a builtin base of it), `live`
+    when the filter is what catches it, `unresolved` when no class of that
+    name is raised, imported or defined in the module."""
+    out: list[dict] = []
+    for tr in ast.walk(mod.tree):
+        if not isinstance(tr, ast.Try):
+            continue
+        for i, h in enumerate(tr.handlers):
+            for name in _filtered_names(h):
+                status = _filter_status(mod, by_stem, tr.handlers[:i], name, h, origins_here)
+                out.append(dict(site=f"{_rel_label(mod.path)}:{h.lineno}", filter=name,
+                                status=status))
+    return out
+
+
+def _filter_status(mod: ModInfo, by_stem: dict[str, list[ModInfo]],
+                   earlier: list[ast.ExceptHandler], name: str, at: ast.AST,
+                   origins_here: set[str]) -> str:
+    resolved = _filtered_class(mod, by_stem, name, at, origins_here)
+    if resolved is None:
+        return "unresolved"
+    definer, cls = resolved
+    builtins = set(definer.builtin_bases.get(cls, frozenset())) - {"Exception", "BaseException"}
+    origin = definer.root_subclasses.get(cls)
+    is_refusal = cls == FAMILY_NAME or origin is not None or bool(definer.family_subclasses.get(cls))
+    for h in earlier:
+        ho, shape = handler_origins(mod, by_stem, h)
+        if shape == "broad" or (shape == "base" and is_refusal):
+            return "dead"
+        if origin is not None and origin in ho:
+            return "dead"                      # the class itself, named
+        if builtins & _handler_builtins(h):
+            return "dead"                      # one of its bases, named
+    return "live"
+
+
+def name_filter_census(scope: list[pathlib.Path], idx: dict[str, ModInfo],
+                       by_stem: dict[str, list[ModInfo]], sites: list[dict]) -> list[dict]:
+    """The by-name pass over the scanned files; a module's rows are read with
+    the origins its own sites raise, which is how a bare `"Rejected"` is
+    bound to the one class the module can raise under that name."""
+    origins_by_file: dict[str, set[str]] = {}
+    for s in sites:
+        origins_by_file.setdefault(s["site"].rsplit(":", 1)[0], set()).update(s["origins"])
+    out: list[dict] = []
+    for f in scope:
+        mod = idx.get(str(f))
+        if mod is None:
+            continue
+        out.extend(name_filtered_refusals(mod, by_stem, origins_by_file.get(_rel_label(f), set())))
+    return sorted(out, key=lambda r: (r["status"], r["site"]))
+
+
 
 
 def refusal_runs_at_call(mod: ModInfo, call: ast.Call, callees: list[ModInfo],
@@ -830,6 +1134,17 @@ def scan(files: list[pathlib.Path], idx: dict[str, ModInfo]) -> list[dict]:
             else:
                 classification = ("candidate-escape" if uncovered
                                   else f"covered({'+'.join(shapes) or 'none-needed'})")
+            absorbed = absorbed_origins(mod, by_stem, node, origins, runs_here)
+            if origins and set(absorbed) == origins:
+                # (#2311) a builtin-base handler is the FIRST thing that
+                # catches every origin: a refusal absorbed by class, which the
+                # presence credit above can read as covered when the refusal
+                # handler sits after it. Never reported as covered or as an
+                # escape: something does catch it, by the wrong class.
+                bases = sorted(set().union(*(absorbable_bases(o, by_stem) for o in origins)))
+                where = "cli-" if set(absorbed.values()) == {"cli"} else ""
+                classification = f"absorbed({where}{'+'.join(bases)})"
+                uncovered = set(absorbed)         # nothing caught it as a refusal
             sites.append(dict(
                 site=f"{label}:{node.lineno}",
                 callee=f"{callee_stem}.{fname}",
@@ -849,24 +1164,31 @@ def main(argv=None) -> int:
     scope = [f for f in files if any(str(f.relative_to(ROOT)).startswith(r + "/") for r in SCAN_ROOTS)]
     idx = build_index(files)
     sites = scan(scope, idx)
+    filters = name_filter_census(scope, idx, stem_map(idx), sites)
     rev = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"],
                          capture_output=True, text=True).stdout.strip()
     behind = subprocess.run(["git", "-C", str(ROOT), "rev-list", "--count", f"HEAD..origin/main"],
                             capture_output=True, text=True).stdout.strip() or "?"
     esc = [s for s in sites if s["classification"] == "candidate-escape"]
+    absorbed = [s for s in sites if s["classification"].startswith("absorbed")]
     if a.json:
         print(json.dumps(dict(rev=rev, behind_origin_main=behind, roots=list(SCAN_ROOTS),
-                              files_scanned=len(scope), sites=sites), indent=1))
+                              files_scanned=len(scope), sites=sites, name_filters=filters),
+                         indent=1))
         return 0
     print(f"# refusal_sibling_scan @ {rev} ({behind} behind origin/main), "
           f"{len(scope)} files, {len(sites)} cross-module refusal-raising call sites, "
-          f"{len(esc)} candidate escapes (inventory, NOT a verdict -- see module docstring)")
+          f"{len(esc)} candidate escapes, {len(absorbed)} absorbed by a builtin-base handler, "
+          f"{len(filters)} by-name refusal filters (inventory, NOT a verdict -- see module docstring)")
     for s in sorted(sites, key=lambda s: (s["classification"], s["site"])):
         unc = f" uncovered={','.join(s['uncovered'])}" if s["uncovered"] else ""
         amb = (f" candidates={','.join('/'.join(c.split('/')[-2:]) for c in s['candidates'])}"
                if s.get("candidates") else "")
         print(f"{s['site']:58s} {s['callee']:34s} origins={','.join(s['origins']):30s} "
               f"guard={s['guard']:12s} {s['classification']}{unc}{amb}")
+    for r in filters:
+        print(f"{r['site']:58s} by-name filter {r['filter']!r:24s} {r['status']} "
+              f"(caught by NAME: except refusal.Refused is the class form)")
     return 0
 
 

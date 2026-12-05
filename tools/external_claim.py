@@ -25,6 +25,9 @@ import math
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import refusal  # noqa: E402
+
 # loader and machine are required so a second route cannot count as
 # "different" merely by omitting them.
 ENV_KEYS = ("host", "host_version", "loader", "machine", "binary_sha256",
@@ -90,8 +93,11 @@ def assert_readback(*, expected_hz: float, measured_hz: float, pitch_tol_cents: 
     return fails
 
 
-class Unverified(ValueError):
-    """A host_per_plugin entry was asked for as fact but is not backed."""
+class Unverified(refusal.Refused, ValueError):
+    """A host_per_plugin entry was asked for as fact but is not backed: a
+    REFUSAL (the module refuses unverified entries rather than returning them
+    as fact), on `refusal.Refused` so a base handler catches it by class
+    (#2311); `ValueError` stays a base for its `except ValueError` consumers."""
 
 
 def check_host_table(table: dict, claims_by_id: dict) -> list[str]:

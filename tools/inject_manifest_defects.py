@@ -97,6 +97,11 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+if str(ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tools"))
+
+import refusal  # noqa: E402
+
 TESTS = "tools/test_manifest.py"
 
 #: Appended to an injected Python source so the guard below can tell WHICH
@@ -159,7 +164,7 @@ def pytest_configure(config):
 '''
 
 
-class ControlRefused(Exception):
+class ControlRefused(refusal.Refused, Exception):
     """Nothing was measured. Distinct from both a pass and a failure."""
 
 

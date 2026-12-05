@@ -54,11 +54,12 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-for _p in ("fpga", "rtl-sketch", "model"):
+for _p in ("tools", "fpga", "rtl-sketch", "model"):
     sys.path.insert(0, str(ROOT / _p))
 
 import uart_device_sim as dev                     # noqa: E402
 import uart_host as uh                            # noqa: E402
+import refusal                                       # noqa: E402
 
 sys.path.insert(0, str(ROOT / "fpga" / "release"))
 import r1_candidate as r1c                        # noqa: E402
@@ -170,7 +171,7 @@ def run_cli(fixture: str, *, epoch: int = 0, inject: str | None = None,
             "h": h, "want": want}
 
 
-class UnwrapRefused(RuntimeError):
+class UnwrapRefused(refusal.Refused, RuntimeError):
     """The 16-bit frame log cannot be unwrapped unambiguously here."""
 
 

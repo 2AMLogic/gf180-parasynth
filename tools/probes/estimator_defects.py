@@ -526,7 +526,7 @@ PROSE_LABEL_BD8 = "REAL bd8/BD5050.WAV"
 PROSE_LABEL_CL8 = "REAL cl8/CL.WAV"
 
 
-class ProseNeedsRefused(Exception):
+class ProseNeedsRefused(refusal.Refused, Exception):
     """A figure the WHY-THE-OTHER-TWO prose quotes was not measured this run
     (its corpus WAV is absent) or came back None / nan. REFUSED, not FAILED:
     the comparison the prose narrates was not made (#805's third outcome)."""

@@ -4,12 +4,13 @@ verify_live_midi.py catches at its own boundary (its `main()`):
 
   * a tampered fpga/release/r1-kit.json refuses the sweep (#1728). The session
     is built before any oracle check runs, so what reaches main() is
-    drums_fx.KitRefused -- a RuntimeError, not a refusal.Refused, which the
-    `except refusal.Refused` handler #1717 added cannot see;
+    drums_fx.KitRefused -- on refusal.Refused since #2337 (a bare RuntimeError
+    until then, which the `except refusal.Refused` handler #1717 added could
+    not see, so the handler named it);
   * the oracle's own frozen target refusing (r1_candidate.Refused, a
     refusal.Refused) refuses the sweep the same way (#1717);
   * control: an execution error raised while a row is measured still leaves
-    main() as itself. The handler names its classes; it is not
+    main() as itself. The handler is `except refusal.Refused`; it is not
     `except Exception`.
 """
 from __future__ import annotations
@@ -42,9 +43,10 @@ def test_a_tampered_r1_kit_refuses_the_sweep(tmp_path, monkeypatch, capsys):
     (the fixture shape of
     test_r1_candidate.py::test_frozen_kit_is_by_value_and_a_tampered_copy_refuses).
     MidiSession builds the session before verify_live_midi.check builds the
-    oracle, so drums_fx.KitRefused is what reaches main() -- and it is not a
-    refusal.Refused, which is why the handler names it: `except
-    refusal.Refused` alone is red here.
+    oracle, so drums_fx.KitRefused is what reaches main(). It is on
+    refusal.Refused since #2337, so the handler catches it by the base alone
+    -- until that re-base `except refusal.Refused` alone was red here, and
+    the handler named the class.
 
     The spy is what tells this refusal from the oracle's: r1_candidate
     re-raises a KitRefused with the same reason text, so the printed line
@@ -68,9 +70,11 @@ def test_a_tampered_r1_kit_refuses_the_sweep(tmp_path, monkeypatch, capsys):
             raise
 
     monkeypatch.setattr(uh, "r1_kit", spy)
-    assert not issubclass(dx.KitRefused, refusal.Refused), (
-        "KitRefused is a refusal.Refused now: drop its explicit leg in "
-        "sweep_live_midi.main()")
+    assert issubclass(dx.KitRefused, refusal.Refused), (
+        "KitRefused left the refusal.Refused base: give sweep_live_midi.main() "
+        "back its explicit leg, or the sweep tracebacks on a tampered kit")
+    assert "dx.KitRefused" not in Path(slm.__file__).read_text(), (
+        "the handler names a class the base already catches; drop the leg")
     assert slm.main() == 2
     out = capsys.readouterr()
     assert len(raised) == 1

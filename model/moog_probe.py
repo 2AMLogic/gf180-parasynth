@@ -74,8 +74,12 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "audition"))
+_REFUSAL_TOOLS = os.path.join(HERE, "..", "tools")
+if _REFUSAL_TOOLS not in sys.path:
+    sys.path.append(_REFUSAL_TOOLS)
 
 from scipy.io import wavfile
+import refusal  # noqa: E402
 
 SR = 48000
 
@@ -187,7 +191,7 @@ def peak_shape(x: np.ndarray, sr: int) -> dict:
                 Q=float(fpk / bw) if bw and np.isfinite(bw) and bw > 0 else float("nan"))
 
 
-class ScanRefused(Exception):
+class ScanRefused(refusal.Refused, Exception):
     """The capture set is not the set the caller thinks it is. `skipped` lists
     (file, reason) for every WAV that could not be used."""
 

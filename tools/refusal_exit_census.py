@@ -185,27 +185,42 @@ MODULE_LEVEL = "<module>"
 # its two `except` sites catch `refusal.Refused`, which "Refused" (the attr
 # of a `refusal.Refused` handler) already counts.
 #
-# "Refusal" and "ToleranceUncited" were missing until #2162, while the
-# paragraph above called the set taken from the classes actually raised.
-# WRONG BEFORE IT WAS RIGHT: printing a changed table was the only signal,
-# and nobody reads a table for a row that is not there.  Eight handlers of
-# the eleven modules' `class Refusal(refusal.Refused, Exception)` (model/
-# osc_drift_probe.py, pnr/orfs/make_verdict.py, three under pnr/shuttle/,
-# six under tools/) were absent from it and --check was green.  "Refusal"
-# carries no homonym: tools/check_refused_base.py holds every exception
-# class of that name to refusal.Refused, and fpga/midi_session.py's
-# `@dataclass class Refusal:` is a log record that is never caught.
-# "ToleranceUncited" is tools/tone_stage_schematic.py's subclass of its own
-# Refused, raised and caught nowhere yet.  Since #2162 check() reads every
-# class statement in the scanned files (unlisted_refusal_subclasses) and is
-# RED while a subclass of the family carries a name this set does not hold,
-# so the next one is found by a command.
+# NOT A SECOND HAND LIST (#2337).  This set is every distinct NAME of a class
+# that `tools/check_refused_base.py` resolves to `refusal.Refused` on the
+# tracked, non-test tree, minus a name two classes of opposite meaning share,
+# plus NOT_A_REFUSAL_BUT_NO_EVIDENCE below.  It is still spelled out rather
+# than computed at import, because this census runs on its own and must not
+# parse the tree twice; `tools/test_refusal_exit_census.py` holds the two to
+# each other (`test_refusal_classes_agree_with_check_refused_base`), so a
+# class re-based onto the base without a name here, or a name here for a
+# class that is not on it, is red.  Until #2337 the set under-counted five
+# names that were already on the base (Refusal, NotQualified,
+# ToleranceUncited, Unverified, RegistryError) and named four whose classes
+# were not (ScanRefused, KitRefused, MidiPortRefused, ControlRefused).
+# Since #2162 check() also reads every class statement in the scanned files
+# (unlisted_refusal_subclasses) and is RED while a subclass of the family
+# carries a name this set does not hold.  "Refusal" and "ToleranceUncited"
+# were missing until then; both are on the base and so in the set below.
 REFUSAL_CLASSES = frozenset({
-    "Refused", "SourceUnavailable", "ScanRefused", "KitRefused",
+    "Refused", "Refusal", "SourceUnavailable", "ScanRefused", "KitRefused",
     "MidiPortRefused", "ControlRefused", "StaleBase",
-    "Infeasible", "CalibrationError",
-    "Refusal", "ToleranceUncited",
+    "Infeasible", "CalibrationError", "NotQualified", "ToleranceUncited",
+    "Unverified", "RegistryError", "UnwrapRefused", "RigRefusal",
+    "InventoryRefused", "PreconditionRefused", "ProseNeedsRefused",
+    "UntaggedConstant",
 })
+# Handlers whose class is NOT a refusal and whose exit code is still
+# no-evidence.  `run_case.StaleBase` is a batch-level abort ("Not a per-case
+# refusal", its own docstring; pinned as a non-refusal in
+# check_refused_base.NON_REFUSAL_ALLOWLIST) whose two handlers print REFUSED
+# and exit 2 before any case runs.  The census reads exit codes, so it keeps
+# the name; the agreement test allows exactly these names past "on the base".
+NOT_A_REFUSAL_BUT_NO_EVIDENCE = frozenset({"StaleBase"})
+# A name shared by a class on the base and a class not on it.  The census
+# matches a handler by the class NAME it writes, so it cannot separate the
+# two; the agreement test derives this set from the tree and holds it to
+# exactly the one below.
+AMBIGUOUS_NAMES = frozenset({"Rejected"})
 
 # WRONG BEFORE IT WAS RIGHT, recorded because the first table this tool printed
 # was quotable and wrong.  `Rejected` was in the set above, which made
@@ -230,12 +245,20 @@ REFUSAL_CLASSES = frozenset({
 # class is named HERE so the pass stops asking for it, with its reason
 # written above its entry the way sites_outside_set entries are.
 #
-# EMPTY.  Keyed on the finding, (file, class name), never on the bare name:
+# fpga/release/qualified_domain.py:Rejected -- re-based onto refusal.Refused by
+# #2311, so the subclass pass sees it as of the family.  Its NAME is the
+# homonym documented above (AMBIGUOUS_NAMES): tools/check_f1_rtl_record.py's
+# `Rejected` is a verdict that exits 1, so the name stays out of
+# REFUSAL_CLASSES and the uart_host handler is not counted.
+#
+# Keyed on the finding, (file, class name), never on the bare name:
 # a bare-name entry would also hide a real subclass of that name in every
 # other file, which is the silence the pass exists to prevent.  The handler
 # pass reads names, so a homonym's handlers stay uncounted either way; this
 # constant only records that the omission is a decision.
-EXCLUDED_HOMONYMS: frozenset[tuple[str, str]] = frozenset()
+EXCLUDED_HOMONYMS: frozenset[tuple[str, str]] = frozenset({
+    ("fpga/release/qualified_domain.py", "Rejected"),
+})
 
 
 class Refused(refusal.Refused, Exception):
