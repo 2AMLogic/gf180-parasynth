@@ -975,19 +975,245 @@ def test_the_scope_audit_refuses_rather_than_reporting_clean_when_it_cannot_run(
 
 
 def test_a_marker_in_an_excluded_tree_stays_out_of_both_the_set_and_the_audit(
-        monkeypatch, capsys, fixtures):
+        tmp_path, monkeypatch, capsys):
     """The exclude list is the one remaining silencer, so it is deliberate and
-    enumerated: a vendored `.loom/` document is neither scanned nor refused."""
-    rel_backing = (fixtures / "test_claim_fixture_backing.py").relative_to(ROOT).as_posix()
-    inside = write_doc(fixtures, {"scanned": f"test={rel_backing}::test_fixture_passes"})
-    code, out, _ = run_default(
-        monkeypatch, capsys,
-        includes=(inside.relative_to(ROOT).as_posix(),),
-        excludes=tuple(p for p in cdc.EXCLUDED_PREFIXES if p != "build/") + (".loom/",),
-        tracked=(".loom/docs/vendored.md",),
-    )
-    assert code == 0, out
-    assert "vendored.md" not in out
+    enumerated: a vendored `.loom/` document is neither scanned nor refused.
+
+    The vendored document is a real file on disk, in a throwaway repo (#2263).
+    Until then this control named `.loom/docs/vendored.md` in a mocked listing
+    with nothing on disk, and the checker skipped it as MISSING -- before it
+    ever reached the exclude test. Verified on origin/main @ 146cf719: with
+    `.loom/` removed from the excludes the audit still returned no stray and
+    no reason, so the control passed with or without the list entry it exists
+    to pin. The skip it depended on is the one #2263 turns into a refusal, and
+    the last block below is the half that could not fail before."""
+    repo, _git = tracked_md_repo(tmp_path, monkeypatch, {
+        "CLAUDE.md": ("# fixture\n\nThe head commit is an ancestor of itself.\n"
+                      "<!-- claim: commit=HEAD -->\n"),
+        ".loom/docs/vendored.md": _one_claim("vendored"),
+    })
+    assert (repo / ".loom" / "docs" / "vendored.md").is_file()
+    assert cdc.is_excluded(".loom/docs/vendored.md")
+    code, out, err = run_default(monkeypatch, capsys)
+    assert code == 0, (out, err)
+    assert "vendored.md" not in out + err
+    assert "1 ok" in out
+
+    # The same file with the prefix lifted is a stray: the control can fail.
+    monkeypatch.setattr(cdc, "EXCLUDED_PREFIXES",
+                        tuple(p for p in cdc.EXCLUDED_PREFIXES if p != ".loom/"))
+    code, out, err = run_default(monkeypatch, capsys)
+    assert code == 2, (out, err)
+    assert ".loom/docs/vendored.md" in out
+
+
+# --------------------------------------------------------------------------
+# the scope audit's own precondition (#2263): a tracked `.md` that is not on
+# disk must REFUSE the audit, not drop out of it
+#
+# `out_of_scope_claims()` walks `git ls-files` -- the index, not the disk --
+# and until #2263 skipped a listed file that was not on disk, twice over:
+# `if not path.is_file(): continue`, then `except (OSError, UnicodeDecodeError):
+# continue`. A document deleted from the worktree therefore left the audit
+# without a word, and the result read as "the only unchecked markers are in
+# <the files that are left>", with `err=None`. Same shape as #2251, for
+# Markdown rather than Python.
+#
+# Each control builds a throwaway `git init` repo and repoints `cdc.ROOT` at
+# it, so the listing, the path joins and the exclude test all read the fixture
+# and nothing in the real tree. Every control that names `origin/main` was run
+# RED there first; the positive control says that it is green on both trees.
+# --------------------------------------------------------------------------
+
+def _one_claim(label: str) -> str:
+    """A document holding one marker, `note=label`: prose, then its marker."""
+    return (f"# fixture document\n\n"
+            f"The claim called {label}.\n"
+            f"<!-- claim: commit=HEAD note={label} -->\n")
+
+
+def _own_git_dir(monkeypatch):
+    """A throwaway repo must be THE repo: a GIT_DIR/GIT_WORK_TREE inherited
+    from the harness would make `git init` and `ls-files` answer about ours."""
+    for k in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY"):
+        monkeypatch.delenv(k, raising=False)
+
+
+def tracked_md_repo(tmp_path, monkeypatch, docs: dict[str, str]):
+    """A throwaway `git init` repo with `docs` committed, and `cdc.ROOT` repointed at it.
+
+    Returns (repo, `git(*args, check=True)` runner). Asserts the apparatus
+    before any control relies on it: the listing `tracked_markdown()` reads
+    must hold exactly `docs`, or a control that passes below proves nothing."""
+    import subprocess
+    _own_git_dir(monkeypatch)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*a: str, check: bool = True):
+        return subprocess.run(
+            ["git", "-C", str(repo), "-c", "init.defaultBranch=main",
+             "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+             "-c", "commit.gpgsign=false", *a],
+            capture_output=True, text=True, check=check)
+
+    git("init", "-q")
+    for rel, text in docs.items():
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    git("add", "-A")
+    git("commit", "-q", "-m", "fixture")
+    listed = git("ls-files", "--", "*.md", "**/*.md").stdout.split()
+    assert sorted(listed) == sorted(docs), \
+        f"apparatus: git ls-files holds {listed}, not {sorted(docs)}"
+    monkeypatch.setattr(cdc, "ROOT", repo.resolve())
+    return repo, git
+
+
+def test_control_2263_a_tracked_md_deleted_from_the_worktree_refuses_the_scope_audit(
+        tmp_path, monkeypatch):
+    """`rm gone.md` without `git rm`: the index still lists it, the disk has
+    not. RED on origin/main @ 146cf719 -- `out_of_scope_claims([])` returned
+    `kept.md`'s one claim with `err=None`, so the result read as "the only
+    unchecked markers are in kept.md" while `gone.md`'s was evaluated by
+    nothing."""
+    repo, _git = tracked_md_repo(
+        tmp_path, monkeypatch, {"gone.md": _one_claim("gone"), "kept.md": _one_claim("kept")})
+    (repo / "gone.md").unlink()
+    strays, err = cdc.out_of_scope_claims([])
+    assert err is not None, [(c.where, c.detail) for c in strays]
+    assert "gone.md" in err, err
+    assert strays == [], \
+        "the audit's answer is the refusal, not a list over the files that are left"
+
+
+def test_2263_a_tree_whose_tracked_md_are_all_on_disk_still_reports_every_stray(
+        tmp_path, monkeypatch):
+    """GREEN on both trees. The guard does not fire on a whole tree, and the
+    audit keeps its power: a marker in each of two unscanned documents is
+    still reported by name, with no reason attached."""
+    tracked_md_repo(tmp_path, monkeypatch,
+                    {"gone.md": _one_claim("gone"), "kept.md": _one_claim("kept")})
+    strays, err = cdc.out_of_scope_claims([])
+    assert err is None, err
+    assert {cdc._rel(c.doc) for c in strays} == {"gone.md", "kept.md"}
+    assert all(c.status == cdc.REFUSED for c in strays)
+
+
+def test_control_2263_a_sparse_checkout_is_refused_the_same_way(tmp_path, monkeypatch):
+    """The same state with nobody running `rm`: `git sparse-checkout` keeps
+    the index whole and takes the file off disk. RED on origin/main @
+    146cf719 (err was None)."""
+    repo, git = tracked_md_repo(
+        tmp_path, monkeypatch, {"gone.md": _one_claim("gone"), "kept.md": _one_claim("kept")})
+    r = git("sparse-checkout", "set", "--no-cone", "/kept.md", check=False)
+    if r.returncode != 0:
+        pytest.skip(f"git sparse-checkout unavailable here: {r.stderr.strip()}")
+    assert not (repo / "gone.md").exists(), "apparatus: the file is still on disk"
+    assert git("ls-files").stdout.split() == ["gone.md", "kept.md"], \
+        "apparatus: the index no longer lists the missing file"
+    strays, err = cdc.out_of_scope_claims([])
+    assert err is not None and "gone.md" in err, (strays, err)
+
+
+def test_control_2263_a_tracked_md_on_disk_but_unreadable_is_named_not_swallowed(
+        tmp_path, monkeypatch):
+    """The arm the `is_file()` check cannot reach: the file EXISTS, so the
+    listing check passes it, and only the read fails (`PermissionError`, an
+    `OSError`). The old `except` swallowed it and said nothing. RED on
+    origin/main @ 146cf719 (err was None, with `kept.md`'s claim the whole
+    answer)."""
+    repo, _git = tracked_md_repo(
+        tmp_path, monkeypatch, {"locked.md": _one_claim("locked"), "kept.md": _one_claim("kept")})
+    locked = repo / "locked.md"
+    locked.chmod(0)
+    if os.access(locked, os.R_OK):
+        locked.chmod(0o644)
+        pytest.skip("this platform reads a mode-000 file (root, or no mode enforcement)")
+    try:
+        strays, err = cdc.out_of_scope_claims([])
+    finally:
+        locked.chmod(0o644)
+    assert err is not None and "locked.md" in err, (strays, err)
+
+
+def test_control_2263_a_tracked_md_that_is_not_utf8_is_named_not_swallowed(
+        tmp_path, monkeypatch):
+    """Present, readable, not UTF-8. The old `except` named this very error
+    and swallowed it anyway. RED on origin/main @ 146cf719 (err was None)."""
+    repo, _git = tracked_md_repo(
+        tmp_path, monkeypatch, {"bad.md": _one_claim("bad"), "kept.md": _one_claim("kept")})
+    (repo / "bad.md").write_bytes(b"<!-- claim: commit=HEAD -->\n\xff\xfe\n")
+    strays, err = cdc.out_of_scope_claims([])
+    assert err is not None and "bad.md" in err, (strays, err)
+
+
+def test_control_2263_every_missing_tracked_md_is_named_and_no_tree_is_exempt(
+        tmp_path, monkeypatch):
+    """Two missing files are both named, in one reason; and a missing file
+    under an EXCLUDED prefix is named too. The rejected alternative was to keep
+    skipping a missing file whose path is excluded or in scope, on the ground
+    that its markers are not evaluated anyway -- but a tree with a listed file
+    missing is not the tree the audit is for, and the simpler rule is the one
+    a reader can check. RED on origin/main @ 146cf719 (err was None)."""
+    gone = ("gone-a.md", "gone-b.md", ".claude/vendored-gone.md")
+    repo, _git = tracked_md_repo(
+        tmp_path, monkeypatch,
+        {**{rel: _one_claim(rel) for rel in gone}, "kept.md": _one_claim("kept")})
+    for rel in gone:
+        (repo / rel).unlink()
+    strays, err = cdc.out_of_scope_claims([])
+    assert err is not None, [(c.where, c.detail) for c in strays]
+    for name in ("gone-a.md", "gone-b.md", "vendored-gone.md"):
+        assert name in err, f"{name} is missing and not named: {err}"
+    assert "kept.md" not in err, err
+
+
+def test_control_2263_the_cli_refuses_rather_than_passing_when_a_tracked_md_is_deleted(
+        tmp_path, monkeypatch):
+    """Through the shipped entry point -- a real process, the real argv, the
+    real exit status -- because `main()` in default mode is the thing `make
+    verify` reads. `docs/gone.md` is IN the scanned set, so deleting it takes
+    its claim out of the run altogether. RED on origin/main @ 146cf719: exit 0
+    with `1 ok`, and the file named nowhere. The same repo with the file
+    restored is the control: the red is the deletion's doing, not the
+    fixture's."""
+    import subprocess
+    _own_git_dir(monkeypatch)
+    (tmp_path / "tools").mkdir()
+    shutil.copyfile(ROOT / "tools" / "check_doc_claims.py",
+                    tmp_path / "tools" / "check_doc_claims.py")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "CLAUDE.md").write_text(
+        "# fixture\n\nThe head commit is an ancestor of itself.\n<!-- claim: commit=HEAD -->\n")
+    (tmp_path / "docs" / "gone.md").write_text(_one_claim("gone"))
+    for cmd in (
+        ["git", "init", "-q", "-b", "main"],
+        ["git", "config", "user.email", "control@example.com"],
+        ["git", "config", "user.name", "control"],
+        ["git", "config", "commit.gpgsign", "false"],
+        ["git", "add", "."],
+        ["git", "commit", "-qm", "fixture"],
+    ):
+        subprocess.run(cmd, cwd=tmp_path, check=True, capture_output=True)
+
+    def run() -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(tmp_path / "tools" / "check_doc_claims.py")],
+            cwd=tmp_path, capture_output=True, text=True, check=False)
+
+    whole = run()
+    assert whole.returncode == 0 and "2 ok" in whole.stdout, (whole.stdout, whole.stderr)
+    gone = tmp_path / "docs" / "gone.md"
+    text = gone.read_text()
+    gone.unlink()
+    r = run()
+    assert r.returncode == 2, (r.returncode, r.stdout, r.stderr)
+    assert "REFUSED" in r.stderr and "docs/gone.md" in r.stderr, (r.stdout, r.stderr)
+    assert "1 ok" in r.stdout, r.stdout        # the scanned claim passed; the run is still red
+    gone.write_text(text)
+    assert run().returncode == 0
 
 
 # --------------------------------------------------------------------------
