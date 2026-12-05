@@ -4543,13 +4543,16 @@ def main(argv=None) -> int:
                          "on every record it writes")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
+    for name in ("batch", "family"):
+        if getattr(a, name) == "":
+            ap.error(f"--{name} needs a value: an empty string selects nothing")
 
     all_cases = load_cases()
     if a.list:
         sel = all_cases
-        if a.batch:
+        if a.batch is not None:
             sel = [c for c in sel if c["batch"] == a.batch]
-        if a.family:
+        if a.family is not None:
             sel = [c for c in sel if c["family"] == a.family]
         return cmd_list(sel)
 
@@ -4560,9 +4563,9 @@ def main(argv=None) -> int:
             print(f"no such case: {cid}", file=sys.stderr)
             return 2
         chosen.append(by_id[cid])
-    if a.batch:
+    if a.batch is not None:
         chosen += [c for c in all_cases if c["batch"] == a.batch]
-    if a.family:
+    if a.family is not None:
         chosen += [c for c in all_cases if c["family"] == a.family]
     if a.all:
         chosen += all_cases

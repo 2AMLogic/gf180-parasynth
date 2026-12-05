@@ -795,3 +795,37 @@ def test_the_bound_itself_is_unchanged_by_this_issue(evidence):
             assert entry["bound_db"] == pytest.approx(b["bound_db"], abs=1e-12)
             assert entry["bound_db"] == pytest.approx(
                 entry["residual_db"] + entry["alpha_db"], abs=1e-12)
+
+
+def test_an_empty_verify_source_is_dispatched_not_read_as_omitted(monkeypatch, capsys):
+    """START RED (#2274). `main()` dispatched `--verify-source` on bare truthiness,
+    so the empty path argparse accepts (`--verify-source ""`, `--verify-source=`)
+    skipped `verify_source` and fell through to the DEFAULT `check()` on the
+    committed artifact. Evidence is which function ran, never the exit code:
+    on a machine without the artifact the swallowed path also exits 3."""
+    verify_calls, check_calls = [], []
+    real_verify = ts.verify_source
+
+    def recording_verify(path):
+        verify_calls.append(path)
+        return real_verify(path)
+
+    monkeypatch.setattr(ts, "verify_source", recording_verify)
+    monkeypatch.setattr(ts.w9, "from_artifact", lambda path: ({}, {}, b""))
+    monkeypatch.setattr(ts, "check", lambda data: check_calls.append(data) or (True, []))
+
+    for argv in (["--verify-source", ""], ["--verify-source="]):
+        verify_calls.clear()
+        check_calls.clear()
+        capsys.readouterr()
+        assert ts.main(argv) == 3, argv
+        assert verify_calls == [""], f"{argv}: never reached verify_source"
+        assert check_calls == [], f"{argv}: ran the default check() instead"
+        assert "REFUSED" in capsys.readouterr().err, argv
+
+    # with no --verify-source at all the default check() is still what runs --
+    # the only thing that shows the check recorder above can record
+    verify_calls.clear()
+    check_calls.clear()
+    assert ts.main([]) == 0
+    assert verify_calls == [] and len(check_calls) == 1, (verify_calls, check_calls)

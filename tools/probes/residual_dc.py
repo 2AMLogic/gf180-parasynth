@@ -1915,10 +1915,13 @@ def main(argv=None):
     ap.add_argument("--refresh-endings", metavar="REPORT_JSON",
                     help="recompute a saved --floor-verdict report's endings from its OWN records, in place; no render")
     a = ap.parse_args(argv)
-    vs = tuple(a.voices.split(",")) if a.voices else None
-    if a.floor_summary:
+    if a.voices == "":
+        print("REFUSED: --voices needs a voice; an empty filter would silently mean every voice")
+        return 2
+    vs = tuple(a.voices.split(",")) if a.voices is not None else None
+    if a.floor_summary is not None:
         return floor_summary_cli(a.floor_summary)
-    if a.refresh_endings:
+    if a.refresh_endings is not None:
         return refresh_endings(a.refresh_endings)
     if a.floor_verdict:
         return floor_report(a.floor_verdict, a.rows_out)
