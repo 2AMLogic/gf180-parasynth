@@ -909,7 +909,12 @@ def sites_main(gate: bool, ref: str | None, root: pathlib.Path = ROOT) -> int:
     files_with_call = {path for path, src in sources.items()
                        if any(k in src for k in FINITENESS_NAMES)}
     for s in scoped:
-        by_verdict[SITE_VERDICTS[s.key][0]] += 1
+        verdict = SITE_VERDICTS[s.key]
+        # A word outside VERDICTS is not counted, so that triage_gaps can name it
+        # as a BAD-VERDICT gap instead of the count dying on it first (#2363).
+        # `in VERDICTS` is that gap's own predicate, and it does not hash the word.
+        if verdict[0] in VERDICTS:
+            by_verdict[verdict[0]] += 1
     a = [s for s in sites if s.shape == "A"]
     print(f"NaN-blind comparison sites, read from {tree_label(ref, root)}")
     behind = _git(root, "rev-list", "--count", "HEAD..origin/main")
@@ -1618,7 +1623,8 @@ def aggregates_main(gate: bool, ref: str | None, root: pathlib.Path = ROOT) -> i
                  if any(k in src for k in AGGREGATE_FINITE_NAMES)}
     for s in scoped:
         verdict = AGGREGATE_VERDICTS.get(s.key)
-        if verdict:
+        # the word is checked with triage_gaps's own predicate, not subscripted (#2363)
+        if verdict and verdict[0] in VERDICTS:
             by_verdict[verdict[0]] += 1
     filed = [s for s in scoped if s.filed]
     beyond = [s for s in scoped if not s.filed]
