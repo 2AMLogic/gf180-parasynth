@@ -36,6 +36,8 @@ NAMED = (
     "fpga/test_uart_host_pty.py",
     "fpga/test_verify_flash.py",
     "fpga/test_verify_live_midi_unwrap.py",
+    "fpga/test_verify_live_midi_output_path.py",
+    "fpga/test_pads_rom.py",
 )
 BANNED = ("--ignore", "--ignore-glob", "--deselect", "-k ")
 
