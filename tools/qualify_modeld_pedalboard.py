@@ -183,6 +183,15 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
 
     import rig_qualification as rq
+
+    def recorded(**kw) -> dict:
+        try:
+            return report(**kw)
+        except rp.Refused as why:
+            print(f"REFUSED  {why}")
+            return {"rig": RIG, "host": HOST, "outcome": "REFUSED", "why": str(why),
+                    "note": "the full record could not be built, so this one is short"}
+
     dev, qual, rec = None, None, None
     record_refused = False
     try:
@@ -190,7 +199,7 @@ def main(argv=None) -> int:
         qual = dev.qualification
     except rp.Refused as why:
         print(f"REFUSED  {why}")
-        rec, code = report(refusal=str(why)), REFUSED
+        rec, code = recorded(refusal=str(why)), REFUSED
     except rq.RigRefusal as why:
         # The rig refused to be built. Its record is attached to the exception,
         # which is the whole reason `RigRefusal` carries one.
@@ -198,20 +207,21 @@ def main(argv=None) -> int:
         print(f"the rig REFUSED to be built: {why}\n")
         if qual is not None:
             print(qual.table())
-        rec = report(qual=qual, refusal=None if qual is not None else str(why))
+        rec = recorded(qual=qual, refusal=None if qual is not None else str(why))
         code = FAIL if (qual is not None and qual.verdict == rq.FAIL) else REFUSED
     else:
         print(qual.table())
         # Guarded on its own: the try above covers its body, not this else
         # clause, and `report` refuses through `rp.environment_tuple` for a
-        # bundle `plugin_identity` cannot hash (#1980). Until it was, that
-        # refusal left main() uncaught -- a traceback, no record, after the
-        # rig had qualified.
+        # bundle `plugin_identity` cannot hash (#1980). The RECORD BUILDER
+        # refusing, after the rig measured, says nothing about the plugin, so
+        # the #122 note must not print. `recorded` is used for the fallback
+        # because it is itself guarded against a second Refused.
         try:
             rec = report(dev, qual)
         except rp.Refused as why:
             print(f"REFUSED  {why}")
-            rec, code = report(refusal=str(why)), REFUSED
+            rec, code = recorded(refusal=str(why)), REFUSED
             record_refused = True
         else:
             code = OK if qual.qualified else (
@@ -223,7 +233,11 @@ def main(argv=None) -> int:
         print(f"  {len(y)} frames  peak {float(np.abs(y).max()):.6f}  "
               f"note {dev.note}  block {dev.block}  sr {dev.sr}")
         if a.wav:
-            rp.write_clip(pathlib.Path(a.wav), y, dev.sr)
+            try:
+                rp.write_clip(pathlib.Path(a.wav), y, dev.sr)
+            except rp.Refused as why:
+                print(f"REFUSED  {why}")
+                return REFUSED
             print(f"  wrote {a.wav}")
         print("\nNEXT: record the verdict in tools/refprofile.py "
               "RIG_VERDICTS['modeld-pedalboard'] (qualified=True, with this run's "
