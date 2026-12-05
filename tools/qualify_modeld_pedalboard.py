@@ -60,11 +60,17 @@ sys.path.insert(0, str(ROOT / "audition"))
 sys.path.insert(0, str(ROOT / "tools"))
 
 import refprofile as rp                                             # noqa: E402
+import rig_qualification as rq                                      # noqa: E402
 
 OK, FAIL, REFUSED = rp.OK, rp.FAIL, rp.REFUSED
 
 RIG = "modeld-pedalboard"
 HOST = "pedalboard"
+
+#: The row `_PedalboardPlugin.qualify` appends when the host boundary refuses
+#: a render (`model/reference_rigs.py`, `except am.InsufficientEvidence`): the
+#: one row that records the boundary's own refusal rather than a measurement.
+RENDER_CHECK = "render"
 
 REOPEN_122 = """
 The gate's failure branch is a COMPLETE outcome, not an error to route around.
@@ -101,6 +107,47 @@ the plugin either way: issue #122 is NOT reopened, `RIG_VERDICTS['modeld-pedalbo
 stays `qualified: None`, and the sweep table above is kept only as evidence of
 the attempt. Correct what the refusal names, then run this again.
 """.strip()
+
+#: A plugin that LOADED and whose render the host boundary then refused
+#: (#2286). Neither note above fits, and until 2026-11-29 this run got
+#: `REOPEN_122`: the selection keyed on `qual is not None`, so a record whose
+#: own `render` row says "Nothing that needs audio was measured" was followed
+#: by "Model D under pedalboard cannot be the Mono cases' reference" -- the
+#: same wrong-blame collapse as #2106 and #2151, one level further up. It is
+#: not `NO_APPARATUS` either: both pin checks passed against the plugin, so
+#: the apparatus was there and the host refused to hand back its audio.
+RENDER_REFUSED = """
+The plugin LOADED -- both pin checks above passed against it -- but the host
+boundary refused its render: a host/latency anomaly (the REFUSED `render` row
+above) prevented any measurement of its audio. Nothing follows from this about
+the plugin's sound: issue #122 is NOT reopened, and
+`RIG_VERDICTS['modeld-pedalboard']` stays `qualified: None`. Correct what the
+`render` row names -- the plugin's reported latency against the render length
+-- and run this again.
+""".strip()
+
+
+def host_refused_render(qual) -> bool:
+    """Whether `qual` is the pure host-boundary refusal `RENDER_REFUSED` is
+    written for: the `render` row REFUSED, and every other row a PASS.
+
+    Anything else on the record means something WAS measured and the #122 note
+    stays: a FAIL is a measured defect of the plugin, and any other REFUSED row
+    is the audio itself being unjudgeable after the host did hand it back --
+    exact silence, which `test_a_silent_host_...` has decided reopens #122.
+    Keying on the `render` row alone is the input that defeats this, and each
+    arm has a control in `tools/test_qualify_modeld_pedalboard.py`."""
+    if qual is None:
+        return False
+    refused_render = False
+    for c in qual.checks:
+        if c.name == RENDER_CHECK:
+            if c.outcome != rq.REFUSED:
+                return False
+            refused_render = True
+        elif c.outcome != rq.PASS:
+            return False
+    return refused_render
 
 
 def host_version() -> str:
@@ -182,7 +229,6 @@ def main(argv=None) -> int:
                          "tool will not put one on disk")
     a = ap.parse_args(argv)
 
-    import rig_qualification as rq
     dev, qual, rec = None, None, None
     record_refused = False
     try:
@@ -240,9 +286,13 @@ def main(argv=None) -> int:
     # uncorrectable. A host with no pedalboard has measured nothing, and saying
     # otherwise would be the tool answering a question it could not ask. A rig
     # that qualified but could not be recorded measured the plugin and found it
-    # FINE, which the same note would contradict (#1980).
+    # FINE, which the same note would contradict (#1980). And a plugin that
+    # loaded but whose render the host boundary refused produced no audio to
+    # judge, so the refusal is the host's and not a finding about the plugin
+    # (#2286) -- unless something else on the record did answer.
     if code != OK:
         print("\n" + (RECORD_REFUSED if record_refused
+                      else RENDER_REFUSED if host_refused_render(qual)
                       else REOPEN_122 if qual is not None else NO_APPARATUS))
 
     if a.json:
