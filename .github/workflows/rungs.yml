@@ -582,6 +582,16 @@ jobs:
       # exclusion would retire itself. main's re-capture (a224050, #443) made
       # them pass -- the guard step's own "now PASS" branch, run on this merge --
       # so the deselects and the guard go with the merge that brought it in.
+      #
+      # A module-level constant rebound to a different literal is invisible to
+      # every per-PR check that does not run the merge union (#2230): the
+      # defect exists only in the union and only at import, and it cost each
+      # open PR a 51-minute rediscovery below. On a pull_request this checkout
+      # is the merge commit, the one place the union exists. Measured 1.3 s
+      # over 804 files; exits 2 (NO-VERDICT) when it cannot see the whole tree.
+      - name: no module constant is rebound to a different literal
+        run: python tools/check_module_constants.py
+
       - name: every tools/ test, by directory
         run: python -m pytest tools/ -q
 
