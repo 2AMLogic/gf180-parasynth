@@ -78,6 +78,13 @@ on:
       - '.github/workflows/moog-acceptance.yml'
   workflow_dispatch:
 
+# Cancel superseded pull_request runs; push and pull_request key separately
+# (PR number vs full ref) so both triggers still verify independently (#264)
+# and a started main run is never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   acceptance:
     # GitHub-hosted (free on a public repo) since the 2026-09-30 Blacksmith
@@ -95,6 +102,14 @@ jobs:
     # accumulate.
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    # Pin BLAS/OpenMP to 1 thread per process so pytest-xdist `-n auto` workers
+    # do not oversubscribe threads on a 4-vCPU runner.
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMEXPR_NUM_THREADS: '1'
+      VECLIB_MAXIMUM_THREADS: '1'
     steps:
       # fetch-depth: 0, same as dag.yml / fpga_selected.yml / rungs.yml.
       # `model/test_sound_report.py`'s provenance tests resolve the shas in
@@ -110,15 +125,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-py312-pip-acceptance-${{ hashFiles('.github/workflows/moog-acceptance.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-py312-pip-acceptance-
+            ${{ runner.os }}-py312-pip-
       # scipy: model/test_discrimination.py (#19) reads WAVs and filters with it.
       # Without it that module fails to import and the catch-all step below
       # collects nothing at all, which is how this workflow went red on main.
-      - run: python -m pip install --upgrade pip numpy scipy pytest
+      - run: python -m pip install --upgrade pip numpy scipy pytest pytest-xdist
       - name: measurement ground truth
         run: python -m pytest model/test_audio_measure.py -q
       - name: acceptance properties, and the proof they can fail
-        run: python -m pytest model/test_moog_acceptance.py -q
+        run: python -m pytest model/test_moog_acceptance.py -q -n auto
       - name: the TR-808 acceptance suite
-        run: python -m pytest model/test_808_acceptance.py -q
+        run: python -m pytest model/test_808_acceptance.py -q -n auto
       - name: the rest of the model suite
-        run: python -m pytest model spec -q --ignore=model/test_808_acceptance.py
+        run: python -m pytest model spec -q --ignore=model/test_808_acceptance.py -n auto

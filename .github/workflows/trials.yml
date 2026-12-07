@@ -45,6 +45,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Cancel superseded pull_request runs at the workflow level (including
+# `changes`). Push runs key by sha so every default-branch commit is verified
+# (matching trial-release-bound and trial-physical below).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Which suites this change can affect: tools/ci_changes.py. Every job below
   # needs it and skips only on an explicit `none` or `docs`, so a failure here
