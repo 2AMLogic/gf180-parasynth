@@ -526,6 +526,13 @@ SITE_VERDICTS = {
         _v(UNREACHABLE,
            ('count: moving_tanh and held_tanh are operation counts out of last_cost, not '
            'measurements.')),
+    ('tools/f1_level_capture.py', 'A',
+     'or abs(got - want) > 1e-4 * max(abs(want), 1e-9) + 1e-9):'):
+        _v(UNREACHABLE,
+           ('finite-checked first: _evidence_problems refuses non-finite y at L438 '
+           '(np.all(np.isfinite(y))) before computing peak and rms (got), and the '
+           'preceding or-clause at L446 (type(want) not in (int, float) or not '
+           'math.isfinite(want)) short-circuits before the comparison runs.')),
     ('tools/measure_m5a_pulse_duty.py', 'A', 'if abs(len(ref_segment) - len(pcm)) > 128:'):
         _v(UNREACHABLE,
            'integer: len() of two arrays.'),
@@ -1405,6 +1412,12 @@ AGGREGATE_VERDICTS: dict[tuple, tuple] = {
         _v(UNDETERMINED,
            ("computed in process: `envelope_peaks(cfg, duty)`'s short-band collector peak (L1249); "
             "property 11's `ok` is `worst >= ENV_PEAK_UNEQUAL_DB`.")),
+    ('tools/f1_level_capture.py', 'max', '_evidence_problems', 'max(abs(want), 1e-9)'):
+        _v(UNREACHABLE,
+           ("finite-checked first: the preceding or-clause at L446 (type(want) not in "
+            "(int, float) or not math.isfinite(want)) short-circuits before max() runs, "
+            "and abs(want) is in first position against a literal so a NaN would be "
+            "returned rather than dropped.")),
     ('tools/holdout.py', 'max', 'check', 'max(worst, FAIL)'):
         _v(UNREACHABLE,
            "integer: `OK, FAIL, REFUSED = 0, 1, 2` (L100), and `worst` starts at `OK`."),
