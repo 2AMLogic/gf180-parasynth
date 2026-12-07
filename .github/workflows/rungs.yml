@@ -24,6 +24,14 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Cancel superseded pull_request runs so rapid pushes on a PR don't pile up
+# duplicate suites. Key by PR number on pull_request and full ref on push so
+# push and pull_request never cancel each other, and a started main/measure/
+# release run is never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Which suites this change can affect: tools/ci_changes.py. Every job below
   # needs it and skips only on an explicit `none` or `docs`, so a failure here
@@ -58,6 +66,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-py312-pip-scipy-${{ hashFiles('.github/workflows/rungs.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-py312-pip-scipy-
+            ${{ runner.os }}-py312-pip-
       - run: python -m pip install numpy scipy pytest
       - run: sudo apt-get update && sudo apt-get install -y iverilog autoconf flex libfl-dev bison help2man
       - uses: actions/cache@v4
@@ -94,6 +109,13 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-py312-pip-scipy-${{ hashFiles('.github/workflows/rungs.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-py312-pip-scipy-
+            ${{ runner.os }}-py312-pip-
       - run: python -m pip install numpy scipy pytest
       - name: restore and verify the frozen Surge audio
         run: |
@@ -125,6 +147,13 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-py312-pip-yaml-${{ hashFiles('.github/workflows/rungs.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-py312-pip-yaml-
+            ${{ runner.os }}-py312-pip-
       - run: python -m pip install --upgrade pip numpy scipy pytest pyyaml
       - run: sudo apt-get update && sudo apt-get install -y iverilog
       - name: focused sound and selected-path gate
@@ -214,7 +243,14 @@ jobs:
           fetch-tags: true
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
-      - run: python -m pip install --upgrade pip numpy scipy pytest pyyaml
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-py312-pip-python-${{ hashFiles('.github/workflows/rungs.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-py312-pip-python-
+            ${{ runner.os }}-py312-pip-
+      - run: python -m pip install --upgrade pip numpy scipy pytest pytest-xdist pyyaml
 
       # The checking machinery is the one artefact nothing checked, and four CI
       # defects landed in one session because of it. An unparseable workflow is
@@ -295,7 +331,7 @@ jobs:
       - name: F3 -- measurement ground truth
         run: python -m pytest model/test_audio_measure.py -q
       - name: M2 -- the voice is musically a Minimoog
-        run: python -m pytest model/test_moog_acceptance.py -q
+        run: python -m pytest model/test_moog_acceptance.py -q -n auto
       # The two instruments issue #422 added live under tools/, which
       # `pytest model/ spec/` does not collect and which no job runs in full --
       # exactly the gap #390 found, where the SN tone-stage derivation was
@@ -339,7 +375,7 @@ jobs:
       - name: everything else
         run: >-
           python tools/run_with_rss.py --require-thread-pins --
-          python -m pytest model/ spec/ -q
+          python -m pytest model/ spec/ -q -n auto
 
       # ---------------------------------------------------------------------
       # THE GATES THEMSELVES. Every step from here to the end of this job is a
@@ -554,6 +590,13 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-py312-pip-tools-${{ hashFiles('.github/workflows/rungs.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-py312-pip-tools-
+            ${{ runner.os }}-py312-pip-
       # soundfile IS installed (unlike sympy below): the #1183 control
       # tools/test_measure_repeatability_refusal.py::
       # test_cut_into_strike_reference_exits_refused_2 reaches its subprocess
@@ -562,7 +605,7 @@ jobs:
       # Measured (#1262): with soundfile the 12 files that import the
       # soundfile-using modules give 376 passed / 0 skipped, vs 375 passed /
       # 1 skipped without; no corpus-gated test or probe misreports.
-      - run: python -m pip install --upgrade pip numpy scipy pytest pyyaml soundfile
+      - run: python -m pip install --upgrade pip numpy scipy pytest pytest-xdist pyyaml soundfile
       # Five files under tools/ shell out to iverilog (test_check_f1_rtl_record,
       # test_check_iverilog_generate_case_string, test_run_controls,
       # test_score_f1_rtl, test_trial). sympy is deliberately NOT installed:
@@ -582,8 +625,18 @@ jobs:
       # exclusion would retire itself. main's re-capture (a224050, #443) made
       # them pass -- the guard step's own "now PASS" branch, run on this merge --
       # so the deselects and the guard go with the merge that brought it in.
+      # `-n 2`, NOT `-n auto` (measured on 18 hosted ubuntu-24.04 runs in
+      # docs/ci-tools-xdist-measurement-2026-11-28.md, #1947): `-n 2` cuts
+      # wall time 1.77x on the same CPU model (32.9-48.8 min vs 50.2-85.8 min
+      # single-process) with identical outcomes (6649 passed, 27 skipped, 2
+      # xfailed), every test collected and run once, and 49% max deadline
+      # headroom. `-n auto` (4 workers) pushes 1-min load average past 4 vCPUs,
+      # causing fpga/midi_session.py's host_overloaded() check to skip 7 CLI
+      # refusal controls in tools/test_midi_session_kit_refusal.py and pushing
+      # subprocess deadline controls to 83%. `-n 2` follows `tools/ -q` so
+      # substring guards for `python -m pytest tools/ -q` stay intact.
       - name: every tools/ test, by directory
-        run: python -m pytest tools/ -q
+        run: python -m pytest tools/ -q -n 2
 
   # The fpga/ test files no other CI job runs (#853) -- the fpga half of the
   # #404 shape (tools/ above is the same repair; pnr/ is #851). Measured on a
@@ -697,6 +750,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-py312-pip-pnr-${{ hashFiles('.github/workflows/rungs.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-py312-pip-pnr-
+            ${{ runner.os }}-py312-pip-
       - run: python -m pip install --upgrade pip numpy pytest
       - name: every pnr/ test, by directory
         run: python -m pytest pnr/ -q
@@ -763,6 +823,13 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-py312-pip-yaml-${{ hashFiles('.github/workflows/rungs.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-py312-pip-yaml-
+            ${{ runner.os }}-py312-pip-
       - run: python -m pip install --upgrade pip numpy scipy pytest pyyaml
       - name: the claim checker's controls
         run: python -m pytest tools/test_check_doc_claims.py -q
@@ -780,6 +847,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-py312-pip-scipy-${{ hashFiles('.github/workflows/rungs.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-py312-pip-scipy-
+            ${{ runner.os }}-py312-pip-
       - run: python -m pip install --upgrade pip numpy scipy pytest
       - run: sudo apt-get update && sudo apt-get install -y iverilog
       - name: F1 -- ladder bit-exact
@@ -837,6 +911,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-py312-pip-scipy-${{ hashFiles('.github/workflows/rungs.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-py312-pip-scipy-
+            ${{ runner.os }}-py312-pip-
       - run: python -m pip install --upgrade pip numpy scipy pytest
       - run: sudo apt-get update && sudo apt-get install -y iverilog verilator
       - name: M1 -- one Moog voice bit-exact (full)
