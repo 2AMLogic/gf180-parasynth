@@ -2574,6 +2574,32 @@ def test_run_case_module_body_survives_executing_twice_in_one_process():
     assert "TWICE OK" in got.stdout, got.stdout[-2000:]
 
 
+def _assert_script_reached_a_verdict(got: "subprocess.CompletedProcess",
+                                     results: pathlib.Path) -> None:
+    """What `tools/run_case.py <case> --results <dir>` must come back with.
+
+    The exit status is asserted FIRST. A `StaleBase` refusal prints
+    `REFUSED: ...` and returns 2 BEFORE any result is written (run_case.py,
+    the `base_check` block in `main`), so a test that reads `F1A.json`
+    before looking at the exit status dies on `FileNotFoundError` for a temp
+    path -- which is how #2305's two failures read as unrelated defects
+    rather than as one refusal naming itself.
+    """
+    out = got.stdout + got.stderr
+    assert got.returncode in (0, 1), f"exit {got.returncode}\n{out[-3000:]}"
+    assert "already declares a domain" not in out, out[-3000:]
+    assert "Traceback" not in out, out[-3000:]
+    assert "no verdict" not in got.stdout, (
+        "F1A reached no measured verdict as a SCRIPT while the imported-module "
+        f"tests above are green -- the #115 regression's exact shape:\n{out[-3000:]}")
+    payload = json.loads((results / "F1A.json").read_text())
+    whys = [m.get("why", "") or "" for m in payload.get("metrics", {}).values()
+            if isinstance(m, dict)]
+    assert not any("already declares a domain" in w for w in whys), whys
+    assert not any("not in the cache" in w for w in whys), (
+        f"the restore above reported success yet the clip is still missing: {whys}")
+
+
 def test_run_case_script_reaches_a_verdict_on_a_filter_case(tmp_path):
     """The entry point CI actually drives, for real, on the case family that
     broke: `python tools/run_case.py F1A --results <dir>` must reach a MEASURED
@@ -2598,19 +2624,35 @@ def test_run_case_script_reaches_a_verdict_on_a_filter_case(tmp_path):
         f"clip:\n{(restore.stdout + restore.stderr)[-2000:]}")
 
     got = _run_script(["tools/run_case.py", "F1A", "--results", str(tmp_path)])
-    out = got.stdout + got.stderr
-    assert "already declares a domain" not in out, out[-3000:]
-    assert "Traceback" not in out, out[-3000:]
-    payload = json.loads((tmp_path / "F1A.json").read_text())
-    whys = [m.get("why", "") or "" for m in payload.get("metrics", {}).values()
-            if isinstance(m, dict)]
-    assert not any("already declares a domain" in w for w in whys), whys
-    assert not any("not in the cache" in w for w in whys), (
-        f"the restore above reported success yet the clip is still missing: {whys}")
-    assert got.returncode in (0, 1), f"exit {got.returncode}\n{out[-3000:]}"
-    assert "no verdict" not in got.stdout, (
-        "F1A reached no measured verdict as a SCRIPT while the imported-module "
-        f"tests above are green -- the #115 regression's exact shape:\n{out[-3000:]}")
+    _assert_script_reached_a_verdict(got, tmp_path)
+
+
+def test_a_stale_base_surfaces_as_the_runners_refusal_not_a_missing_file(tmp_path):
+    """#2305, second defect. `StaleBase` is a REFUSED: `run_case.py` prints it
+    and returns 2 before writing a result. The entry-point test above used to
+    read `F1A.json` before looking at the exit status, so in CI the refusal
+    surfaced as `FileNotFoundError` on a temp path. Drive the REAL `main` with
+    `base_check` refusing, exactly as a merge ref built on an old base makes
+    it refuse, and the shared assertion must fail naming the refusal -- as an
+    `AssertionError`, which a `FileNotFoundError` is not."""
+    prog = (
+        "import sys\n"
+        "sys.path[:0] = [sys.argv[2], sys.argv[3]]\n"          # tools/, model/
+        "import run_case as rc\n"
+        "def stale(allow_stale=False):\n"
+        "    raise rc.StaleBase('these inputs differ from origin/main: "
+        "model/drum_verify.py -- rebase onto origin/main and re-run.')\n"
+        "rc.base_check = stale\n"
+        "sys.exit(rc.main(['F1A', '--results', sys.argv[1]]))\n")
+    got = _run_script(["-c", prog, str(tmp_path), str(HERE), str(ROOT / "model")])
+    assert got.returncode == 2, (got.stdout + got.stderr)[-3000:]      # the control's own premise
+    assert "REFUSED: these inputs differ from origin/main: model/drum_verify.py" in got.stderr
+    assert not (tmp_path / "F1A.json").exists(), "a refusal wrote a result"
+
+    with pytest.raises(AssertionError,
+                       match=r"(?s)exit 2.*REFUSED: .*model/drum_verify\.py") as e:
+        _assert_script_reached_a_verdict(got, tmp_path)
+    assert "FileNotFoundError" not in str(e.value)
 
 
 def test_a_refusal_from_the_write_path_ends_the_batch_by_design(tmp_path, monkeypatch):
