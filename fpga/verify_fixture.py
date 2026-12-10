@@ -97,7 +97,7 @@ def corrupt(laid: list, how: str) -> tuple:
     """Return (writes to SEND, a sentence saying what was done). The model keeps
     the uncorrupted schedule, so whatever this removes or moves is exactly what
     the comparison has to notice."""
-    if not how:
+    if how is None:
         return list(laid), ""
     keep, note = [], ""
     if how == "no-coef-seq":
@@ -208,7 +208,7 @@ def _run(a) -> int:
     # ---- what is actually SENT ---------------------------------------------
     sent_w, note = corrupt(laid, a.wrong)
     sent = place_burst(sent_w, link) if a.wrong == "burst" else sh.place(sent_w, link)
-    if a.wrong:
+    if a.wrong is not None:
         print(f"verify_fixture: WRONG STREAM {a.wrong!r} -- {note}")
         moved = sum(1 for p, q in zip(truth, sent)
                     if p.w is q.w and p.land != q.land)

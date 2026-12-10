@@ -190,3 +190,35 @@ def test_short_wrong_stream_is_not_falsely_refused(harness):
     write lands well before n (burst) is judged, not refused."""
     assert harness(wrong="burst", mismatch_i2s=True) == 1
     assert harness(wrong="burst", mismatch_i2s=True, expect_fail=True) == 0
+
+
+# ---- an empty --wrong is UNKNOWN, not "no --wrong" (#2273) ------------------------------
+# `--wrong ""` (a shell-expanded $UNSET_VAR) used to read as omitted: corrupt(laid, "")
+# returned the uncorrupted stream and main(["--wrong", ""]) simulated CLEAN RTL -- an
+# injected-bug control that passes while injecting nothing. These bypass the file
+# harness above (its _sent() calls corrupt() too) and stub vst.simulate with a
+# recorder, so the claim is exactly "the simulator was never reached".
+def _laid():
+    host, _, _ = vf.fixtures.FIXTURES["bar808"]()
+    return vf.sh.lay_out(host.w, vf.LINKS["bench"])
+
+
+def test_corrupt_none_is_the_default_path():
+    """The control for the two below: omitted --wrong still yields the clean stream."""
+    laid = _laid()
+    assert vf.corrupt(laid, None) == (list(laid), "")
+
+
+def test_corrupt_empty_how_is_unknown_not_clean():
+    with pytest.raises(SystemExit, match="unknown --wrong ''"):
+        vf.corrupt(_laid(), "")
+
+
+@pytest.mark.parametrize("argv", [["--wrong", ""], ["--wrong="]], ids=["separate", "equals"])
+def test_empty_wrong_refuses_before_any_simulation(monkeypatch, tmp_path, argv):
+    simulated = []
+    monkeypatch.setattr(vf.stm, "SynthTopModel", _Model)
+    monkeypatch.setattr(vf.vst, "simulate", lambda *a, **k: simulated.append(a))
+    with pytest.raises(SystemExit, match="unknown --wrong ''"):
+        vf.main(argv + ["--outdir", str(tmp_path)])
+    assert simulated == []
