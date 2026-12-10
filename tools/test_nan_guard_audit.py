@@ -20,7 +20,8 @@ The two tests that are standing gates are
 They make a new NaN-blind comparison, or a new builtin `max()` / `min()` with a
 non-literal argument in a function named for a verdict, in a non-test file
 under tools/, model/ or fpga/ (outside tools/probes/) fail `make verify` until
-it has a verdict.
+it has a verdict. A call inside a nested def or a lambda is that function's
+site too (#2354), and the walk that finds it has its own control.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import nan_guard_audit as nga  # noqa: E402
+import vacuous_guard_audit as vga  # noqa: E402
 
 #: One site of each shape, and one line of each kind that is NOT a site: a
 #: docstring, a string and a `#` comment carry shape A's text and are not sites.
@@ -291,8 +293,8 @@ def test_the_report_names_its_tree_and_marks_the_sites_that_have_a_control(capsy
 # find, what it must not, and what it is blind to:
 
 #: One call of each kind that IS a site and one of each kind that is NOT: the
-#: builtin only (`np.max`, `builtins.max`), no lambda body, no function named
-#: for neither a verdict nor a property. Line numbers are read off the text.
+#: builtin only (`np.max`, `builtins.max`), no function named for neither a
+#: verdict nor a property. Line numbers are read off the text.
 AGG_TOOL = '''"""A docstring line such as max(abs(doc - a_string)) is not a site."""
 import numpy as np
 
@@ -303,7 +305,7 @@ def check(rows, worst, floor):
     span = max(rows) - min(rows)                    # a population held in a name
     peak = max(r["peak"] for r in rows)             # the filed walk's own kind
     level = max(rows["level"], 1e-30)               # first position: returned, not dropped
-    best = min(rows, key=lambda r: max(r["err"], 0))   # a lambda body is not visited
+    best = min(rows, key=lambda r: max(r["err"], 0))   # its lambda body's max is check's too
     count = max(len(rows), 1)                       # an integer is still a site
     wrapped = max(
         abs(r["w"]) for r in rows)                  # whitespace is collapsed
@@ -371,6 +373,7 @@ def test_an_aggregate_is_a_builtin_max_or_min_with_a_non_literal_argument_in_a_n
         (L_PEAK, "max", "check", 'max(r["peak"] for r in rows)', True, True),
         (L_LEVEL, "max", "check", 'max(rows["level"], 1e-30)', True, True),
         (L_BEST, "min", "check", 'min(rows, key=lambda r: max(r["err"], 0))', False, True),
+        (L_BEST, "max", "check", 'max(r["err"], 0)', True, True),
         (L_COUNT, "max", "check", "max(len(rows), 1)", False, True),
         (L_WRAP, "max", "check", 'max( abs(r["w"]) for r in rows)', True, True),
         (L_MEASURE, "max", "level_report", "max(float(np.max(x)), 1e-15)", True, True),
@@ -382,9 +385,10 @@ def test_what_is_not_a_site():
     texts = [s.text for s in sites]
     # the builtin only
     assert not [t for t in texts if "np.max(rows)" in t or "builtins" in t]
-    # a lambda body is not visited: the inner max of the `best =` line
+    # a lambda body is not a function of its own: the inner max of the `best =`
+    # line is one more site of `check` (#2354), never a site of a lambda
     assert texts.count('min(rows, key=lambda r: max(r["err"], 0))') == 1
-    assert 'max(r["err"], 0)' not in texts
+    assert [(s.shape, s.func) for s in sites if s.text == 'max(r["err"], 0)'] == [("max", "check")]
     # a function named for neither a verdict nor a property is not visited
     assert not [s for s in sites if s.func in ("_helper", "tally", "outer")]
     # the docstring
@@ -452,7 +456,7 @@ def test_only_tools_is_walked_and_test_files_and_probes_are_told_apart(tmp_path)
 def test_a_file_that_does_not_parse_is_named_and_the_rest_are_still_walked():
     sites, unparsed = _agg(**{"tools/broken.py": "def check(:\n    return max(rows)\n"})
     assert unparsed == ["tools/broken.py (SyntaxError)"]
-    assert len([s for s in sites if s.path == "tools/agg.py"]) == 11
+    assert len([s for s in sites if s.path == "tools/agg.py"]) == 12
 
 def test_python_drops_a_nan_that_is_not_first_and_returns_one_that_is():
     """The fact the whole shape rests on, asserted rather than recalled."""
@@ -466,6 +470,115 @@ def test_python_drops_a_nan_that_is_not_first_and_returns_one_that_is():
     assert math.isnan(max([], default=nan))    # default= is what is left when all is
     assert min(1.0, float("inf")) == 1.0       # an infinity compares, and is kept ...
     assert max(1.0, float("inf")) == float("inf")
+
+
+# ---------------------------------------------------------------------------
+# #2354: a nested def or a lambda is not a boundary
+# ---------------------------------------------------------------------------
+#
+# `vacuous_guard_audit._own_nodes` stops at a nested def, which is right for
+# the vacuous-guard question (#1957) and was wrong for this one: a NaN-blind
+# `max()` inside a nested def is still a NaN-blind `max()`. Inherited through
+# the shared function walk, that stop silently dropped `mono_artifact_probe
+# .summarize`'s four sites and left two table entries STALE on main. The site
+# walk is this audit's own; the refusal question keeps the narrowed one.
+
+#: A call directly in a gated function, one in a nested def, one in a lambda,
+#: one two defs down, one in a nested def inside a class method, one in a
+#: nested def that is named for a verdict itself, and one in a nested def that
+#: only refuses. Line numbers are read off the text.
+NESTED_TOOL = '''def verdict(rows, lo, hi):
+    def worst(cells):
+        return max(c["w"] for c in cells)
+
+    gap = lambda r: min(r["gap"], 0.0)
+    return worst(rows), gap(rows[0]), max(abs(r["e"]) for r in rows)
+
+def report(rows):
+    def inner(cells):
+        def deepest(x):
+            return max(x, 1.0)
+        return deepest(cells)
+    return inner(rows)
+
+class Audit:
+    def check(self, rows):
+        def helper(cells):
+            return min(cells)
+        return helper(rows)
+
+def summarise(rows):
+    def audit(cells):
+        return max(cells)
+    return audit(rows)
+
+def decide(rows):
+    def helper(cells):
+        if not cells:
+            raise Refused("empty")
+        return min(cells)
+    return helper(rows)
+'''
+L_N_WORST = _line(NESTED_TOOL, 'return max(c["w"] for c in cells)')
+L_N_LAMBDA = _line(NESTED_TOOL, 'gap = lambda r: min(r["gap"], 0.0)')
+L_N_OWN = _line(NESTED_TOOL, 'max(abs(r["e"]) for r in rows)')
+L_N_DEEP = _line(NESTED_TOOL, "return max(x, 1.0)")
+L_N_METHOD = _line(NESTED_TOOL, "            return min(cells)")
+L_N_AUDIT = _line(NESTED_TOOL, "        return max(cells)")
+L_N_HELPER = _line(NESTED_TOOL, 'raise Refused("empty")') + 1
+
+def _nested_sites(src=NESTED_TOOL):
+    return nga.aggregate_sites({"tools/nested.py": src})[0]
+
+def test_a_max_or_min_inside_a_nested_def_or_a_lambda_is_a_site_of_the_gated_function():
+    """Every call in the fixture is found, and each is the site of the nearest
+    function the gate visits: the enclosing one when the nested def is not
+    named for a verdict, the nested def itself when it is. One call, one key."""
+    sites, unparsed = nga.aggregate_sites({"tools/nested.py": NESTED_TOOL})
+    assert unparsed == []
+    assert [(s.lineno, s.shape, s.func, s.text, s.filed, s.in_scope)
+            for s in sites if s.lineno != L_N_HELPER] == [
+        (L_N_WORST, "max", "verdict", 'max(c["w"] for c in cells)', True, True),
+        (L_N_LAMBDA, "min", "verdict", 'min(r["gap"], 0.0)', True, True),
+        (L_N_OWN, "max", "verdict", 'max(abs(r["e"]) for r in rows)', True, True),
+        (L_N_DEEP, "max", "report", "max(x, 1.0)", False, True),
+        (L_N_METHOD, "min", "Audit.check", "min(cells)", False, True),
+        (L_N_AUDIT, "max", "summarise.audit", "max(cells)", False, True)]
+    # a nested def that only refuses is gated through its enclosing function;
+    # its own copy is the NOT GATED count every refusing function gets
+    assert sorted((s.func, s.named, s.in_scope) for s in sites if s.lineno == L_N_HELPER) == [
+        ("decide", "name", True), ("decide.helper", "refuses", False)]
+    # the nested def named for a verdict is visited once, as itself
+    assert [s.func for s in sites if s.lineno == L_N_AUDIT] == ["summarise.audit"]
+    assert not [s for s in sites if "lambda" in s.func]
+
+def test_the_nested_sites_are_lost_and_go_stale_if_the_walk_reverts_to_vga_own_nodes(monkeypatch):
+    """CONTROL (verification rule 8). The input that defeats the discovery is
+    the walk main had: `vga._own_nodes`, which stops at a nested def. Put
+    back, it drops every nested and lambda site, and a table written against
+    the real walk goes STALE -- the two gaps `--aggregates --check` printed on
+    main for `summarize`'s `max(v)` and `min(v)`, here for five keys."""
+    sites = _nested_sites()
+    table = {s.key: nga._v(nga.UNREACHABLE, "fixture") for s in sites if s.in_scope}
+    assert len(table) == 7
+    monkeypatch.setattr(nga, "AGGREGATE_VERDICTS", table)
+    assert nga.aggregate_gaps(sites, root=NOWHERE) == []
+    monkeypatch.setattr(nga, "_site_nodes", lambda fn, own: vga._own_nodes(fn))
+    reverted = _nested_sites()
+    assert [(s.func, s.text) for s in reverted] == [
+        ("verdict", 'max(abs(r["e"]) for r in rows)'), ("summarise.audit", "max(cells)"),
+        ("decide.helper", "min(cells)")]
+    gaps = nga.aggregate_gaps(reverted, root=NOWHERE)
+    # the five nested and lambda sites, in the table's order; `verdict`'s own
+    # call and the nested def named for a verdict survive the reversion
+    assert gaps == [
+        f"STALE verdict names a line that is no longer a site: {key}\n"
+        f"    the max()/min() was edited, moved or deleted; re-triage or drop the entry"
+        for key in [("tools/nested.py", "max", "report", "max(x, 1.0)"),
+                    ("tools/nested.py", "max", "verdict", 'max(c["w"] for c in cells)'),
+                    ("tools/nested.py", "min", "Audit.check", "min(cells)"),
+                    ("tools/nested.py", "min", "decide", "min(cells)"),
+                    ("tools/nested.py", "min", "verdict", 'min(r["gap"], 0.0)')]]
 
 
 # ---------------------------------------------------------------------------
@@ -508,7 +621,7 @@ def test_a_max_or_min_added_with_no_verdict_is_a_gap_that_names_the_call(monkeyp
     monkeypatch.setattr(nga, "AGGREGATE_VERDICTS", {})
     sites, _ = _agg()
     gaps = nga.aggregate_gaps(sites, root=NOWHERE)
-    assert len(gaps) == 10                        # the fixture's; quiet_level's is not gated
+    assert len(gaps) == 11                        # the fixture's; quiet_level's is not gated
     assert gaps[0] == (
         f"UNTRIAGED tools/agg.py:{L_ACC} [max] check: max(worst, abs(rows[0] - rows[1]))\n"
         "    add an entry to tools/nan_guard_audit.py::AGGREGATE_VERDICTS keyed\n"
