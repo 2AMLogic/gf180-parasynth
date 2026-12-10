@@ -10,8 +10,9 @@ criteria, one test each:
   * a new unknown SHA cannot pass by copying a historical exception;
   * an absent main ref, or a shallow clone, is an explicit UNAVAILABLE.
 
-The last five read the committed tree: the three unknowns and the control,
-their annotations, their READMEs and the Makefile job.
+The committed-tree cases read the three unknowns and the control, their
+annotations, their READMEs and the Makefile job; the #2027 section at the end
+does the same for every record under docs/scorecard/.
 
 The shallow case is the one to keep: a commit that IS on main, fetched as its
 own shallow tip, makes `git merge-base --is-ancestor` answer "not an ancestor".
@@ -22,6 +23,7 @@ saw a shallow clone and answered UNRESOLVED for that true ancestor.
 """
 from __future__ import annotations
 
+import collections
 import json
 import os
 import pathlib
@@ -119,7 +121,7 @@ def pasted_annotation():
     return d[ccsp.ANNOTATION]
 
 
-LOW_TAIL, LOW_TAIL_SHA = "low-tail/low-tail.json", ccsp.HISTORICAL_UNKNOWN["low-tail/low-tail.json"]["commit"]
+LOW_TAIL, LOW_TAIL_SHA = "low-tail/low-tail.json", ccsp.HISTORICAL_UNKNOWN["cymbal-369/low-tail/low-tail.json"]["commit"]
 
 
 # ---------------------------------------------------------------------------
@@ -347,13 +349,13 @@ def test_the_command_names_each_unresolved_claim_by_path_and_sha(tmp_path):
     clone, shas = origin_clone(tmp_path)
     local = commit(clone, "local-only")
     put(clone, LOW_TAIL, record(LOW_TAIL_SHA))
-    put(clone, "vca-clip/vca-clip.json", record(ccsp.HISTORICAL_UNKNOWN["vca-clip/vca-clip.json"]["commit"]))
+    put(clone, "vca-clip/vca-clip.json", record(ccsp.HISTORICAL_UNKNOWN["cymbal-369/vca-clip/vca-clip.json"]["commit"]))
     put(clone, "x/local.json", record(local))
     put(clone, "tone-knob/tone-knob.json", record(shas[0]))
     p = run_tool(clone)
     out = "\n".join(p.stdout.splitlines())
     assert p.returncode == ccsp.ec.FAIL, p.stdout + p.stderr
-    for rel, sha in [(LOW_TAIL, LOW_TAIL_SHA), ("vca-clip/vca-clip.json", ccsp.HISTORICAL_UNKNOWN["vca-clip/vca-clip.json"]["commit"]),
+    for rel, sha in [(LOW_TAIL, LOW_TAIL_SHA), ("vca-clip/vca-clip.json", ccsp.HISTORICAL_UNKNOWN["cymbal-369/vca-clip/vca-clip.json"]["commit"]),
                      ("x/local.json", local)]:
         assert f"UNRESOLVED" in out and f"{FAMILY}/{rel}  {sha}  " in out, (rel, p.stdout)
     assert f"RESOLVED            {FAMILY}/tone-knob/tone-knob.json  {shas[0]}" in out
@@ -452,34 +454,22 @@ def test_the_committed_records_are_three_unknowns_and_one_resolved():
     by = {r["path"][len(FAMILY) + 1:]: r for r in rep.rows}
     assert sorted(by) == ["low-tail/low-tail.json", "low-tail/m-origin.json",
                           "tone-knob/tone-knob.json", "vca-clip/vca-clip.json"]
-    for rel, entry in ccsp.HISTORICAL_UNKNOWN.items():
-        assert by[rel]["sha"] == entry["commit"], rel
-        assert by[rel]["verdict"] == ccsp.HISTORICAL, by[rel]
-        assert "not a verified source" in by[rel]["detail"]
+    for rel, row in by.items():
+        if rel == "tone-knob/tone-knob.json":
+            continue
+        assert row["sha"] == ccsp.HISTORICAL_UNKNOWN["cymbal-369/" + rel]["commit"], rel
+        assert row["verdict"] == ccsp.HISTORICAL, row
+        assert "not a verified source" in row["detail"]
     assert by["tone-knob/tone-knob.json"]["verdict"] == ccsp.RESOLVED
     assert rep.counts() == {ccsp.HISTORICAL: 3, ccsp.RESOLVED: 1}
     assert rep.exit_code == ccsp.ec.PASS
     text = "\n".join(rep.lines())
-    for entry in ccsp.HISTORICAL_UNKNOWN.values():
-        assert entry["commit"] in text
+    for key, entry in ccsp.HISTORICAL_UNKNOWN.items():
+        if key.startswith("cymbal-369/") and key != "cymbal-369/candidate3/candidate3.json" \
+                and key != "cymbal-369/mid-band/mid-band.json":       # the three this family carries controls_pass for
+            assert entry["commit"] in text
     assert "3 historical unknowns (annotated, never verified), 1 resolvable, 0 unresolved, 0 defect, 0 unavailable" in text
     assert ref == "origin/main" or state["main"], state      # the fallback is never silent
-
-
-@pytest.mark.parametrize("rel", sorted(ccsp.HISTORICAL_UNKNOWN))
-def test_each_committed_annotation_states_the_failed_lookup_and_its_date(rel):
-    """A reader of the JSON alone can tell the source is unresolved, which
-    lookup said so and when -- and the annotation agrees with the table that
-    lets it through the gate."""
-    entry = ccsp.HISTORICAL_UNKNOWN[rel]
-    d = json.loads((ROOT / FAMILY / rel).read_text())
-    assert d["commit"] == entry["commit"] and d["sources_dirty"] is False and d["controls_pass"] is True
-    assert ccsp.annotation_defect(d, entry) is None
-    a = d[ccsp.ANNOTATION]
-    assert a["recorded_commit"] == entry["commit"] and a["status"] == "unresolved"
-    assert a["lookup"]["is_ancestor"] is False and a["lookup"]["github_http_status"] == 422
-    assert a["recorded"] == a["lookup"]["date"] == ccsp.RECORDED
-    assert entry["landed_by"] in a["landed_by"]
 
 
 def test_the_control_record_is_untouched_by_annotation():
@@ -513,3 +503,494 @@ def test_the_check_runs_in_the_full_history_verification_job():
     assert "tools/check_cymbal_source_provenance.py" in make
     full = make.split("verify-full:", 1)[1].split("\n\n", 2)[0]
     assert "tools/check_cymbal_source_provenance.py" in full
+
+
+# ---------------------------------------------------------------------------
+# the gate over every scorecard record (#2027)
+#
+# #1940 judged four records. 41 more under docs/scorecard/ cite a commit that
+# is not on main and nothing read them. The wide gate reads every JSON object
+# there that states a commit -- a top-level `commit`, or `provenance.commit` --
+# and sorts each claim into what a reader can do about it:
+#
+#   RESOLVED             ancestor of main: the tree can be checked out
+#   HISTORICAL-UNKNOWN   on no ref of origin; annotated, keyed here by path+SHA
+#   ON-ORIGIN-NOT-MAIN   origin still holds the object; keyed here by path+SHA
+#   NOT-ON-MAIN          a ref of THIS clone reaches it: work not yet merged
+#   UNRESOLVABLE         an abbreviated SHA at one of the legacy paths
+#   UNRESOLVED / DEFECT  nothing accounts for it, or it contradicts itself
+#   UNAVAILABLE          this checkout cannot say
+#
+# Only the last two fail. The 33 and the 7 are reported because failing them
+# is unsatisfiable without regenerating measurements nobody says are wrong;
+# each still has to be keyed by path AND SHA in the tool, so the classes do not
+# admit a new record by themselves.
+#
+# The case to keep is the amended commit: its object is still in the clone, so
+# `git cat-file -e` finds it and #1940's lookup called that "on a ref of this
+# clone". No ref reaches it. It is the exact pathology behind the three
+# historical unknowns, and the wide gate fails it.
+# ---------------------------------------------------------------------------
+SCAN = ccsp.SCAN_ROOT
+HELD_REL = "m5-artifacts-333/probe/drive.json"          # one of the 33, as committed
+SHORT_REL = "clap-l2/clap-phrase.json"                  # one of the 7, as committed
+NEW_HISTORICAL = ["cymbal-369/candidate3/candidate3.json", "cymbal-369/mid-band/mid-band.json",
+                  "gate-379/mars-calibration/calibration.json",
+                  "gate-379/mars-calibration/calibrationforcek12.json",
+                  "gate-379/mars-calibration/calibrationforcek5.json"]
+HELD_HEADER = ("0 resolvable, 0 historical unknowns (annotated, never verified), "
+               "1 on origin but not on main (recorded 2026-11-28, never verified), "
+               "0 on a ref of this clone only, 0 unresolvable as written (abbreviated SHA), "
+               "0 unresolved, 0 defect, 0 unavailable")
+
+
+def committed(rel):
+    """(record, where, sha) of a record as committed, read from the tree -- the
+    expected SHA comes from the record, never from the table under test."""
+    d = json.loads((ROOT / SCAN / rel).read_text())
+    if "commit" in d:
+        return d, "top", d["commit"]
+    return d, "provenance", d["provenance"]["commit"]
+
+
+def wput(repo, rel, obj):
+    """Write one record at SCAN_ROOT/rel and return its path."""
+    p = pathlib.Path(repo) / SCAN / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(obj, indent=1) + "\n")
+    return p
+
+
+def wall(repo, main_ref="origin/main"):
+    return ccsp.evaluate_all(str(repo), SCAN, main_ref)
+
+
+def alone(repo, rel, obj, main_ref="origin/main"):
+    wput(repo, rel, obj)
+    rep = wall(repo, main_ref)
+    assert len(rep.rows) == 1, rep.lines()
+    return rep
+
+
+def set_commit(obj, where, sha):
+    (obj if where == "top" else obj["provenance"])["commit"] = sha
+    return obj
+
+
+# ---------------------------------------------------------------------------
+# what is judged, and what passes
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("where", ["top", "provenance"])
+def test_all_judges_a_commit_wherever_the_record_states_it(tmp_path, where):
+    clone, shas = origin_clone(tmp_path)
+    obj = {"commit": shas[0], "sources_dirty": False} if where == "top" else {"provenance": {"commit": shas[0]}}
+    rep = alone(clone, "a/r.json", obj)
+    assert rep.rows[0]["verdict"] == ccsp.RESOLVED and rep.rows[0]["where"] == where
+    assert rep.rows[0]["sha"] == shas[0] and rep.exit_code == ccsp.ec.PASS
+
+
+def test_all_a_commit_on_a_branch_of_this_clone_is_reported_not_failed(tmp_path):
+    """The state of every record written on a PR branch before it merges: the
+    object is here, a ref here reaches it, and it is not on main yet."""
+    clone, _ = origin_clone(tmp_path)
+    git(clone, "checkout", "-q", "-b", "feature/x", "main")
+    local = commit(clone, "on-a-branch")
+    rep = alone(clone, "a/r.json", {"commit": local})
+    assert rep.rows[0]["verdict"] == ccsp.LOCAL
+    assert "refs/heads/feature/x" in rep.rows[0]["detail"] and "not on origin/main" in rep.rows[0]["detail"]
+    assert rep.exit_code == ccsp.ec.PASS
+
+
+def test_all_an_amended_away_commit_is_unresolved_though_its_object_remains(tmp_path):
+    """`git cat-file -e` finds the old commit; no ref reaches it. A gate that
+    read presence as 'on a ref of this clone' would pass the #1940 pathology."""
+    clone, _ = origin_clone(tmp_path)
+    git(clone, "checkout", "-q", "-b", "feature/x", "main")
+    old = commit(clone, "will-be-amended")
+    git(clone, "commit", "-q", "--amend", "-m", "amended")
+    assert git(clone, "rev-parse", "HEAD").stdout.strip() != old
+    assert git(clone, "cat-file", "-e", old + "^{commit}").returncode == 0
+    rep = alone(clone, "a/r.json", {"commit": old})
+    assert rep.rows[0]["verdict"] == ccsp.UNRESOLVED
+    assert "no ref of this clone reaches it" in rep.rows[0]["detail"]
+    assert rep.exit_code == ccsp.ec.FAIL
+
+
+# ---------------------------------------------------------------------------
+# the injected control the issue names, and its positive
+# ---------------------------------------------------------------------------
+def test_all_a_copied_record_citing_an_unreachable_sha_with_no_annotation_fails(tmp_path):
+    """Acceptance criterion: a copy of a scorecard record with `commit` set to
+    an unreachable SHA and no annotation makes the gate fail."""
+    clone, _ = origin_clone(tmp_path)
+    d, where, _ = committed(HELD_REL)
+    copy = set_commit(json.loads(json.dumps(d)), where, UNKNOWN_SHA)
+    assert ccsp.ANNOTATION not in copy
+    rep = alone(clone, HELD_REL, copy)
+    assert rep.rows[0]["verdict"] == ccsp.UNRESOLVED and rep.exit_code == ccsp.ec.FAIL
+    assert "no source_provenance annotation accounts for it" in rep.rows[0]["detail"]
+
+
+def test_all_a_copy_of_an_on_origin_not_main_record_is_reported_and_does_not_fail(tmp_path):
+    """Acceptance criterion, the other half: the same copy, unmodified, does not
+    fail -- though its commit is in no ref of this clone at all."""
+    clone, _ = origin_clone(tmp_path)
+    d, _, sha = committed(HELD_REL)
+    assert git(clone, "cat-file", "-e", sha + "^{commit}", check=False).returncode != 0
+    rep = alone(clone, HELD_REL, d)
+    row = rep.rows[0]
+    assert row["verdict"] == ccsp.HELD and row["sha"] == sha
+    assert f"GitHub commits API answered 200 on {ccsp.RECORDED}" in row["detail"]
+    assert "reported, not failed" in row["detail"] and "not a verified source" in row["detail"]
+    assert rep.exit_code == ccsp.ec.PASS and rep.lines()[0] == HELD_HEADER
+
+
+@pytest.mark.parametrize("rel, sha", [
+    ("x/copy.json", None),          # a tabled SHA at a path that is not in the table
+    (HELD_REL, UNKNOWN_SHA),        # the table's path with a SHA that is not in it
+], ids=["table-sha-elsewhere", "table-path-other-sha"])
+def test_all_a_held_entry_is_keyed_by_path_and_sha(tmp_path, rel, sha):
+    clone, _ = origin_clone(tmp_path)
+    d, where, tabled = committed(HELD_REL)
+    rep = alone(clone, rel, set_commit(d, where, sha or tabled))
+    assert rep.rows[0]["verdict"] == ccsp.UNRESOLVED and rep.exit_code == ccsp.ec.FAIL
+
+
+def test_all_a_held_record_whose_commit_reaches_main_resolves(tmp_path, monkeypatch):
+    """A table never overrides a positive: once the commit is on main the row
+    is RESOLVED and the stale entry is reported, not failed."""
+    clone, shas = origin_clone(tmp_path)
+    monkeypatch.setitem(ccsp.HELD_ON_ORIGIN, "x/r.json", {"commit": shas[0]})
+    monkeypatch.setitem(ccsp.HELD_ON_ORIGIN, "x/never-seen.json", {"commit": UNKNOWN_SHA})
+    rep = alone(clone, "x/r.json", {"commit": shas[0]})
+    assert rep.rows[0]["verdict"] == ccsp.RESOLVED and rep.exit_code == ccsp.ec.PASS
+    assert [n for n in rep.notes if "stale HELD_ON_ORIGIN entry: x/r.json" in n]
+    assert not [n for n in rep.notes if "x/never-seen.json" in n]      # absent from the scan root: not judged, not stale
+
+
+def test_all_a_historical_unknown_needs_its_annotation(tmp_path):
+    """One of the five records annotated under #2027, as it was before."""
+    clone, _ = origin_clone(tmp_path)
+    d, _, sha = committed(NEW_HISTORICAL[0])
+    bare = json.loads(json.dumps(d))
+    del bare[ccsp.ANNOTATION]
+    rep = alone(clone, NEW_HISTORICAL[0], bare)
+    assert rep.rows[0]["verdict"] == ccsp.UNRESOLVED and rep.exit_code == ccsp.ec.FAIL
+    rep = alone(clone, NEW_HISTORICAL[0], d)
+    assert rep.rows[0]["verdict"] == ccsp.HISTORICAL and rep.exit_code == ccsp.ec.PASS
+    assert "not a verified source" in rep.rows[0]["detail"]
+
+
+def test_all_a_pasted_annotation_on_a_new_record_does_not_pass(tmp_path):
+    clone, _ = origin_clone(tmp_path)
+    rep = alone(clone, "x/new.json", {"commit": UNKNOWN_SHA, **{ccsp.ANNOTATION: pasted_annotation()}})
+    assert rep.rows[0]["verdict"] == ccsp.UNRESOLVED and rep.exit_code == ccsp.ec.FAIL
+    assert "not a recognised historical exception" in rep.rows[0]["detail"]
+
+
+def test_all_an_annotated_record_whose_commit_resolves_is_a_defect(tmp_path):
+    clone, shas = origin_clone(tmp_path)
+    rep = alone(clone, "x/r.json", {"commit": shas[0], **{ccsp.ANNOTATION: pasted_annotation()}})
+    assert rep.rows[0]["verdict"] == ccsp.DEFECT and rep.exit_code == ccsp.ec.FAIL
+
+
+# ---------------------------------------------------------------------------
+# the abbreviated SHAs: the seven are reported, an eighth fails
+# ---------------------------------------------------------------------------
+def test_all_an_abbreviated_commit_at_a_legacy_path_is_reported_not_failed(tmp_path):
+    clone, _ = origin_clone(tmp_path)
+    d, _, sha = committed(SHORT_REL)
+    assert not ccsp.is_sha40(sha)
+    rep = alone(clone, SHORT_REL, d)
+    assert rep.rows[0]["verdict"] == ccsp.UNRESOLVABLE and rep.exit_code == ccsp.ec.PASS
+    assert "does not guess" in rep.rows[0]["detail"] and sha in rep.rows[0]["detail"]
+
+
+@pytest.mark.parametrize("rel, sha", [
+    ("x/new.json", None),          # the legacy spelling at a new path
+    (SHORT_REL, "deadbeef"),       # the legacy path with a different abbreviation
+], ids=["new-path", "other-abbreviation"])
+def test_all_an_abbreviated_commit_outside_the_legacy_paths_fails(tmp_path, rel, sha):
+    clone, _ = origin_clone(tmp_path)
+    d, where, tabled = committed(SHORT_REL)
+    rep = alone(clone, rel, set_commit(d, where, sha or tabled))
+    assert rep.rows[0]["verdict"] == ccsp.UNRESOLVED and rep.exit_code == ccsp.ec.FAIL
+    assert "40-hex" in rep.rows[0]["detail"]
+
+
+# ---------------------------------------------------------------------------
+# what cannot be answered is refused, never guessed
+# ---------------------------------------------------------------------------
+def test_all_a_shallow_clone_refuses_rather_than_calling_anything_unresolved(tmp_path):
+    clone, shas = origin_clone(tmp_path, depth=1)
+    git(clone, "fetch", "-q", "--depth", "1", "origin", shas[0])
+    wput(clone, "a/tip.json", {"commit": shas[1]})        # inside the fetched history
+    wput(clone, "a/older.json", {"commit": shas[0]})      # a TRUE ancestor, fetched as its own tip
+    wput(clone, "a/gone.json", {"commit": UNKNOWN_SHA})
+    rep = wall(clone)
+    assert {r["path"].rsplit("/", 1)[1]: r["verdict"] for r in rep.rows} == {
+        "tip.json": ccsp.RESOLVED, "older.json": ccsp.UNAVAILABLE, "gone.json": ccsp.UNAVAILABLE}
+    assert rep.exit_code == ccsp.ec.REFUSED
+
+
+def test_all_an_absent_main_ref_refuses(tmp_path):
+    repo = tmp_path / "plain"
+    git(tmp_path, "init", "-q", "-b", "main", str(repo))
+    rep = alone(repo, "a/r.json", {"commit": commit(repo, "only")})
+    assert rep.rows[0]["verdict"] == ccsp.UNAVAILABLE and rep.exit_code == ccsp.ec.REFUSED
+    p = run_tool(repo, "--all")
+    assert p.returncode == ccsp.ec.REFUSED and p.stdout.rstrip().endswith(
+        "REFUSED: this checkout cannot answer; no verdict was reached")
+
+
+def test_all_an_unreadable_record_is_refused_and_a_non_object_is_not_judged(tmp_path):
+    """A file that cannot be parsed could be hiding a claim, so it refuses. A
+    JSON list (run_all.py's own records are) states no top-level commit, so it
+    is skipped -- and the count of skipped files is printed, not dropped."""
+    clone, shas = origin_clone(tmp_path)
+    wput(clone, "a/r.json", {"commit": shas[0]})
+    wput(clone, "a/list.json", [{"job": "x"}])
+    wput(clone, "b/other.json", {"source_commit": shas[0]})
+    broken = pathlib.Path(clone) / SCAN / "c" / "broken.json"
+    broken.parent.mkdir(parents=True)
+    broken.write_text("{not json")
+    with pytest.raises(ccsp.Refused, match="broken.json: not readable as JSON"):
+        wall(clone)
+    broken.unlink()
+    rep = wall(clone)
+    assert [r["path"].rsplit("/", 1)[1] for r in rep.rows] == ["r.json"]
+    assert rep.exit_code == ccsp.ec.PASS
+    assert not rep.notes and rep.blind_note.startswith(
+        "2 JSON files under docs/scorecard/ state no commit this gate reads"), rep.blind_note
+    assert "1 under another key (source_commit)" in rep.blind_note
+
+
+def test_all_a_scan_root_with_nothing_to_judge_is_refused(tmp_path):
+    clone, _ = origin_clone(tmp_path)
+    p = run_tool(clone, "--all", "--scan-root", "docs/nowhere")
+    assert p.returncode == ccsp.ec.REFUSED and "REFUSED: no JSON" in p.stdout
+
+
+# ---------------------------------------------------------------------------
+# the command, as make and a person run it
+# ---------------------------------------------------------------------------
+def test_all_the_command_names_every_verdict_and_its_count(tmp_path):
+    clone, shas = origin_clone(tmp_path)
+    d, where, _ = committed(HELD_REL)
+    s, swhere, _ = committed(SHORT_REL)
+    git(clone, "checkout", "-q", "-b", "feature/x", "main")
+    local = commit(clone, "on-a-branch")
+    wput(clone, "ok/r.json", {"commit": shas[0]})
+    wput(clone, "branch/r.json", {"commit": local})
+    wput(clone, HELD_REL, d)
+    wput(clone, SHORT_REL, s)
+    wput(clone, "bad/r.json", {"commit": UNKNOWN_SHA})
+    wput(clone, "bad/short.json", set_commit(json.loads(json.dumps(s)), swhere, "1c8a941a"))
+    p = run_tool(clone, "--all")
+    out = p.stdout
+    assert p.returncode == ccsp.ec.FAIL, out + p.stderr
+    assert ("1 resolvable, 0 historical unknowns (annotated, never verified), "
+            "1 on origin but not on main (recorded 2026-11-28, never verified), "
+            "1 on a ref of this clone only, 1 unresolvable as written (abbreviated SHA), "
+            "2 unresolved, 0 defect, 0 unavailable") in out
+    assert f"RESOLVED            {SCAN}/ok/r.json  top  {shas[0]}" in out
+    assert f"ON-ORIGIN-NOT-MAIN  {SCAN}/{HELD_REL}  {where}  {d['commit'] if where == 'top' else d['provenance']['commit']}" in out
+    assert f"UNRESOLVABLE        {SCAN}/{SHORT_REL}  {swhere}  {s['commit'] if swhere == 'top' else s['provenance']['commit']}" in out
+    assert f"UNRESOLVED          {SCAN}/bad/r.json  top  {UNKNOWN_SHA}" in out
+    assert out.rstrip().endswith("FAIL: a claim is unresolved or self-contradictory (see above)")
+
+
+def test_all_the_command_passes_when_everything_is_accounted_for(tmp_path):
+    clone, shas = origin_clone(tmp_path)
+    wput(clone, "ok/r.json", {"commit": shas[0]})
+    wput(clone, HELD_REL, committed(HELD_REL)[0])
+    p = run_tool(clone, "--all")
+    assert p.returncode == ccsp.ec.PASS, p.stdout + p.stderr
+    assert "PASS: every claim resolves or is accounted for (see above)" in p.stdout
+    assert "NOT verified sources" in p.stdout
+
+
+# ---------------------------------------------------------------------------
+# --scan --ask-origin: the 8 / 33 split, reproducible instead of hand-counted
+# ---------------------------------------------------------------------------
+def _scan_with_answers(tmp_path, monkeypatch, answers):
+    clone, shas = origin_clone(tmp_path)
+    wput(clone, "a/top.json", {"commit": shas[1]})                    # on main: never asked
+    wput(clone, "a/held.json", {"commit": "a" * 40})                  # 200
+    wput(clone, "a/held-too.json", {"commit": "a" * 40})              # same SHA, second record
+    wput(clone, "a/gone.json", {"commit": "b" * 40})                  # 422
+    wput(clone, "a/muted.json", {"commit": "c" * 40})                 # no answer
+    wput(clone, "a/local.json", {"provenance": {"commit": "d" * 40}})  # 403: not an answer either
+    wput(clone, "a/short.json", {"commit": "1f8e267d-dirty"})         # never asked
+    asked = []
+    def ask(slug, sha):
+        asked.append((slug, sha))
+        return answers.get(sha)
+    monkeypatch.setattr(ccsp, "github_commit_status", ask)
+    return clone, asked
+
+
+def test_scan_ask_origin_splits_the_unresolved_by_what_origin_answers(tmp_path, monkeypatch, capsys):
+    clone, asked = _scan_with_answers(tmp_path, monkeypatch, {"a" * 40: 200, "b" * 40: 422, "c" * 40: 403, "d" * 40: None})
+    assert ccsp.main(["--repo", str(clone), "--scan", "--ask-origin", "--slug", "t/t"]) == ccsp.ec.REFUSED
+    out = capsys.readouterr().out
+    assert sorted(asked) == [("t/t", "a" * 40), ("t/t", "b" * 40), ("t/t", "c" * 40), ("t/t", "d" * 40)]
+    assert ("of the 5 claims not on origin/main -- origin does not hold the commit (422): 1; "
+            "exists on origin (200): 2; unanswered: 2") in out
+    assert "asked about 4 distinct commits" in out and "NOT A GATE" in out
+
+
+def test_scan_ask_origin_exits_zero_when_every_lookup_is_answered(tmp_path, monkeypatch, capsys):
+    clone, asked = _scan_with_answers(tmp_path, monkeypatch, {"a" * 40: 200, "b" * 40: 422, "c" * 40: 200, "d" * 40: 422})
+    assert ccsp.main(["--repo", str(clone), "--scan", "--ask-origin", "--slug", "t/t"]) == ccsp.ec.PASS
+    out = capsys.readouterr().out
+    assert ("of the 5 claims not on origin/main -- origin does not hold the commit (422): 2; "
+            "exists on origin (200): 3; unanswered: 0") in out
+
+
+def test_scan_without_ask_origin_never_touches_the_network(tmp_path, monkeypatch, capsys):
+    clone, _ = _scan_with_answers(tmp_path, monkeypatch, {})
+    def never(slug, sha):
+        raise AssertionError("the network was asked without --ask-origin")
+    monkeypatch.setattr(ccsp, "github_commit_status", never)
+    assert ccsp.main(["--repo", str(clone), "--scan"]) == ccsp.ec.PASS
+
+
+def test_github_commit_status_maps_a_response_to_its_status_and_a_dead_network_to_none(monkeypatch):
+    """The lookup itself, against a fake transport: 200 and 422 are answers;
+    a rate limit (403) and no response are not, and must never read as 422."""
+    import io
+    import urllib.error
+    import urllib.request
+    def fake_open(req, timeout=None):
+        url = req.full_url
+        if url.endswith("c" * 40):
+            raise urllib.error.URLError("no route")
+        if url.endswith("d" * 40):
+            raise urllib.error.HTTPError(url, 403, "rate limit", {}, io.BytesIO(b""))
+        body = io.BytesIO(json.dumps({"message": "No commit found for SHA"}).encode())
+        raise urllib.error.HTTPError(url, 422 if url.endswith("b" * 40) else 200, "x", {}, body)
+    monkeypatch.setattr(urllib.request, "urlopen", fake_open)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    assert ccsp.github_commit_status("t/t", "a" * 40) == 200
+    assert ccsp.github_commit_status("t/t", "b" * 40) == 422
+    assert ccsp.github_commit_status("t/t", "c" * 40) is None
+    assert ccsp.github_commit_status("t/t", "d" * 40) == 403
+
+
+def test_the_slug_is_read_from_the_origin_remote_or_refused(tmp_path):
+    clone, _ = origin_clone(tmp_path)
+    assert ccsp.repo_slug(str(clone)) is None                 # a file:// origin names no slug
+    git(clone, "remote", "set-url", "origin", "git@github.com:2AMLogic/gf180-parasynth.git")
+    assert ccsp.repo_slug(str(clone)) == "2AMLogic/gf180-parasynth"
+    git(clone, "remote", "set-url", "origin", "https://github.com/2AMLogic/gf180-parasynth")
+    assert ccsp.repo_slug(str(clone)) == "2AMLogic/gf180-parasynth"
+
+
+# ---------------------------------------------------------------------------
+# the committed tree: the census of #2027, as a gate
+# ---------------------------------------------------------------------------
+def _head_is_on(ref) -> bool:
+    p = subprocess.run(["git", "-C", str(ROOT), "merge-base", "--is-ancestor", "HEAD", ref],
+                       capture_output=True, text=True, env=_env())
+    return p.returncode == 0
+
+
+def test_the_committed_scorecard_is_exactly_the_census_and_the_gate_passes():
+    """38 / 41 / 7, and the 41 as 8 + 33, on the tree that ships. Each class is
+    a named set of paths: a record joins one only by being keyed by path and
+    SHA in the tool, and an entry whose record has moved is stale and fails
+    here, so the tables cannot grow dead rows."""
+    ref, state = _committed_main_ref()
+    rep = ccsp.evaluate_all(str(ROOT), SCAN, ref)
+    c = rep.counts()
+    assert (c[ccsp.UNRESOLVED], c[ccsp.DEFECT], c[ccsp.UNAVAILABLE], c[ccsp.LOCAL]) == (0, 0, 0, 0), rep.lines()
+    assert rep.exit_code == ccsp.ec.PASS and not rep.notes, rep.lines()
+    assert rep.blind_note and "under another key" in rep.blind_note      # reported, see the test below
+    by = {r["path"][len(SCAN) + 1:]: r for r in rep.rows}
+    tables = {ccsp.HISTORICAL: ccsp.HISTORICAL_UNKNOWN, ccsp.HELD: ccsp.HELD_ON_ORIGIN}
+    for verdict, table in tables.items():
+        assert {k for k, r in by.items() if r["verdict"] == verdict} == set(table), verdict
+        assert all(by[k]["sha"] == e["commit"] for k, e in table.items()), verdict
+    assert {k for k, r in by.items() if r["verdict"] == ccsp.UNRESOLVABLE} == set(ccsp.ABBREVIATED)
+    assert all(by[k]["sha"] == s for k, s in ccsp.ABBREVIATED.items())
+    assert (len(ccsp.HISTORICAL_UNKNOWN), len(ccsp.HELD_ON_ORIGIN), len(ccsp.ABBREVIATED)) == (8, 33, 7)
+    assert sorted(ccsp.HISTORICAL_UNKNOWN) == sorted(
+        ["cymbal-369/low-tail/low-tail.json", "cymbal-369/low-tail/m-origin.json",
+         "cymbal-369/vca-clip/vca-clip.json"] + NEW_HISTORICAL)
+    assert not (set(ccsp.HISTORICAL_UNKNOWN) & set(ccsp.HELD_ON_ORIGIN))
+    text = rep.lines()[0]
+    for part in ("38 resolvable", "8 historical unknowns (annotated, never verified)",
+                 "33 on origin but not on main (recorded 2026-11-28, never verified)",
+                 "0 on a ref of this clone only, 7 unresolvable as written (abbreviated SHA), "
+                 "0 unresolved, 0 defect, 0 unavailable"):
+        assert part in text, text
+    if _head_is_on(ref):
+        # on main itself nothing else is in flight: every other record resolves
+        rest = [r for k, r in by.items() if k not in ccsp.HISTORICAL_UNKNOWN
+                and k not in ccsp.HELD_ON_ORIGIN and k not in ccsp.ABBREVIATED]
+        assert rest and all(r["verdict"] == ccsp.RESOLVED for r in rest), rep.lines()
+    assert ref == "origin/main" or state["main"], state      # the fallback is never silent
+
+
+def test_the_committed_census_counts_what_the_issue_counted():
+    """`--scan` on the tree that ships: 86 claims, 38 on main, 41 not, 7 too
+    short to look up -- the numbers the issue was filed with."""
+    ref, _ = _committed_main_ref()
+    rows, _ = ccsp.census(str(ROOT), SCAN, ref)
+    by = collections.Counter(r[-1] for r in rows)
+    assert (len(rows), by["ancestor"], by["absent"], by["short-sha"]) == (86, 38, 41, 7), by
+    assert by["outside-main"] == 0 and by["shallow"] == 0 and by["no-main"] == 0
+
+
+@pytest.mark.parametrize("rel", sorted(ccsp.HISTORICAL_UNKNOWN))
+def test_each_committed_historical_annotation_states_the_failed_lookup_and_its_date(rel):
+    """All eight, in both places a record states its commit: a reader of the
+    JSON alone can tell the source is unresolved, which lookup said so and
+    when -- and the annotation agrees with the table that lets it through."""
+    entry = ccsp.HISTORICAL_UNKNOWN[rel]
+    d, where, sha = committed(rel)
+    assert sha == entry["commit"] and ccsp.annotation_defect(d, entry) is None
+    a = d[ccsp.ANNOTATION]
+    assert a["recorded_commit"] == entry["commit"] and a["status"] == "unresolved"
+    assert a["issue"] == entry["issue"] and entry["landed_by"] in a["landed_by"]
+    assert a["lookup"]["is_ancestor"] is False and a["lookup"]["github_http_status"] == 422
+    assert "No commit found for SHA: " + entry["commit"] == a["lookup"]["github_message"]
+    assert a["recorded"] == a["lookup"]["date"] == ccsp.RECORDED
+
+
+@pytest.mark.parametrize("rel, where", [(r, "top") for r in NEW_HISTORICAL[:2]] + [(r, "provenance") for r in NEW_HISTORICAL[2:]])
+def test_each_record_annotated_here_keeps_its_sha_and_flag_and_figures(rel, where):
+    """Nothing was regenerated: the five records state the commit they always
+    did, still clean, and name the merge that landed them."""
+    d = json.loads((ROOT / SCAN / rel).read_text())
+    holder = d if where == "top" else d["provenance"]
+    assert holder["sources_dirty"] is False
+    assert ccsp.HISTORICAL_UNKNOWN[rel]["landed_by"] in d[ccsp.ANNOTATION]["landed_by"]
+
+
+@pytest.mark.parametrize("rel, shas", [
+    ("cymbal-369/candidate3/README.md", ["0eb7719d"]),
+    ("cymbal-369/mid-band/README.md", ["cf057cef"]),
+    ("gate-379/README.md", ["cdeaa197"]),
+])
+def test_the_readmes_of_the_records_annotated_here_tell_a_reader_the_source_is_unresolved(rel, shas):
+    text = " ".join((ROOT / SCAN / rel).read_text().split())     # line-wrap independent
+    for sha in shas:
+        assert re.search(r"\b" + sha + r"\b", text), (rel, sha)
+    assert ccsp.RECORDED in text
+    assert "check_cymbal_source_provenance" in text
+    assert "No commit found for SHA" in text
+    assert "cannot be reproduced from a known tree" in text
+    assert "#2027" in text
+
+
+def test_the_wide_gate_runs_in_verify_and_the_narrow_one_stays_in_verify_full():
+    """The issue asks for `make verify`. The narrow gate needs the same full
+    history, so it stays where #1940 put it; both lines are in the file."""
+    make = (ROOT / "Makefile").read_text()
+    verify = make.split("\nverify:", 1)[1].split("\n\n", 2)[0]
+    assert re.search(r'tools/check_cymbal_source_provenance\.py --all"', verify), verify
+    full = make.split("verify-full:", 1)[1].split("\n\n", 2)[0]
+    assert re.search(r'check_cymbal_source_provenance\.py"', full)

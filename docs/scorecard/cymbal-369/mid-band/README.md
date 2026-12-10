@@ -222,6 +222,18 @@ it is restored **too hard**, not that it should not be there.
 - Reproduce: `python3 tools/cymbal_mid.py --fischer --renders --out <path>` (≈9 min, most of it
   candidate 3's level calibration; `--no-candidate` drops it to ≈4 min).
 
+**The commit `mid-band.json` names is not on origin (#2027).** It says `commit: cf057cef…`,
+`sources_dirty: false`. On 2026-11-28 that SHA was not an ancestor of `origin/main` in a full-history clone, a fetch of
+every ref origin advertises brought no such object, and the GitHub commits endpoint answered 422
+(`No commit found for SHA`). The flag says `model/` and `tools/` were unmodified relative to that HEAD; it does not make
+the HEAD recoverable, so **the figures in `mid-band.json` cannot be reproduced from a known tree.**
+The file's `source_provenance` key records the lookup and its date, and
+`tools/check_cymbal_source_provenance.py --all` reports it as a historical unknown, never as a verified
+source. It landed in `1bc76b2f`, a branch commit of the two-parent merge of PR #410, so a squash merge did not
+discard it. The first bullet above says the record was re-derived twice around a rebase; the commit it cites
+is not the one that landed it, so the tree it names was left behind by a later rebase or amend, or was never
+pushed. The repository does not say which.
+
 ## 7. The next question, and it is one question
 
 **Does restoring Hh1 at the level the circuit gives, and nothing else, bring the mid band's

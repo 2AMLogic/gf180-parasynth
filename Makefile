@@ -185,7 +185,8 @@ verify:
 	  "$(PY) tools/sensitivity.py check" \
 	  "$(PY) tools/refusal_exit_census.py --check" \
 	  "$(PY) tools/refusal_exit_shape_scan.py --check" \
-	  "$(PY) tools/check_iverilog_generate_case_string.py"
+	  "$(PY) tools/check_iverilog_generate_case_string.py" \
+	  "$(PY) tools/check_cymbal_source_provenance.py --all"
 
 ## Fast sound-development checks, separate from the broad repository suite.
 ## A valid M5A mismatch remains a passing verification job: this checks that
@@ -301,14 +302,25 @@ verify-fast:
 ## which is past this target's cap -- so a runner without Verilator gets a
 ## NO-VERDICT from run_all.py rather than a quiet skip.
 ##
-## THE CYMBAL-369 SOURCE-PROVENANCE GATE (#1940) is here and not in `verify`
-## because it needs full history and `origin/main`.
-## tools/check_cymbal_source_provenance.py resolves the `commit` of each result
-## record under docs/scorecard/cymbal-369/ that carries `controls_pass` against
-## main. From a shallow clone, or a checkout with no `origin/main`, it exits 2
-## and run_all.py records NO-VERDICT: it never calls an unresolvable commit
-## "unresolved" from a history that cannot show one. Its controls are in its own
-## test file, which the pytest job below already runs.
+## THE SOURCE-PROVENANCE GATES. Two rungs of one tool, both needing full history
+## and `origin/main`. From a shallow clone, or a checkout without it, either
+## exits 2 and run_all.py records NO-VERDICT: neither ever calls an unresolvable
+## commit "unresolved" from a history that cannot show one.
+##
+## --all (#2027) is in `verify` and judges every record under docs/scorecard/
+## that states a commit, wherever it states it -- 86 when it was written. It
+## passes a commit that is on main; reports, without failing, the records whose
+## commit still exists on origin but on no ref, and those whose commit is too
+## short to look up, each keyed by path and SHA in the tool; and fails the rest
+## unless annotated and keyed the same way. It was satisfiable the day it was
+## written (38 resolvable, 8 annotated unknowns, 33 on origin, 7 abbreviated, 0
+## unresolved) and its committed-tree test pins that split, so neither the 33
+## nor the 7 can quietly grow.
+##
+## The default rung (#1940) is the narrower one and stays in `verify-full`: the
+## four cymbal-369 records that carry `controls_pass`, held to main outright.
+## Controls for both are in tools/test_check_cymbal_source_provenance.py, which
+## the pytest job in each target already runs.
 verify-full:
 	@$(RUN) --timeout 7200 --json build/verification/verify-full.json \
 	  "$(PY) tools/score_ensemble_i2s.py --case E1A --jobs 1 --reuse --simulator verilator --out build/scorecard/E1A-integrated-rtl.json --audio build/scorecard/E1A-integrated-rtl-mix.wav --twin build/scorecard/E1A-fixed-model-twin.json" \
