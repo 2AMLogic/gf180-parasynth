@@ -33,6 +33,19 @@ def git(*args: str, root: pathlib.Path = ROOT) -> str:
         return ""
 
 
+def diff_bytes(root: pathlib.Path = ROOT) -> bytes | None:
+    """`git diff HEAD` as the bytes git emitted, or `None` when git could not
+    answer (#2299). Not through `git()`: that pipe decodes as text, a tracked
+    file holding a byte that is not UTF-8 raised there, and `git()` hands any
+    failure back as "" -- so a modified tree read as clean and hashed like a
+    clean one. The diff is only ever hashed, so it is never decoded."""
+    try:
+        return subprocess.check_output(["git", "-C", str(root), "diff", "HEAD"],
+                                       stderr=subprocess.DEVNULL)
+    except Exception:
+        return None
+
+
 def sha_of(*paths) -> str:
     """A short content hash over one or more files, read in the given order.
 
@@ -71,8 +84,9 @@ def worktree_state(root: pathlib.Path = ROOT) -> dict:
     kinds of record this is."""
     commit_ok = bool(git("rev-parse", "HEAD", root=root).strip())
     h = hashlib.sha256()
-    diff = git("diff", "HEAD", root=root)
-    h.update(diff.encode())
+    diff = diff_bytes(root)
+    diff_ok = diff is not None
+    h.update(diff or b"")
     untracked = [f for f in git("ls-files", "--others", "--exclude-standard",
                                  root=root).split("\n") if f]
     for rel in sorted(untracked):
@@ -85,9 +99,10 @@ def worktree_state(root: pathlib.Path = ROOT) -> dict:
     return {"commit": source_commit(root=root),
             "described": git("describe", "--always", "--dirty", root=root).strip() or "?",
             "branch": git("rev-parse", "--abbrev-ref", "HEAD", root=root).strip() or "?",
-            # `git` returns "" on failure, so an unanswered git must not read
-            # as an empty diff: no commit means "cannot say", i.e. dirty (#615)
-            "dirty": bool(diff.strip() or untracked) or not commit_ok,
+            # `git` returns "" and `diff_bytes` None on failure, so an
+            # unanswered git must not read as an empty diff: no commit or no
+            # diff means "cannot say", i.e. dirty (#615, #2299)
+            "dirty": bool((diff or b"").strip() or untracked) or not commit_ok or not diff_ok,
             "uncommitted_sha256": h.hexdigest()[:16],
             "untracked_files": len(untracked)}
 
