@@ -73,6 +73,12 @@ PRECONDITIONS, ASSERTED AT THE POINT OF USE, REFUSED (exit 2) WHEN UNMET:
   * `git ls-files` must run from this repository, and must list at least 300
     Python files.  A census over a partial tree would under-report the
     families and read exactly like a census over the whole one.
+  * every tracked Python file `git ls-files` lists must be on disk (#2251).
+    One that is not -- an `rm` without `git rm`, or a sparse checkout -- is
+    REFUSED by name.  Until #2251 it was skipped unread: `n_python_files`
+    counted it, the three passes never saw it, and the census stayed clean
+    over a smaller tree.  A floor of 300 catches a broadly sparse checkout
+    first; this catches the one file nobody noticed.
   * `tools/exit_contract.py` must parse and must declare `NO_EVIDENCE` as a
     set/frozenset of int literals, and `tools/run_all.py` must import it.
     The "which side does run_all land on" column is read from the contract's
@@ -255,6 +261,13 @@ def tracked_python() -> list[str]:
         raise Refused(
             f"git ls-files found {len(files)} Python files, under the {MIN_PY_FILES} "
             f"this repository has; a partial tree under-reports the census")
+    missing = [f for f in files if not (ROOT / f).exists()]
+    if missing:
+        raise Refused(
+            f"{len(missing)} of the {len(files)} tracked Python files are not on "
+            f"disk under {ROOT} (an rm without git rm, or a sparse checkout); a "
+            f"census over the rest reads exactly like one over the whole tree: "
+            + ", ".join(missing))
     return files
 
 
@@ -429,16 +442,26 @@ def _return_status(value, local: dict[str, int], imported: dict[str, str],
 def parse_sources(files: list[str]) -> dict[str, ast.Module]:
     """Parse each scanned file ONCE.  Parsing is essentially the whole runtime
     of the census (~3 s per pass over the tracked tree), so `census()` parses
-    here and hands the trees to every pass.  Unreadable or unparseable files
-    are skipped, exactly as each pass skipped them before."""
+    here and hands the trees to every pass.  A file that does not
+    PARSE (SyntaxError) is skipped, exactly as each pass skipped it before
+    and as `test_shared_trees_parse_each_file_once_...` pins.  A file that
+    cannot be READ is not skipped (#2251): it REFUSES, naming the file.  The
+    old `except (OSError, SyntaxError): continue` treated both alike, so a
+    tracked file that was not on disk left silently and the census stayed
+    clean over a smaller tree.  This function takes any listing, so it does
+    not rely on `tracked_python()` having checked existence: a file that is
+    on disk but unreadable (permission denied) is caught only here."""
     out: dict[str, ast.Module] = {}
     for f in files:
         if pathlib.Path(f).name.startswith("test_") or f == str(CONTRACT):
             continue
         try:
-            out[f] = ast.parse((ROOT / f).read_text())
-        except (OSError, SyntaxError):
+            out[f] = ast.parse((ROOT / f).read_text(encoding="utf-8"))
+        except SyntaxError:
             continue
+        except (OSError, UnicodeDecodeError) as exc:
+            raise Refused(f"cannot read {f}: {exc!r}; a census over the files "
+                          f"that are readable reads exactly like a full one") from exc
     return out
 
 

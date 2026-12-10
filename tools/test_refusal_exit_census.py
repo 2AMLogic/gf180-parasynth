@@ -31,6 +31,16 @@ they now state the one-exception pin they test against
 (`documented_exception_pin`) instead of borrowing whatever the tree holds;
 the removed sites are fed to the REAL pin, where they must be RED.
 
+Issue #2251: a tracked `.py` that `git ls-files` lists but that is not on
+disk (an `rm` without `git rm`, or a sparse checkout) dropped out of the
+census with no message -- `tracked_python()` returned it, `parse_sources()`
+skipped it unread, and `n_python_files` still counted it.  A clean census
+over a smaller tree.  The controls below build a throwaway git repo, take
+one tracked file off disk, and require `Refused` NAMING that file.  They
+are pointed at the throwaway with the MIN_PY_FILES floor removed, because
+a two-file repo is refused for being small on any tree and a refusal for
+the wrong reason is the shape this file exists to catch.
+
 Issue #2162 added the fourth pass, subclass completeness.  REFUSAL_CLASSES is
 a set of NAMES, and both passes that read it are blind to a refusal class
 defined as a SUBCLASS under a name it does not hold: `ToleranceUncited`
@@ -47,7 +57,9 @@ from __future__ import annotations
 
 import ast
 import collections
+import os
 import pathlib
+import subprocess
 import sys
 import textwrap
 
@@ -597,6 +609,158 @@ def test_leaf_skipping_walkers_equal_the_full_walk_on_deeply_nested_input():
     assert {id(h) for _, h in handlers} == {id(h) for h in ref_handlers}
     sites = census_mod.label_sites(tree, {}, {}, {"REFUSED": 2}, frozenset())
     assert [(s[0], s[1]) for s in sites] == [(2, "inner")], sites
+
+
+# ---- #2251: a tracked .py that is not on disk REFUSES the census -----------
+
+def _tracked_py_repo(tmp_path: pathlib.Path, *names: str):
+    """A throwaway `git init` repo under `tmp_path` with `names` in the index,
+    which is all `git ls-files` reads (no commit needed).  Returns
+    (repo, `git(*args)` runner).  Asserts the apparatus before any control
+    relies on it: git must list exactly `names`, in order, or a control that
+    passes below proves nothing."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE",
+                        "GIT_OBJECT_DIRECTORY")}
+
+    def git(*args: str, check: bool = True):
+        return subprocess.run(["git", "-C", str(repo), "-c", "init.defaultBranch=main",
+                               "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               *args], capture_output=True, text=True, env=env, check=check)
+
+    git("init", "-q")
+    for n in names:
+        (repo / n).write_text("x = 1\n")
+    git("add", "-A")
+    listed = git("ls-files").stdout.split()
+    assert listed == sorted(names), f"apparatus: git ls-files holds {listed}, not {names}"
+    return repo, git
+
+
+@pytest.fixture
+def census_at(monkeypatch):
+    """Point the census at another tree WITH NO SIZE FLOOR: the two-file repos
+    below must be refused for the missing file, never for being small (a
+    refusal for the wrong reason is what the floor would give on any tree)."""
+    def point(root: pathlib.Path) -> None:
+        monkeypatch.setattr(census_mod, "ROOT", root)
+        monkeypatch.setattr(census_mod, "MIN_PY_FILES", 0)
+    return point
+
+
+def test_control_2251_a_tracked_py_removed_from_disk_is_refused_not_dropped(
+        tmp_path, census_at):
+    """`rm gone.py` without `git rm`: the index still lists it, the disk has
+    not.  RED on origin/main @ e49d7f45 -- `tracked_python()` returned
+    ['gone.py', 'kept.py'] and nothing was refused."""
+    repo, _git = _tracked_py_repo(tmp_path, "gone.py", "kept.py")
+    (repo / "gone.py").unlink()
+    census_at(repo)
+    with pytest.raises(census_mod.Refused) as ei:
+        census_mod.tracked_python()
+    msg = str(ei.value)
+    assert "gone.py" in msg, msg
+    assert "kept.py" not in msg, f"names a file that IS on disk: {msg}"
+
+
+def test_control_2251_a_sparse_checkout_is_refused_the_same_way(tmp_path, census_at):
+    """The same state with nobody running `rm`: `git sparse-checkout` keeps the
+    index whole and takes the file off disk.  RED on origin/main @ e49d7f45
+    (DID NOT RAISE)."""
+    repo, git = _tracked_py_repo(tmp_path, "gone.py", "kept.py")
+    git("commit", "-q", "-m", "init")
+    r = git("sparse-checkout", "set", "--no-cone", "/kept.py", check=False)
+    if r.returncode != 0:
+        pytest.skip(f"git sparse-checkout unavailable here: {r.stderr.strip()}")
+    assert not (repo / "gone.py").exists(), "apparatus: the file is still on disk"
+    assert git("ls-files").stdout.split() == ["gone.py", "kept.py"], \
+        "apparatus: the index no longer lists the missing file"
+    census_at(repo)
+    with pytest.raises(census_mod.Refused) as ei:
+        census_mod.tracked_python()
+    assert "gone.py" in str(ei.value), str(ei.value)
+
+
+def test_control_2251_main_exits_2_naming_the_missing_file(tmp_path, census_at, capsys):
+    """Through the shipped entry point: `main()`'s existing handler renders it
+    as exit 2 with REFUSED on stderr.  RED on origin/main @ e49d7f45: gone.py
+    was never named."""
+    repo, _git = _tracked_py_repo(tmp_path, "gone.py", "kept.py")
+    (repo / "gone.py").unlink()
+    census_at(repo)
+    assert census_mod.main([]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("REFUSED:"), err
+    assert "gone.py" in err, err
+
+
+def test_control_2251_parse_sources_refuses_on_a_listed_file_it_cannot_read(
+        tmp_path, monkeypatch):
+    """`parse_sources` is public and takes any listing, so it must not rely on
+    `tracked_python()` having checked: a listed file that cannot be read
+    reaches `Refused` (permission denied passes an existence check).
+    RED on origin/main @ e49d7f45 -- it returned {'kept.py': ...} alone."""
+    monkeypatch.setattr(census_mod, "ROOT", tmp_path)
+    (tmp_path / "kept.py").write_text("x = 1\n")
+    with pytest.raises(census_mod.Refused) as ei:
+        census_mod.parse_sources(["gone.py", "kept.py"])
+    assert "gone.py" in str(ei.value), str(ei.value)
+
+
+def test_control_2251_parse_sources_refuses_on_a_non_utf8_file_by_name(tmp_path, monkeypatch):
+    """Present but not UTF-8: reported by name through `Refused`, never
+    skipped.  RED on origin/main @ e49d7f45 -- `read_text()` raised
+    UnicodeDecodeError out of the census as a traceback (exit 1, FAIL)."""
+    monkeypatch.setattr(census_mod, "ROOT", tmp_path)
+    (tmp_path / "bad.py").write_bytes(b"x = '\xff\xfe'\n")
+    (tmp_path / "kept.py").write_text("x = 1\n")
+    with pytest.raises(census_mod.Refused) as ei:
+        census_mod.parse_sources(["bad.py", "kept.py"])
+    assert "bad.py" in str(ei.value), str(ei.value)
+
+
+def test_2251_a_tree_whose_tracked_py_are_all_present_still_yields_the_full_count(
+        tmp_path, census_at):
+    """The guard does not fire spuriously: every listed file on disk is every
+    file returned and every non-test file parsed.  An UNTRACKED `.py` that is
+    present stays out of scope -- the listing is the index, not the disk.
+    GREEN on both trees."""
+    repo, _git = _tracked_py_repo(tmp_path, "gone.py", "kept.py", "test_x.py")
+    (repo / "untracked.py").write_text("x = 1\n")
+    census_at(repo)
+    files = census_mod.tracked_python()
+    assert files == ["gone.py", "kept.py", "test_x.py"]
+    assert sorted(census_mod.parse_sources(files)) == ["gone.py", "kept.py"], \
+        "test_ files stay excluded; the other two parse"
+
+
+def _make_unreadable(path: pathlib.Path) -> bool:
+    """chmod 000; False (and the mode restored) when this platform still lets
+    the owner read it -- root, or a filesystem that does not enforce mode."""
+    path.chmod(0)
+    if os.access(path, os.R_OK):
+        path.chmod(0o644)
+        return False
+    return True
+
+
+def test_control_2251_a_file_on_disk_but_unreadable_is_caught_by_parse_sources(
+        tmp_path, monkeypatch, census_at):
+    """The arm `tracked_python()` cannot reach: the file EXISTS, so the
+    listing check passes it, and only the read fails.  This is why
+    `parse_sources` refuses on OSError itself instead of relying on the
+    listing.  RED on origin/main @ e49d7f45 -- skipped silently."""
+    repo, _git = _tracked_py_repo(tmp_path, "locked.py", "kept.py")
+    if not _make_unreadable(repo / "locked.py"):
+        pytest.skip("this platform reads a mode-000 file (root, or no mode enforcement)")
+    census_at(repo)
+    assert census_mod.tracked_python() == ["kept.py", "locked.py"], \
+        "apparatus: the listing check must pass a file that exists"
+    with pytest.raises(census_mod.Refused) as ei:
+        census_mod.parse_sources(["kept.py", "locked.py"])
+    assert "locked.py" in str(ei.value), str(ei.value)
 
 
 # --------------------------------------------------------------- issue #2162
