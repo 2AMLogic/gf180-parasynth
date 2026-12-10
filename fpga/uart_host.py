@@ -1944,6 +1944,13 @@ def main(argv=None, *, bridge_factory=None) -> int:
         print(f"uart_host: REFUSED -- --preset {a.preset} with --fixture {a.fixture}: "
               "the fixture loads its own patch over the preset", file=sys.stderr)
         return 2
+    regs = None
+    if a.preset:
+        try:
+            regs = preset_regs(a.preset)
+        except (ValueError, OSError) as exc:
+            print(f"uart_host: REFUSED -- {exc}", file=sys.stderr)
+            return 2
     image_sent = a.cmd in ("load", "run") or a.cmd is None
     if image_sent and a.image in KNOWN_STATE_IMAGES:
         # R1's known-state session start (#279): voice RESET and drum RESET
@@ -1964,8 +1971,7 @@ def main(argv=None, *, bridge_factory=None) -> int:
         commands.append(("write", flag, sec, addr, data))
     if a.cmd == "note-on" or (a.cmd == "run" and a.note is not None):
         note = a.note if a.note is not None else 45
-        for flag, sec, addr, data in note_writes(note, True,
-                                                 preset_regs=preset_regs(a.preset)):
+        for flag, sec, addr, data in note_writes(note, True, preset_regs=regs):
             commands.append(("write", flag, sec, addr, data))
     if a.cmd == "note-off":
         # a standalone off releases what is sounding: the live gate-off write
