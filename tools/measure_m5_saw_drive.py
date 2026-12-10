@@ -199,9 +199,7 @@ def _run(argv) -> int:
     ap.add_argument("--out", type=pathlib.Path, required=True)
     a = ap.parse_args(argv)
     if a.merge:
-        rows = {}
-        for p in a.merge:
-            rows.update(json.loads(p.read_text())["rows"])
+        rows = ol.merge_rows(a.merge, refused=Refused)
         res = {"engine": a.engine, "rows": rows, "selection": select(rows)}
         print(json.dumps(res["selection"], indent=1))
     else:

@@ -170,6 +170,48 @@ def select(rows: dict) -> dict:
             "baseline_harmonic_shape": base["Harmonic shape"], "verdicts": verdicts, "chosen": chosen}
 
 
+def _object_without_repeats(file: str, pairs: list, refused) -> dict:
+    """`json.loads`' object_pairs_hook: the dict the decoder would build, but
+    REFUSED when a key repeats inside one object. The decoder keeps only the
+    last, which is the #2215 defect one layer below the merge, and it happens
+    before any check on the PARSED rows could see two."""
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise refused(f"{file}: the key {k!r} appears more than once in one JSON "
+                          "object, and the decoder keeps only the last")
+        d[k] = v
+    return d
+
+
+def merge_rows(paths, refused=Refused) -> dict:
+    """The `rows` of every `--merge` file, keyed by drive.
+
+    A drive key held by more than one file is REFUSED (#2215). Merged blind,
+    the later file's row replaced the earlier and nothing said so, and
+    `select()` then judged the sweep on whichever file came last. A lookup by
+    drive cannot say which of the two rows is the measurement, so neither is
+    read. The refusal names the drive key and every file holding it.
+
+    `refused` is the class to refuse with. Both operating-level tools merge
+    through this function, and each raises its OWN `Refused` (tools/refusal.py),
+    so the saw-drive tool passes its own: a caller catching that module's
+    refusal by class must see this fence too."""
+    rows, held_by = {}, {}
+    for p in paths:
+        file_rows = json.loads(p.read_text(), object_pairs_hook=(
+            lambda pairs: _object_without_repeats(p.name, pairs, refused)))["rows"]
+        for k in file_rows:
+            held_by.setdefault(k, []).append(p.name)
+            if len(held_by[k]) > 1:
+                raise refused(f"drive {k!r} is measured in more than one merge file "
+                              f"({' and '.join(held_by[k])}): a merge keyed by drive keeps "
+                              f"only the later file's row, and the selection would be read "
+                              f"off that one; measure each drive once")
+        rows.update(file_rows)
+    return rows
+
+
 def _run(argv) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--engine", choices=("pulse2x", "r1"), default="pulse2x")
@@ -180,9 +222,7 @@ def _run(argv) -> int:
     ap.add_argument("--out", type=pathlib.Path, required=True)
     a = ap.parse_args(argv)
     if a.merge:
-        rows = {}
-        for pth in a.merge:
-            rows.update(json.loads(pth.read_text())["rows"])
+        rows = merge_rows(a.merge)
         res = {"engine": a.engine, "rows": rows, "selection": select(rows)}
         print(json.dumps(res["selection"], indent=1))
     else:

@@ -183,6 +183,51 @@ def test_rule_evaluates_the_declared_formula(record):
     assert got == pytest.approx(2 * 13.9 + 10.0)
 
 
+def test_rule_refuses_a_term_name_the_rule_holds_twice(record):
+    """#2215. `minimum_improvement_cents` keyed its terms by name blind, so of
+    two terms named alike the rule was evaluated on the later alone, and a
+    rule whose copies disagree has no single answer. The refusal names the
+    term and its count."""
+    bad = copy.deepcopy(record)
+    r = bad["minimum_improvement"]
+    r["terms"] = r["terms"] + [copy.deepcopy(r["terms"][0])]     # steady_tone_worst_cents again
+    with pytest.raises(bp.Refused, match=r"steady_tone_worst_cents.*\b2\b"):
+        bp.minimum_improvement_cents(bad, {"recording_glide_spread_cents": 10.0})
+
+
+def test_rule_refuses_a_twice_named_term_whose_copies_disagree(record):
+    """The consequence, stated as a control: with the second copy's value
+    doubled (13.9 -> 27.8) the unfixed rule read the later copy alone and
+    answered 65.6, where the first copy alone gives 37.8 (measured on the
+    pre-fix tree, 5751d27a) -- a threshold that moves with the ORDER of two
+    terms bearing one name, one of them never seen."""
+    bad = copy.deepcopy(record)
+    r = bad["minimum_improvement"]
+    twice = copy.deepcopy(r["terms"][0])
+    twice["value"] = 2 * twice["value"]
+    r["terms"] = r["terms"] + [twice]
+    with pytest.raises(bp.Refused, match="steady_tone_worst_cents"):
+        bp.minimum_improvement_cents(bad, {"recording_glide_spread_cents": 10.0})
+
+
+def test_control_rule_holding_a_term_twice_is_caught(record):
+    """The same repeat through `check()`, which validates every rule's terms
+    keyed by name: the earlier copy's source was never looked at, so a rule
+    citing a missing source passed when a same-named term came after it."""
+    bad = copy.deepcopy(record)
+    r = bad["minimum_improvement"]
+    broken = {**copy.deepcopy(r["terms"][0]), "source": "docs/absent.md"}
+    r["terms"] = [broken, *r["terms"]]
+    assert _caught(bp.check(bad), "duplicate term names ['steady_tone_worst_cents']")
+
+
+def test_control_term_held_twice_in_a_preservation_limit_is_caught(record):
+    bad = copy.deepcopy(record)
+    lim = bad["preservation"][0]["limit"]
+    lim["terms"] = [*lim["terms"], copy.deepcopy(lim["terms"][0])]
+    assert _caught(bp.check(bad), "duplicate term names ['gate_decay_apparatus_floor']")
+
+
 def _baseline(spread=10.0, deficit=100.0):
     return {"provenance": {"commit": "abc", "sources_dirty": False},
             "recording_glide_spread_cents": spread,

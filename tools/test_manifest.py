@@ -24,6 +24,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -507,6 +508,48 @@ def test_analyse_writes_nothing_when_one_measurement_is_incomplete(tmp_path):
         mf.analyse(render_rec, [_good_measurement(), bad], analyser="demo",
                    analyser_version="v1", config={}, jobs_dir=jobs)
     assert not any(jobs.glob("**/analysis.json"))
+
+
+@pytest.mark.parametrize("n", [2, 3])
+def test_analyse_refuses_measurements_that_share_a_name(tmp_path, n):
+    """#2215. `analyse()` keyed its measurement table by name blind, so of n
+    records named alike the later replaced the earlier in analysis.json and
+    nothing said so: `diagnose()` and `accept()` look a metric up by that
+    name, and would read the survivor's interval as the measurement's. The
+    refusal names the name and its count, and writes nothing."""
+    runs, jobs = tmp_path / "runs", tmp_path / "jobs"
+    render_rec = mf.render("T1", {"hz": 440.0}, lambda: _tone(), runs_dir=runs)
+    same = [_good_measurement(value=12.3 * (i + 1)) for i in range(n)]
+    with pytest.raises(mf.Refused, match="'decay'") as e:
+        mf.analyse(render_rec, same, analyser="demo", analyser_version="v1",
+                   config={}, jobs_dir=jobs)
+    assert re.search(rf"\b{n}\b", str(e.value)), str(e.value)
+    assert not any(jobs.glob("**/analysis.json"))
+
+
+def test_analyse_refuses_names_that_are_one_key_by_pythons_rules(tmp_path):
+    """The rule-8 adversary that does NOT get through: `True` and `1` are
+    distinct names to a reader and ONE dict key to Python, so they are a
+    repeat by the same count. (`1` and `'1'` are two keys that meet on disk
+    as the JSON key "1"; that input is not refused here -- it fails loudly
+    instead, `_dumps` sorting mixed-type keys raises before anything is
+    written, measured 2026-11-29.)"""
+    runs, jobs = tmp_path / "runs", tmp_path / "jobs"
+    render_rec = mf.render("T1", {"hz": 440.0}, lambda: _tone(), runs_dir=runs)
+    with pytest.raises(mf.Refused, match=r"\b2\b measurements are named 1\b"):
+        mf.analyse(render_rec, [_good_measurement(name=True), _good_measurement(name=1)],
+                   analyser="demo", analyser_version="v1", config={}, jobs_dir=jobs)
+    assert not any(jobs.glob("**/analysis.json"))
+
+
+def test_analyse_keeps_every_measurement_when_the_names_are_distinct(tmp_path):
+    runs, jobs = tmp_path / "runs", tmp_path / "jobs"
+    render_rec = mf.render("T1", {"hz": 440.0}, lambda: _tone(), runs_dir=runs)
+    rec = mf.analyse(render_rec, [_good_measurement(name="T20", value=10.0),
+                                  _good_measurement(name="decay", value=12.3)],
+                     analyser="demo", analyser_version="v1", config={}, jobs_dir=jobs)
+    assert set(rec["measurements"]) == {"T20", "decay"}
+    assert rec["measurements"]["T20"]["value"] == 10.0
 
 
 def test_analyse_round_trips_through_json(tmp_path):

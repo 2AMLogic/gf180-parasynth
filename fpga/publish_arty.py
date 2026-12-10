@@ -203,7 +203,19 @@ def dsp_disposition(artifact: Path, record: dict | None = None) -> dict:
     try:
         accepted = json.loads((ev / "dsp-opmode-analysis.json").read_text())
         acc_targets = list(accepted["required_instances"])
-        acc_cells = {c["name"]: c for c in accepted["cells"]}
+        acc_cells = {}
+        for c in accepted["cells"]:
+            # read back by name at step 5, where each cell's record is compared
+            # with the re-derivation. Keyed blind (#2215), of two entries for one
+            # cell only the later was compared and the other dropped unseen --
+            # including one that says P is reachable.
+            if c["name"] in acc_cells:
+                n = sum(1 for other in accepted["cells"] if other["name"] == c["name"])
+                return refused(
+                    f"accepted analysis holds cell {c['name']!r} {n} times: the review reads "
+                    f"a cell's record by name, so of two entries only the later would be "
+                    f"compared with the re-derivation and the other dropped")
+            acc_cells[c["name"]] = c
     except (ValueError, KeyError, TypeError) as exc:
         return refused(f"accepted analysis unreadable: {exc!r}")
     covered = [t for t in targets if t in acc_cells and t in acc_targets]
