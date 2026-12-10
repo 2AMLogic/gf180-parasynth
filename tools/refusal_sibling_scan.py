@@ -97,7 +97,28 @@ WHAT THIS SCAN RESOLVES that the #1160 one-off dotted-call grep could not:
     name rebound by a LATER import does not reach a class defined before
     it; an import that rebinds the subclass's own name afterwards does --
     the name is then no longer the class -- and a def's own import of that
-    name binds it there and only there, as for any name.
+    name binds it there and only there, as for any name;
+  * a family subclass raised under ANOTHER module's name is a raise of the
+    LENDER's family (#2015): `from a import Unbindable` then `raise
+    Unbindable(...)`, or `raise a.Unbindable(...)` through its module, in a
+    borrower that binds no family NAME of its own. Neither #1956's reading
+    (the callee's own class) nor a family name, the bare form read as
+    raising nothing and the dotted one as the root stem -- and `scan`
+    dropped the borrower at its "callee has no family at all" pre-filter
+    before either was read. The subclass is the lender's, so the lender's
+    own subclass map decides and the raise takes the origin it has in the
+    lender, to the definer through a re-export; a same-named class the
+    lender does not derive from the family is none. `handler_origins` reads
+    `except a.Unbindable` and a from-imported `except Unbindable` to that
+    same origin as shape `exact`, so the two sides name one class by one
+    origin. The name is read where it stands, innermost scope first, and a
+    def or class statement binds its name as an import does: a borrowed
+    name rebound by a later `class Unbindable(Exception)` -- at module
+    level, or in the def that imported it -- is no longer the subclass.
+    The pre-filter is widened only as far as this reading, and the old
+    dotted credit (any dotted raise as its root's stem) is held to callees
+    WITH a family, the only kind it was ever visible on: a borrower's
+    `raise self.Error(...)` invents no origin beside the subclass.
   * a RELATIVE from-import is a binding (#2093): `from . import X` rebinds
     `X` like any import, to a module this scan cannot name. A family
     subclass, or the family NAME, that it shadows is unbound -- at module
@@ -129,10 +150,23 @@ is decided by tracing the caller with a known-answer input, as #1160 and
     the shape of a family kept under another name (`class
     Refusal(refusal.Refused)`, whose raise and handlers the census cannot
     see at all: #2011); a class defined inside a function; a base reached
-    through an assignment alias; and a subclass raised under ANOTHER
-    module's name (`from x import Unbindable`, `x.Unbindable(...)`), which
-    is neither the callee's family name nor a class of the callee's
-    (#2015). Each leaves the raise unread;
+    through an assignment alias; and a name rebound by an assignment. Each
+    leaves the raise unread -- the last for a BORROWED subclass too, since
+    #2015 reads a def or class statement as a binding and an assignment
+    still not;
+  * a borrowed subclass (#2015) whose LENDER's stem is carried by two
+    indexed modules is not resolved: which `play.Unbindable` the borrower
+    raises is not decidable from the AST, and no row names a lender's
+    candidates -- only a CALLEE's are reported. The raise stays unread, the
+    optimistic direction, as a collision of quiet callees is not a site;
+  * a handler naming a SUBCLASS is `exact` for the lender's whole family,
+    not for the subclass alone (#2015): the raise side gives a class and
+    its subclass one origin, so under `except a.Unbindable` a def raising
+    the subclass for one input and `a.Refused` for another reads
+    `covered(exact)` and the interpreter lets the plain refusal out. It
+    takes both raises in one def and a caller guarding the subclass alone;
+    an origin per class would tell them apart, and that is #1956's output
+    to change;
   * what a RELATIVE from-import binds is not resolved (#2093). The import
     unbinds the names it mentions, so a raise of a family name or subclass
     it shadowed is UNREAD -- no row -- rather than resolved to the lender;
@@ -208,10 +242,13 @@ its raises and handlers the way #1193's module-level borrow had;
 `rtl-sketch/` and `audition/` sat outside the roots; and inside a function
 scope the binding that won was the walk's breadth-first order where this
 list claimed last-import-wins. All three are closed. What #1577 left open
-on purpose is the one ACCEPTED census entry named under handlers above. A
-relative from-import bound nothing and left the family name or subclass it
-shadowed standing; closed (#2093), with the two limits above left in the
-list where they sit.
+on purpose is the one ACCEPTED census entry named under handlers above.
+The subclass raised under another module's name, listed here as unread
+until #2015, is read now -- the lender's map, on the raise and the handler
+side alike -- with the three limits just named above it.
+A relative from-import bound nothing and left the family name or subclass it
+shadowed standing; closed (#2093), with its one limit left in the list where
+it sits.
 
 NOT A GATE. Totals are reported, never pinned: the exit-status census
 (`tools/refusal_exit_census.py`) learned that a totals pin reds on every
@@ -294,12 +331,14 @@ def _bind(stmt: ast.stmt, imports: dict[str, str],
 
 
 class _Bindings:
-    """The import bindings of ONE function scope, in the same representation
-    the module's own bindings use."""
+    """The bindings of ONE function scope, in the same representation the
+    module's own bindings use, plus the names a def or class statement
+    defines there (#2015)."""
 
     def __init__(self) -> None:
         self.imports: dict[str, str] = {}                  # local name -> module stem
         self.from_imports: dict[str, tuple[str, str]] = {}  # local name -> (stem, original name)
+        self.own: set[str] = set()                         # names a def or class binds in the scope
         self.relative: set[str] = set()                   # names a relative from-import bound: no stem
 
 
@@ -375,6 +414,30 @@ class ModInfo:
                 return frozenset()
         return self.family_subclasses.get(name, frozenset())
 
+    def borrowed_subclass_at(self, txt: str, at: ast.AST | None = None) -> tuple[str, str] | None:
+        """The (lender stem, class name) a raise's or a handler's class
+        expression `txt` names through ANOTHER module, where `at` sits:
+        `a.Unbindable` dotted, its root an import binding as a call's must
+        be, or a from-imported `Unbindable`. Function scopes are read first,
+        innermost first, as every name here is, and a nearer scope's binding
+        of the name -- an import of its own, or a def or class it defines --
+        shadows the module's, whatever it binds (#1577, #2015). None when
+        the expression is neither: a family NAME and a class of this
+        module's are read before this, and a bare local name lights up
+        nothing."""
+        if "." in txt:
+            stem = self.resolve_head(txt.split(".")[0], at)
+            return (stem, txt.rsplit(".", 1)[-1]) if stem is not None else None
+        for b in self._enclosing_scopes(at):
+            if txt in b.imports or txt in b.own or txt in b.relative:
+                return None
+            ent = b.from_imports.get(txt)
+            if ent:
+                return ent
+        if txt in self.imports:
+            return None
+        return self.from_imports.get(txt)
+
     def _family_through(self, base: ast.expr) -> set[str]:
         """The lender stems a class BASE puts the class being defined in the
         family of: a family name's lender, or an earlier local subclass's
@@ -404,6 +467,15 @@ class ModInfo:
         while cur is not None and not isinstance(cur, SCOPE_NODES):
             cur = self.parents.get(cur)
         return cur
+
+    def _unbind_import(self, name: str) -> None:
+        """A def or class statement binds `name` from its statement on, as an
+        import does: an EARLIER import of that name no longer says what it
+        is, so `raise X(...)` after `from a import X; class X(Exception)` is
+        no borrowed subclass (#2015). The reverse order is #1956's rule, the
+        import unbinding the class."""
+        self.imports.pop(name, None)
+        self.from_imports.pop(name, None)
 
     def _read_bindings(self) -> None:
         for node in self.tree.body:
@@ -451,6 +523,9 @@ class ModInfo:
                     self.refused_origin = self.path.stem      # a local class
                     self.refused_names[FAMILY_NAME] = self.path.stem
                     self.has_local_family = True
+                self._unbind_import(node.name)      # a class binds its name
+            elif isinstance(node, FUNCTION_NODES):
+                self._unbind_import(node.name)      # ... as a def's does
             elif isinstance(node, ast.Assign):
                 for t in node.targets:
                     if (isinstance(t, ast.Name) and t.id == FAMILY_NAME
@@ -471,7 +546,9 @@ class ModInfo:
             # whatever block (elif, with, try) it sits in, and the module's
             # own bindings above are untouched (#1573). One written in a
             # class body is nobody's -- a stated blind spot in the docstring.
-            if not isinstance(node, (ast.Import, ast.ImportFrom)):
+            # A def or class DEFINED in the function binds its name there
+            # the same way (#2015).
+            if not isinstance(node, (ast.Import, ast.ImportFrom, SCOPE_NODES)):
                 continue
             owner = self._scope_owner(node)
             if isinstance(owner, FUNCTION_NODES):
@@ -482,7 +559,14 @@ class ModInfo:
             # breadth-first, so taken in walk order a deeper, earlier import
             # was bound after a shallower, later one and won (#1577)
             for node in sorted(nodes, key=lambda n: (n.lineno, n.col_offset)):
-                _bind(node, b.imports, b.from_imports, b.relative)
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    for nm in _bind(node, b.imports, b.from_imports, b.relative):
+                        b.own.discard(nm)         # the import rebinds the name
+                else:
+                    b.imports.pop(node.name, None)
+                    b.from_imports.pop(node.name, None)
+                    b.relative.discard(node.name)
+                    b.own.add(node.name)
         # the module's pre-filter in `scan`. A module-level subclass of the
         # family is a family path as a family name is, and so is the module's
         # `Refused` bound by a RELATIVE import (#2093): whether that is a
@@ -532,14 +616,62 @@ def origin_of(by_stem: dict[str, list[ModInfo]], stem: str,
     return origin_of(by_stem, ro, seen | {stem})
 
 
+def _lender_subclass_origins(mod: ModInfo, txt: str, at: ast.AST | None,
+                             by_stem: dict[str, list[ModInfo]] | None) -> set[str]:
+    """The family origins a raise or a handler names through ANOTHER module's
+    family subclass (#2015): `from a import Unbindable` then `Unbindable`,
+    or `a.Unbindable` through its module. The subclass is the LENDER's, so
+    the lender's own subclass map decides -- a same-named class the lender
+    does not derive from the family is none, whatever it is -- and the
+    origins are those a raise of that class written IN the lender has
+    (`raise_origins`), so a handler and the raise it catches name one class
+    by one origin. Empty when the expression is neither shape, when no index
+    is given, or when the stem is carried by zero or several indexed
+    modules: which class `play.Unbindable` is is not decidable from the AST,
+    and it is not guessed."""
+    if by_stem is None:
+        return set()
+    ent = mod.borrowed_subclass_at(txt, at)
+    if ent is None:
+        return set()
+    mods = by_stem.get(ent[0])
+    if not mods or len(mods) != 1:
+        return set()
+    lender = mods[0]
+    subs = lender.family_subclasses.get(ent[1])
+    if not subs:
+        return set()
+    # the lender's own reading of its own class (#1956): a class DEFINED in
+    # a module is the definer of what derives from it, and a borrowed
+    # base's lender resolves to the module that defines it
+    return {s if s == lender.path.stem else (origin_of(by_stem, s) or s) for s in subs}
+
+
+def _imports_subclass_lender(mod: ModInfo, by_stem: dict[str, list[ModInfo]]) -> bool:
+    """Whether some module `mod` imports -- at module level or in a def, by
+    either form -- is indexed once and defines a family subclass, so that a
+    raise in `mod` can name the LENDER's subclass (#2015). `scan`'s
+    pre-filter asks for a family NAME, which such a borrower binds none of,
+    and dropped it before its raise was read. Wider than the raise on
+    purpose, and safe to be: which raises there are is `raise_origins`'
+    reading, which holds the old dotted credit back from a callee without a
+    family."""
+    stems = set(mod.imports.values()) | {ent[0] for ent in mod.from_imports.values()}
+    for b in mod.scopes.values():
+        stems |= set(b.imports.values()) | {ent[0] for ent in b.from_imports.values()}
+    return any(len(by_stem.get(s, ())) == 1 and by_stem[s][0].family_subclasses for s in stems)
+
+
 def raise_origins(mod: ModInfo, fname: str,
                   by_stem: dict[str, list[ModInfo]] | None = None) -> set[str]:
     """The family origins the named def of `mod` raises itself: through a
-    family name, or through a module-local subclass of the family raised
-    under its own name (#1956). Given `by_stem`, a re-exported class resolves
-    to the module that DEFINES it, as `handler_origins` resolves the guard
+    family name, through a module-local subclass of the family raised
+    under its own name (#1956), or through ANOTHER module's subclass, by
+    from-import or dotted (#2015). Given `by_stem`, a re-exported class
+    resolves to the module that DEFINES it and a lender's subclass to the
+    origin it has in the lender, as `handler_origins` resolves the guard
     side: both sides must name one class by one origin or a re-export reads
-    as two."""
+    as two. Without it no cross-module name resolves."""
     def defining(stem: str) -> str:
         return (origin_of(by_stem, stem) if by_stem is not None else None) or stem
 
@@ -555,13 +687,22 @@ def raise_origins(mod: ModInfo, fname: str,
             txt = ast.unparse(exc)
             fam = mod.family_name_at(txt, node)
             subs = mod.family_subclasses_at(txt, node) if fam is None else ()
+            lent = (_lender_subclass_origins(mod, txt, node, by_stem)
+                    if fam is None and not subs else set())
             if fam is not None:
                 out.add(defining(fam))
             elif subs:
                 # a class DEFINED in this module is the definer of what
                 # derives from it, whatever its family name is bound to by now
                 out.update(s if s == mod.path.stem else defining(s) for s in subs)
-            elif "." in txt:
+            elif lent:
+                out |= lent
+            elif "." in txt and mod.has_family:
+                # the dotted credit as it was, for a callee WITH a family --
+                # the only kind `scan`'s pre-filter ever let read it. A
+                # module that binds no family name is in the census for a
+                # LENDER's subclass alone, and its other dotted raises
+                # (`self.Error`) must not invent an origin beside it (#2015)
                 head = txt.split(".")[0]
                 stem = mod.resolve_head(head, node) or head
                 out.add(defining(stem) if txt.endswith(f".{FAMILY_NAME}") else stem)
@@ -591,13 +732,26 @@ def enclosing_try_parents(tree: ast.AST, call: ast.AST) -> list[ast.Try]:
 def handler_origins(mod: ModInfo, by_stem: dict[str, list[ModInfo]],
                     handler: ast.ExceptHandler) -> tuple[set[str], str]:
     """(origins this handler catches, shape) -- shape in
-    {base, exact, local, broad, other}."""
+    {base, exact, local, broad, other}. A LENDER's subclass named dotted or
+    by from-import is read to the origin its raise has (#2015)."""
     t = handler.type
     if t is None:
         return set(), "broad"
     parts = t.elts if isinstance(t, ast.Tuple) else [t]
     origins: set[str] = set()
     shapes = set()
+
+    def subclass_or_other(txt: str) -> None:
+        """No family name and not `.Refused`: a LENDER's subclass, read to
+        the origin its raise has (#2015) -- `exact`, since the class the
+        handler names is the one raised -- or no refusal handler at all."""
+        lent = _lender_subclass_origins(mod, txt, handler, by_stem)
+        if lent:
+            origins.update(lent)
+            shapes.add("exact")
+        else:
+            shapes.add("other")
+
     for p in parts:
         txt = ast.unparse(p)
         if txt == "Exception" or txt == "BaseException":
@@ -613,11 +767,11 @@ def handler_origins(mod: ModInfo, by_stem: dict[str, list[ModInfo]],
                 # `import refusal as rf; except rf.Refused` is the base too
                 shapes.add("base" if o == BASE_STEM else "exact")
             else:
-                shapes.add("other")
+                subclass_or_other(txt)
         else:
             fam = mod.family_name_at(txt, handler)
             if fam is None:
-                shapes.add("other")
+                subclass_or_other(txt)
             else:
                 o = origin_of(by_stem, fam)
                 if o:
@@ -771,12 +925,13 @@ def scan(files: list[pathlib.Path], idx: dict[str, ModInfo]) -> list[dict]:
                 # decidable from the AST, so name the candidates instead of
                 # guessing -- unless a base/broad guard settles coverage the
                 # same way for every one of them. A collision whose every
-                # candidate either has no family or raises no refusal for
-                # this callee cannot refuse under ANY resolution, so it is
-                # not a site at all -- the multi-candidate mirror of the
-                # single-callee filters below (#1214).
-                if not any(c.has_family and raise_origins(c, fname or "", by_stem)
-                           for c in cands):
+                # candidate has no family and borrows no subclass, or raises
+                # no refusal for this callee, cannot refuse under ANY
+                # resolution, so it is not a site at all -- the
+                # multi-candidate mirror of the single-callee filters below
+                # (#1214).
+                if not any((c.has_family or _imports_subclass_lender(c, by_stem))
+                           and raise_origins(c, fname or "", by_stem) for c in cands):
                     continue
                 ashapes = []
                 for tr in (enclosing_try_parents(mod.tree, node) if runs_here else []):
@@ -796,8 +951,8 @@ def scan(files: list[pathlib.Path], idx: dict[str, ModInfo]) -> list[dict]:
                 ))
                 continue
             callee = cands[0]
-            if not callee.has_family:
-                continue                      # callee has no family at all
+            if not (callee.has_family or _imports_subclass_lender(callee, by_stem)):
+                continue                      # no family name, and no borrowed subclass
             origins = raise_origins(callee, fname or "", by_stem)
             if not origins:
                 continue                      # this function raises no refusal
