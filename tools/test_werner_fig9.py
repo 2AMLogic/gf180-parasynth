@@ -118,6 +118,33 @@ def test_control_truncation_control_fails_on_a_section_that_is_not_a_bp2():
     assert got["worst_error_db"] > w9.TRUNCATION_TOL_DB
 
 
+def test_control_a_non_finite_curve_never_reaches_the_truncation_controls_max(evidence):
+    """The verdict on `max(abs(r["error_db"]) for r in rows)` (#2086): UNREACHABLE,
+    measured on the committed evidence rather than read. A NaN in the dB curve
+    is handed on by `db.max()` (L482), so `keep` is empty and the control
+    refuses for want of points; a NaN in the frequency axis reaches the fit's
+    bounds (`hz.min() * 0.2`, werner_fig4.py:702) and `least_squares` raises
+    before a row exists; a NaN among `at_hz` fails the range test at L490 and
+    is skipped. Each is a different entrance, and none arrives at the max()
+    that `check()`'s property 6 reads. The baseline beside it is finite."""
+    data, _meta, _blob = evidence
+    hz, db = data["Ht3"]["curves"][data["Ht3"]["k1_index"]]
+    base = w9.truncation_control(hz, db)["worst_error_db"]
+    assert math.isfinite(base) and base <= w9.TRUNCATION_TOL_DB
+    for where in (0, len(db) // 2, len(db) - 1):          # first, middle, last
+        dbn = db.copy()
+        dbn[where] = math.nan
+        assert math.isnan(w9.np.max(dbn))                 # the mechanism, not the outcome
+        with pytest.raises(w9.Refused, match="lie within 3.0 dB of the peak"):
+            w9.truncation_control(hz, dbn)
+    hzn = hz.copy()
+    hzn[len(hz) // 2] = math.nan
+    with pytest.raises(ValueError, match="bounds"):
+        w9.truncation_control(hzn, db)
+    got = w9.truncation_control(hz, db, at_hz=(math.nan, 7100.0, 20000.0))
+    assert got["worst_error_db"] == base and len(got["points"]) == 1
+
+
 def test_extrapolation_bound_brackets_a_planted_extra_pole():
     """A 3 dB window cannot tell a bp2 from a bp2 with a pole above the
     window. The bound has to contain the truth that the plain fit misses."""
