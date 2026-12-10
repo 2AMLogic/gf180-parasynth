@@ -38,6 +38,12 @@ answer:
      through other modules (`= rp.OK, rp.FAIL, rp.REFUSED`), so 25 correct
      `return REFUSED` sites sat in UNREAD and read like open questions
      (`TestSiblingModuleResolution`).
+  4. Its label test required the string to LEAD with `REFUSED`, so a tool
+     that prefixes its message with its own name -- `raise SystemExit(f"tool_x:
+     REFUSED -- ...")`, eight live sites on origin/main @ edb777a5 -- was
+     invisible to it, though the interpreter treats it exactly like the
+     leading form.  Found while #2264 repaired those sites (#2272); the
+     controls are `TestThePrefixedLabel`.
 """
 from __future__ import annotations
 
@@ -360,6 +366,24 @@ class TestTheTwoShapesTheWindowMissed:
         """)
         assert [x["line"] for x in h] == [5, 8]
 
+    def test_an_equality_test_on_a_refusal_int_is_evaluated_both_ways(self):
+        """The `==` / `!=` branch of `_eval`.  It once named `ast.Equal` /
+        `ast.NotEqual` (the node classes are `ast.Eq` / `ast.NotEq`), which
+        raised AttributeError on the first single-operator comparison."""
+        eq = """
+            def main():
+                print("REFUSED: x")
+                code = 2
+                if code == 2:
+                    return 2
+                return 1
+        """
+        ne = eq.replace("code == 2", "code != 2")
+        # `unread == []` is the non-vacuous half: an unevaluated test also
+        # yields no hit, which is how a first draft of this passed untested.
+        assert hits(eq) == [] and unread(eq) == []
+        assert [x["status"] for x in hits(ne)] == [1] and unread(ne) == []
+
     def test_the_same_conditional_expression_reading_2_for_the_flag_is_not_a_hit(self):
         assert hits("""
             def main(ok):
@@ -471,6 +495,134 @@ class TestTheTwoShapesTheWindowMissed:
                     print("REFUSED: x")
                 sys.exit(True)
         """)] == [scan_mod.WHY_NAME]
+
+
+# ------------------------------------------ the prefixed label (#2272)
+PREFIXED = ['"tool_x: REFUSED -- x"', 'f"tool_x: REFUSED -- {e}"',
+           '"  tool_x: REFUSED: x"', '"a.b: REFUSED: x"', '"_priv: REFUSED x"',
+           '"tools.probe_1: REFUSED: x"', '"tool_x: REFUSED: %s" % e',
+           '"tool_x: REFUSED: {}".format(e)']
+NOT_A_LABEL = ['"tool_x: error -- the box is missing"',       # not a refusal at all
+               '"the box was REFUSED by the gate"',            # REFUSED mid-sentence
+               '"tool_x: the box was REFUSED by the gate"',    # a prefix, then prose
+               '"tool x: REFUSED: x"',                         # a prefix with a space is no prefix
+               'f"{name}: REFUSED: x"',                        # a prefix this scan cannot read
+               'msg']
+
+
+def _plant(tmp_path, monkeypatch, source, name="tool_x.py"):
+    """Write `source` as the only tracked file of a throwaway tree and point
+    the real scan at it -- ROOT, the file list, the contract and the pins --
+    so `scan()` and `main(['--check'])` run their own code over a real file
+    and nothing of the repository's tree is read."""
+    (tmp_path / name).write_text(textwrap.dedent(source))
+    monkeypatch.setattr(scan_mod, "ROOT", tmp_path)
+    monkeypatch.setattr(scan_mod, "tracked_python", lambda roots=(): [name])
+    monkeypatch.setattr(scan_mod, "read_contract", lambda: (dict(CONTRACT), NO_EVIDENCE))
+    monkeypatch.setattr(scan_mod, "EXPECTED", [])
+
+
+class TestThePrefixedLabel:
+    """`tool_x: REFUSED -- ...`: a tool that prefixes its message with its own
+    name.  The label test required the string to LEAD with REFUSED, so the
+    shape was invisible, though the interpreter treats it exactly like the
+    leading form: a string SystemExit prints the string and exits 1
+    (TestInterpreterKnownAnswers) and `print(...); return 1` exits 1.  Eight
+    live sites on origin/main @ edb777a5: two in tools/deadline_binding_probe.py
+    (:94, :126), found while #2264 repaired those, and six more the widened
+    scan over the WHOLE tree found (#2325) -- the curated count of two came
+    from a grep over tools/ and model/ that read SystemExit calls only.
+    Every control here is synthetic and planted in a temp file, so it outlives
+    those repairs: once they land, the repository holds no instance to test
+    against."""
+
+    def test_a_prefixed_systemexit_in_a_real_file_turns_the_gate_red(self, tmp_path, monkeypatch, capsys):
+        _plant(tmp_path, monkeypatch, '''
+            import sys
+
+            def main(ok):
+                if not ok:
+                    raise SystemExit(f"tool_x: REFUSED -- unknown probe {ok!r}")
+                return 0
+
+            sys.exit(main(True))
+        ''')
+        res = scan_mod.scan()
+        assert [(h["file"], h["func"], h["line"], h["shape"], h["status"], h["label"])
+                for h in res["hits"]] == [("tool_x.py", "main", 6, "systemexit-str", 1,
+                                           "tool_x: REFUSED -- unknown probe")]
+        assert res["unread"] == []
+        shown = scan_mod.render(res)
+        assert "tool_x.py:6" in shown and "FAIL (a RESULT)" in shown
+        assert scan_mod.main(["--check"]) == 1              # RED: a verdict, not a refusal (2)
+        out = capsys.readouterr()
+        assert "RED  tool_x.py (main) systemexit-str: 1 hit(s) not in EXPECTED" in out.out
+        assert "REFUSED" not in out.err
+
+    def test_a_prefixed_print_then_return_1_in_a_real_file_turns_the_gate_red(self, tmp_path, monkeypatch, capsys):
+        """The label test's SECOND call site, traced rather than assumed: it
+        decides the print shape too (scan_source, the `print` branch), so the
+        prefix has to be read there as well."""
+        _plant(tmp_path, monkeypatch, '''
+            def main(ok):
+                if not ok:
+                    print("tool_x: REFUSED -- the box preconditions failed")
+                    return 1
+                return 0
+        ''')
+        res = scan_mod.scan()
+        assert [(h["line"], h["shape"], h["status"], h["label"]) for h in res["hits"]] == [
+            (4, "print-exit", 1, "tool_x: REFUSED -- the box preconditions failed")]
+        assert scan_mod.main(["--check"]) == 1
+        assert "RED  tool_x.py (main) print-exit: 1 hit(s) not in EXPECTED" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("label", PREFIXED)
+    def test_every_prefixed_string_form_is_a_systemexit_hit(self, label):
+        for call in (f"SystemExit({label})", f"sys.exit({label})"):
+            h = hits(f"""
+                def main(e):
+                    raise {call}
+            """)
+            assert [(x["shape"], x["status"]) for x in h] == [("systemexit-str", 1)], call
+
+    @pytest.mark.parametrize("label", PREFIXED)
+    def test_every_prefixed_string_form_is_a_print_exit_hit(self, label):
+        h = hits(f"""
+            def main(e):
+                print({label})
+                return 1
+        """)
+        assert [(x["shape"], x["status"]) for x in h] == [("print-exit", 1)], label
+
+    @pytest.mark.parametrize("text", NOT_A_LABEL)
+    def test_over_widening_is_guarded(self, text):
+        """A prefix does not make every string a label: no REFUSED at all,
+        REFUSED merely CONTAINED in prose, a prefix with a space in it, and a
+        prefix this scan cannot read."""
+        assert hits(f"""
+            def main(name, msg):
+                raise SystemExit({text})
+        """) == []
+        assert hits(f"""
+            def main(name, msg):
+                print({text})
+                return 1
+        """) == []
+
+    def test_a_prefixed_label_on_a_refusal_status_is_not_a_hit(self):
+        """The prefix widens the LABEL test only; the status test is unchanged.
+        This is the shape #2275 writes at the two live sites, so the widening
+        does not collide with that repair."""
+        src = """
+            from exit_contract import REFUSED
+
+            def main(ok):
+                if not ok:
+                    print("tool_x: REFUSED -- the box preconditions failed")
+                    raise SystemExit(REFUSED)
+                return 0
+        """
+        assert hits(src) == [] and unread(src) == []
 
 
 # ------------------------------------------------------- what stays UNREAD
@@ -958,3 +1110,12 @@ class TestTheRealTree:
     def test_roots_narrow_the_scan(self):
         res = scan_mod.scan(["tools/dsp_dpreg_extract.py", "tools/dsp_dpreg_sim.py"])
         assert {h["file"] for h in res["hits"]} <= {"tools/dsp_dpreg_extract.py", "tools/dsp_dpreg_sim.py"}
+
+    def test_check_phrase_schedule_holds_exactly_its_three_leading_form_sites(self):
+        """#2272's acceptance count: the three sites there are the LEADING
+        form, and the prefix acceptance must add none and remove none.  On
+        shape and status, never on a line number, so an edit above a site
+        cannot red this."""
+        res = scan_mod.scan(["tools/check_phrase_schedule.py"])
+        assert [(h["shape"], h["status"]) for h in res["hits"]] == [("systemexit-str", 1)] * 3
+        assert all(h["label"].startswith("REFUSED") for h in res["hits"])
