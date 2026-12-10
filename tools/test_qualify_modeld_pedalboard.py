@@ -283,6 +283,107 @@ def test_a_silent_host_exits_REFUSED_not_FAIL(monkeypatch, capsys, bundle, tmp_p
     assert "REOPENS" in capsys.readouterr().out
 
 
+# ===========================================================================
+# the host boundary refused a render after the plugin loaded (#2286)
+# ===========================================================================
+#: The rig's first render, in samples: `calibrate_range` asks for `RENDER_S`.
+N_RENDER = int(rr.ModelDPedalboardRig.RENDER_S * rq.SR)
+
+
+@pytest.mark.parametrize("latency", [N_RENDER, 999999],
+                         ids=["latency == render length", "latency far above it"])
+def test_a_latency_anomaly_that_prevented_measurement_does_not_reopen_122(
+        monkeypatch, capsys, bundle, tmp_path, latency):
+    """Issue #2286, the shape the silent-host control above cannot make. The
+    plugin LOADED -- both pin checks passed against it -- and the host
+    boundary then refused its very first render, because the plugin's reported
+    latency leaves nothing once removed (#2131). No check that needs audio
+    ran, so nothing about Model D's sound was measured.
+
+    The selection keyed on `qual is not None`, so this run printed `REOPEN_122`
+    -- "Model D under pedalboard cannot be the Mono cases' reference" -- under
+    a table whose own `render` row says "Nothing that needs audio was
+    measured". Started red against the unmodified `main`: it printed REOPENS."""
+    plug = with_host(monkeypatch, bundle)
+    plug.reported_latency_samples = latency
+    out = tmp_path / "rec.json"
+    code = qmp.main(["--json", str(out)])
+    text = capsys.readouterr().out
+    assert code == rp.REFUSED, "a refusal that prevented measurement is exit 2"
+    assert "REOPENS" not in text, \
+        "the host handed back no audio, so there is no measurement to reopen #122 on"
+    rec = json.loads(out.read_text())
+    assert rec["outcome"] == "REFUSED"
+    got = {c["check"]: c for c in rec["qualification"]["checks"]}
+    # The apparatus is the pure shape this test is about: the render refused,
+    # and nothing else on the record is less than a PASS.
+    assert got["render"]["outcome"] == "refused"
+    assert "reported latency >= render length" in got["render"]["why"]
+    assert all(c["outcome"] == "pass" for n, c in got.items() if n != "render")
+    # ...and the note states each fact it rests on, none of them "REOPENS".
+    assert qmp.RENDER_REFUSED in text
+    for stated in ("The plugin LOADED", "host/latency anomaly",
+                   "issue #122 is NOT reopened",
+                   "`RIG_VERDICTS['modeld-pedalboard']` stays `qualified: None`"):
+        assert stated in qmp.RENDER_REFUSED, stated
+    assert rp.RIG_VERDICTS[qmp.RIG]["qualified"] is None, \
+        "the note claims `qualified: None`; this is that claim being true"
+
+
+def test_a_measured_failure_is_not_masked_by_the_render_refusal_note(
+        monkeypatch, capsys, bundle, tmp_path):
+    """The defeating input for the note above (`docs/verification-rules.md`
+    rule 8): the render IS refused, AND a check before it FAILED. A pinned
+    write that did not take is a measured defect of the plugin -- the host
+    loaded it and read the value back -- and keying on the `render` row alone
+    would swallow it. `REOPEN_122` stays.
+
+    Driven through the real rig rather than a hand-built record: index 3
+    ('Tune') is sticky in the fake, so `pins written (raw readback)` FAILs
+    before the boundary refuses the first render."""
+    plug = with_host(monkeypatch, bundle, sticky=(3,))
+    plug.reported_latency_samples = 10 ** 6
+    out = tmp_path / "rec.json"
+    assert qmp.main(["--json", str(out)]) == rp.REFUSED
+    text = capsys.readouterr().out
+    rec = json.loads(out.read_text())
+    got = {c["check"]: c for c in rec["qualification"]["checks"]}
+    # The apparatus is the shape this test is about: one FAIL, one refused render.
+    assert got["pins written (raw readback)"]["outcome"] == "fail"
+    assert got["render"]["outcome"] == "refused"
+    assert rec["outcome"] == "REFUSED"
+    assert "REOPENS" in text, "a measured FAIL must not be masked by the new note"
+
+
+def test_the_render_refusal_note_needs_the_render_row_to_be_the_only_refusal(
+        monkeypatch, capsys, tmp_path):
+    """The other arm of the same predicate: the render is refused AND another
+    check is REFUSED, with nothing FAILED. That is one refusal too many to say
+    "only the host boundary refused" -- the new note stays off and `REOPEN_122`
+    stays on, as it does for the silent host above.
+
+    Constructed, because no fake-host input reaches this through the real
+    rig: `qualify()` appends the `render` row last and stops, so only the two
+    pin checks can precede it, and a pin check REFUSES only when the pin
+    reader itself raises. The record is built by hand and raised out of
+    `build()`, so `main()`'s selection still runs end to end over it."""
+    checks = (rq.Check("pins", rq.PASS, "17 pinned settings held"),
+              rq.Check("render", rq.REFUSED, "the host boundary refused a render"),
+              rq.Check("sounding", rq.REFUSED, "peak 0.0"))
+    assert not [c for c in checks if c.outcome == rq.FAIL], "the shape: zero FAIL"
+    qual = rq.Qualification(qmp.RIG, qmp.HOST, checks)
+
+    def refuse():
+        raise rq.RigRefusal(f"{qmp.RIG} under {qmp.HOST}: REFUSED", qual)
+    monkeypatch.setattr(qmp, "build", refuse)
+    out = tmp_path / "rec.json"
+    assert qmp.main(["--json", str(out)]) == rp.REFUSED
+    text = capsys.readouterr().out
+    assert "the host boundary refused a render" in text, "the record was printed"
+    assert "REOPENS" in text, "one refusal too many for the new note"
+    assert qmp.RENDER_REFUSED not in text
+
+
 def test_a_failing_run_refuses_to_write_a_wav(monkeypatch, capsys, bundle, tmp_path):
     """A clip from a rig that did not qualify is not evidence, and putting one
     on disk is how it later gets used as though it were."""
