@@ -12,6 +12,11 @@ status is.
 The refusals are never mocked: note 12 is 16.35 Hz, 12.3 bins of the
 36,000-sample window, under MIN_BINS_PER_F0, so every stage of the real voice
 refuses; and q = 1.0 is past the self-oscillation boundary render_held refuses.
+
+The third shape is a row whose OUTPUT measured while an intermediate stage
+refused (#2185): measure_point keeps the MEASURED verdict, so `_output_status`
+alone calls it measured. The witness is a real voice row -- see
+tools/test_mono_artifact_probe.py::_partial_row for how it arises.
 """
 from __future__ import annotations
 
@@ -30,11 +35,13 @@ import run_all  # noqa: E402
 
 LOW_NOTE = 12                   # 16.35 Hz: under MIN_BINS_PER_F0, every stage refuses
 SAW = dict(waves=("saw",) * 3)
+PARTIAL = dict(cutoff=(1500, 1500), q=0.6, drive=6.16e-05, vol=2.0)   # the real partial row, tools/test_mono_artifact_probe.py
+
 
 
 def _line(n, m, named):
     verb = "holds" if n == 1 else "hold"
-    return (f"REFUSED: {n} of {m} rows {verb} no output number, "
+    return (f"REFUSED: {n} of {m} rows {verb} no output number or a refused stage, "
             f"so this sweep is NO-VERDICT, not a pass: {named}")
 
 
@@ -127,6 +134,14 @@ def test_refusal_line_counts_every_shape_output_status_refuses():
     assert p._sweep_refusal_line(rows) == _line(7, 8, (
         f"r1 note 24: FAIL-ACTIVITY; r1 note 12: output REFUSED: 12.3 bins; "
         f"pulse2x note 48: {why}; pulse2x note 49: {why}; pulse2x note 50: {why}; and 2 more"))
+    # a row whose output measured while two stages refused is one row, named for both stages (#2185)
+    partial = row("r1", 120, "MEASURED", stages={"output": {"unwanted_dbfs": -84.0},
+                                                 "ladder_out_96k": {"refused": "silent: -90.5 dBFS"},
+                                                 "ladder_out": {"refused": "silent: -90.5 dBFS"}})
+    assert p._sweep_refusal_line([partial]) == _line(1, 1, "r1 note 120: ladder_out_96k, ladder_out REFUSED: silent: -90.5 dBFS")
+    two_reasons = {**partial, "stages": {**partial["stages"], "mixer": {"refused": "non-finite samples"}}}
+    assert p._sweep_refusal_line([two_reasons]) == _line(
+        1, 1, "r1 note 120: ladder_out_96k, ladder_out REFUSED: silent: -90.5 dBFS and mixer REFUSED: non-finite samples")
 
 
 # the archived standard and fresh sweeps under docs/scorecard/m5-artifacts-333,
@@ -146,4 +161,22 @@ def test_the_real_sweeps_hold_no_row_the_line_refuses(rel):
         rows += json.loads(record)["rows"]
     assert len(rows) == ARCHIVED_SWEEPS[rel]
     assert all(p._output_status(r) == "MEASURED" for r in rows)
+    assert all(p._refused_stages(r) == {} for r in rows)      # a None field (supra, out-of-band) is not a refusal
     assert p._sweep_refusal_line(rows) is None
+
+
+def test_sweep_over_a_partial_row_exits_refused_and_names_the_stage(tmp_path, capsys, monkeypatch):
+    """A real row whose ladder stages refused under a measured output: one REFUSED row
+    although two stages refused, both stages named, and the output's number still
+    written in the record and printed on the row's line."""
+    rc, rows, lines = _sweep(tmp_path, capsys, monkeypatch, ("r1", 24, {}), ("r1", 120, PARTIAL))
+    good, partial = rows
+    assert good["verdict"] == "MEASURED" and not any("refused" in s for s in good["stages"].values())
+    refused = {n: s["refused"] for n, s in partial["stages"].items() if "refused" in s}
+    assert partial["verdict"] == "MEASURED" and tuple(refused) == ("ladder_out_96k", "ladder_out")
+    assert partial["stages"]["output"]["unwanted_dbfs"] is not None
+    assert rc == exit_contract.REFUSED, f"sweep exited {rc} on a record that holds a row with a refused stage"
+    assert [line for line in lines if line.startswith("REFUSED:")] == [_line(
+        1, 2, f"r1 note 120: ladder_out_96k, ladder_out REFUSED: {refused['ladder_out_96k']}")]
+    assert lines[1].startswith("grid     r1      saw      n120") and "unwanted None" not in lines[1]
+    assert lines[-1] == f"wrote {tmp_path / 'sweep.json'} (exit {exit_contract.REFUSED})"

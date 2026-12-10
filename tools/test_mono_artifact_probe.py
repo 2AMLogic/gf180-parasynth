@@ -373,3 +373,101 @@ def test_point_on_a_resolved_note_and_on_silence_keep_their_exit_status(tmp_path
     # A silent output stays FAIL-ACTIVITY, exit 1: #1691 left that mapping unassessed and #1770 does not move it.
     assert p.main(["point", "--note", "84", "--inject", "SILENCE", "--out", str(out)]) == exit_contract.FAIL
     assert json.loads(out.read_text())["verdict"] == "FAIL-ACTIVITY"
+
+
+# ---- a stage refused although the output measured (#2185) -----------------------
+# The witness is a real measure_point row, injection off. At this patch the ladder's
+# output is a sparse quantisation pattern below the activity floor -- the note is
+# filtered down to the ladder's own floor -- and the 16-bit volume register, which
+# admits ~2.0 (the operating-level tools calibrate there: measure_m5_operating_level
+# .calibrate), lifts only the output over the floor. With vol 1.0 the same drive is
+# FAIL-ACTIVITY, which every report already refuses.
+PARTIAL_NOTE = 120
+PARTIAL = dict(cutoff=(1500, 1500), q=0.6, drive=6.16e-05, vol=2.0)
+PARTIAL_REFUSED = ("ladder_out_96k", "ladder_out")
+PARTIAL_INJECT = ("r1", PARTIAL_NOTE, "CLIP_2XFS", dict(cutoff=PARTIAL["cutoff"], q=PARTIAL["q"], drive=PARTIAL["drive"]))
+
+
+def _refused_stages(row):
+    return {n: s["refused"] for n, s in row["stages"].items() if "refused" in s}
+
+
+def _partial_row():
+    row = p.measure_point("r1", PARTIAL_NOTE, p.held_patch(**{**SAW, **PARTIAL}))
+    assert row["verdict"] == "MEASURED" and row["activity"]["ok"]
+    out = row["stages"]["output"]
+    assert math.isfinite(out["unwanted_dbfs"]) and math.isfinite(out["unwanted_rel_db"])   # a real output number
+    refused = _refused_stages(row)
+    assert tuple(refused) == PARTIAL_REFUSED                     # the specific intermediate refusals
+    assert all(reason.startswith("silent") for reason in refused.values())
+    assert len(set(refused.values())) == 1                      # one floor, one text, for the lines below
+    return row
+
+
+def test_a_partial_row_is_reachable_through_the_real_voice():
+    """Reachability (#2185): not a fabricated row, a forced exception or an all-stage low note."""
+    row = _partial_row()
+    assert p._output_status(row) == "MEASURED"                  # the output-only evidence is valid
+    quiet = p.measure_point("r1", PARTIAL_NOTE, p.held_patch(**{**SAW, **PARTIAL, "vol": 1.0}))
+    assert quiet["verdict"] == "FAIL-ACTIVITY"                  # and with vol <= 1 the output refuses with the ladder
+
+
+def test_point_over_a_partial_row_exits_refused_and_writes_the_numbers(tmp_path, capsys):
+    """The control injection reaches the same row from the real CLI: CLIP_2XFS lifts a
+    sub-floor ladder output to full scale, and the ladder stages stay refused."""
+    out = tmp_path / "point.json"
+    assert p.main(["point", "--note", str(PARTIAL_NOTE), "--cutoff", "1500", "--q", "0.6", "--drive", "6.16e-05",
+                   "--inject", "CLIP_2XFS", "--out", str(out)]) == exit_contract.REFUSED
+    lines = capsys.readouterr().out.splitlines()
+    row = json.loads(out.read_text())
+    refused = _refused_stages(row)
+    assert row["verdict"] == "MEASURED" and tuple(refused) == PARTIAL_REFUSED
+    assert math.isfinite(row["stages"]["output"]["unwanted_dbfs"])   # the available measurements are written
+    assert [line for line in lines if line.startswith("REFUSED:")] == [
+        f"REFUSED: r1 note {PARTIAL_NOTE}: ladder_out_96k, ladder_out REFUSED: {refused['ladder_out_96k']}"
+        f" although the output measured"]
+    assert lines[-1] == f"wrote {out} (exit {exit_contract.REFUSED})"
+
+
+def test_summarize_over_a_partial_row_identifies_it_once_and_keeps_the_output_evidence(tmp_path, capsys):
+    """Paired with a fully measured point. The partial row is counted once although two
+    stages refused; the good measurements stay; and the pulse2x-versus-R1 comparison at
+    the partial point is still made, because both outputs measured."""
+    record, rows = _record(tmp_path, "partial.json", ("r1", 84), ("pulse2x", 84),
+                           ("r1", PARTIAL_NOTE, "", PARTIAL), ("pulse2x", PARTIAL_NOTE, "", PARTIAL))
+    partial = [r for r in rows if r["note"] == PARTIAL_NOTE]
+    assert all(tuple(_refused_stages(r)) == PARTIAL_REFUSED for r in partial)
+    out = tmp_path / "summary.json"
+    assert p.main(["summarize", str(record), "--out", str(out)]) == exit_contract.REFUSED
+    tally, refused, last = _stdout(capsys)
+    written = json.loads(out.read_text())
+    reason = f"ladder_out_96k, ladder_out REFUSED: {partial[0]['stages']['ladder_out_96k']['refused']}"
+    assert [(e["engine"], e["note"], e["reason"]) for e in written["refused"]] == [
+        ("r1", PARTIAL_NOTE, reason), ("pulse2x", PARTIAL_NOTE, reason)]
+    assert refused == [f"REFUSED: 2 runs hold a refused stage although the output measured, "
+                       f"so this summary is NO-VERDICT, not a pass: r1 note {PARTIAL_NOTE}: {reason}; "
+                       f"pulse2x note {PARTIAL_NOTE}: {reason}"]
+    assert last == f"wrote {out} (exit {exit_contract.REFUSED})"
+    assert tally == written["confirmation"]
+    # the output-only comparison survives: saw is bit-identical across the engines, so the pair is 0 dB
+    pairs = {(x["note"], x["cutoff"]): x for x in written["pulse2x_vs_r1"]}
+    assert set(pairs) == {(84, 20000), (PARTIAL_NOTE, 1500)} and not written["confirmation"]["unavailable_pairs"]
+    assert pairs[(PARTIAL_NOTE, 1500)]["d_unwanted_dbfs"] == 0.0
+    assert tally["untouched"]["points"] == 2 and tally["development"]["points"] == 0
+    good = [e for e in written["localization"] if e["note"] == 84]
+    assert {e["engine"] for e in good} == {"r1", "pulse2x"} and len(written["localization"]) == 2
+    for entry in good:                                       # the measured point keeps every number
+        assert all(v is not None and v > -90 for v in entry["unwanted_inband_dbfs"].values()) and "refused" not in entry
+
+
+def test_refusal_lines_name_both_kinds_of_run():
+    """A record can hold a row with no output number and a partial row: one line each."""
+    summary = {"refused": [
+        {"engine": "r1", "note": 12, "reason": "output REFUSED: 12.3 bins"},
+        {"engine": "r1", "note": 120, "reason": "ladder_out_96k, ladder_out REFUSED: silent: -90.5 dBFS",
+         "partial": True}],
+        "confirmation": {"unavailable_pairs": []}, "localization": []}
+    assert p._refusal_lines(summary) == [
+        "REFUSED: 1 run holds no output number, so this summary is NO-VERDICT, not a pass: r1 note 12: output REFUSED: 12.3 bins",
+        "REFUSED: 1 run holds a refused stage although the output measured, so this summary is NO-VERDICT, not a pass: "
+        "r1 note 120: ladder_out_96k, ladder_out REFUSED: silent: -90.5 dBFS"]
