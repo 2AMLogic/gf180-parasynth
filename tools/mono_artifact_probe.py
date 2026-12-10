@@ -19,10 +19,12 @@ The exact f0 is computed from the increment register, not estimated. So:
   residual  = everything else except DC: spurs, quantisation, dropouts
   unwanted  = image + residual (the always-valid headline)
 
-Out of domain, and REFUSED rather than answered: silence, self-oscillation,
-drift/noise/modulation, glides and transitions (time-varying: they need a
-validated oracle, which this tool does not supply), and notes too low for the
-analysis window to resolve harmonics.
+Out of domain, and REFUSED rather than answered: silence, a stage with no AC
+energy (a stuck-DC output: its level is offset, and the mean-removed spectrum
+is empty) or no harmonic energy (a dead stage's sub-LSB wobble: nothing to
+measure artifacts against), self-oscillation, drift/noise/modulation, glides
+and transitions (time-varying: they need a validated oracle, which this tool
+does not supply), and notes too low for the analysis window to resolve harmonics.
 
 The window is a 4-term Blackman-Harris (-92 dB sidelobes), so leakage from a
 -10 dBFS harmonic stays far below the unwanted levels measured here; the
@@ -87,10 +89,32 @@ def _dbfs(power: float) -> float:
     return 10.0 * math.log10(max(power, 1e-30))
 
 
+def _activity_reason(level: float, ac_level: float) -> str | None:
+    """Why a stage with this level has nothing to split, or None when it has.
+
+    `level` is the mean-square of the samples as given, offset included;
+    `ac_level` is it after mean removal, which is what the spectrum is made
+    of. Both must clear SILENT_DBFS, the one activity floor (-90 dBFS, well
+    above a 16-bit LSB's -101): an offset alone clears the first and leaves
+    the second empty, and scored as a note with no unwanted energy (#2202)."""
+    # Negated: every IEEE comparison with NaN is False (#134), so `level < floor`
+    # would let a NaN level through as active (see measure_pulse2x_headroom).
+    if not level >= SILENT_DBFS:
+        return f"silent: {level:.1f} dBFS < activity floor {SILENT_DBFS} dBFS"
+    if not ac_level >= SILENT_DBFS:
+        return (f"no AC energy: {ac_level:.1f} dBFS after mean removal < activity floor "
+                f"{SILENT_DBFS} dBFS (level {level:.1f} dBFS is offset)")
+    return None
+
+
 def split_spectrum(x, sr: float, f0: float, *, band_hz: float | None = None,
                    guard: int = GUARD_BINS, kmax_mult: int = 16) -> dict:
     """Split the mean-square power of `x` (full scale = 1.0) into intended,
     image, residual (and, for an oversampled stage, supra-band) power.
+
+    `level_dbfs` is of `x` as given, offset included; every other number is of
+    `x` less its mean, which must clear the activity floor -- and so must the
+    harmonic power, or the relative numbers have no note to be relative to.
 
     `band_hz`: the audio band this stage must deliver (default the stage's
     Nyquist). Harmonics between band_hz and sr/2 are `supra`: legitimate at
@@ -102,14 +126,17 @@ def split_spectrum(x, sr: float, f0: float, *, band_hz: float | None = None,
     level = _dbfs(float(np.mean(x * x)))
     if not np.isfinite(x).all():
         raise Refused("non-finite samples")
-    if level < SILENT_DBFS:
-        raise Refused(f"silent: {level:.1f} dBFS < activity floor {SILENT_DBFS} dBFS")
+    ac = x - x.mean()
+    ac_level = _dbfs(float(np.mean(ac * ac)))
+    why = _activity_reason(level, ac_level)
+    if why is not None:
+        raise Refused(why)
     bin_hz = sr / n
     if f0 / bin_hz < MIN_BINS_PER_F0:
         raise Refused(f"f0 {f0:.2f} Hz is {f0 / bin_hz:.1f} bins; need >= {MIN_BINS_PER_F0}")
     band = sr / 2 if band_hz is None else float(band_hz)
     w = bh4(n)
-    X = np.fft.rfft((x - x.mean()) * w)
+    X = np.fft.rfft(ac * w)
     p = np.abs(X) ** 2
     one_sided = np.full(len(p), 2.0)
     one_sided[0] = 1.0
@@ -150,6 +177,10 @@ def split_spectrum(x, sr: float, f0: float, *, band_hz: float | None = None,
     dc[:guard + 1] = True
     residual = ~(intended | supra | image | dc)
     p_int = float(pw[intended].sum())
+    int_level = _dbfs(p_int)
+    if not int_level >= SILENT_DBFS:     # negated for NaN (#134)
+        raise Refused(f"no harmonic energy: intended {int_level:.1f} dBFS < activity floor "
+                      f"{SILENT_DBFS} dBFS (AC {ac_level:.1f} dBFS after mean removal)")
     p_img = float(pw[image].sum())
     p_res = float(pw[residual].sum())
     p_sup = float(pw[supra].sum())
@@ -325,7 +356,11 @@ def _apply_output_injection(name: str, y: np.ndarray, f0: float) -> np.ndarray:
 
 def measure_point(engine: str, note: int, patch: dict, *, inject: str = "") -> dict:
     """All stages for one held note, plus output-level clipping/dropout/activity.
-    A silent output fails ACTIVITY before any artifact number is reported."""
+    A silent output fails ACTIVITY before any artifact number is reported, and
+    so does an offset-only (stuck-DC) one: activity is the output's mean-removed
+    power against the floor, the same preconditions split_spectrum holds.
+    `output_level_dbfs` includes any offset; `output_ac_dbfs` is what the
+    spectrum sees."""
     if inject and inject not in INJECTIONS:
         raise Refused(f"unknown injection {inject!r}")
     r = render_held(engine, note, patch, blep=(inject != "ALIAS_NOBLEP"))
@@ -335,9 +370,13 @@ def measure_point(engine: str, note: int, patch: dict, *, inject: str = "") -> d
            "patch": {k: patch[k] for k in ("waves", "cutoff", "q", "drive", "vol", "mix")},
            "inject": inject or None, "stages": {}, "clip": r["clip"]}
     level = _dbfs(float(np.mean(out_x * out_x)))
-    row["activity"] = {"output_level_dbfs": round(level, 3), "ok": level >= SILENT_DBFS}
-    if not row["activity"]["ok"]:
+    ac_level = _dbfs(float(np.mean((out_x - out_x.mean()) ** 2)))
+    why = _activity_reason(level, ac_level)
+    row["activity"] = {"output_level_dbfs": round(level, 3), "output_ac_dbfs": round(ac_level, 3),
+                       "ok": why is None}
+    if why is not None:
         row["verdict"] = "FAIL-ACTIVITY"
+        row["reason"] = why
         return row
     row["clip"]["output_rail_samples"] = int(np.count_nonzero(np.abs(out_x) >= 32767 / 32768))
     row["dropout_depth_db"] = dropout_depth_db(out_x)
