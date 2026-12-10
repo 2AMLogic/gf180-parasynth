@@ -204,7 +204,7 @@ REFUSAL_CLASSES = frozenset({
     "Refused", "SourceUnavailable", "ScanRefused", "KitRefused",
     "MidiPortRefused", "ControlRefused", "StaleBase",
     "Infeasible", "CalibrationError",
-    "Refusal", "ToleranceUncited",
+    "Refusal", "ToleranceUncited", "Unverifiable",
 })
 
 # WRONG BEFORE IT WAS RIGHT, recorded because the first table this tool printed
