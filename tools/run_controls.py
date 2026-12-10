@@ -162,7 +162,8 @@ def validate(specs: list[dict]) -> None:
 
 def run_specs(specs: list[dict], *, timeout=None, jobs=None, serial=False,
               on_result=None, runner=None) -> list[dict]:
-    """Run with dependencies. `runner(cmd, timeout)` is injectable for tests."""
+    """Run with dependencies. `runner(cmd, timeout)` is injectable for tests.
+    A baseline id declared more than once REFUSES: the baselines are keyed by it."""
     runner = runner or run_one      # looked up at call time (tests spy on it)
     n = len(specs)
     results: list[dict | None] = [None] * n
@@ -190,7 +191,20 @@ def run_specs(specs: list[dict], *, timeout=None, jobs=None, serial=False,
                    "out": f"SKIPPED: clean baseline {specs[i]['group']!r} was {why}; "
                           f"no verdict for this control. Baseline: {b['cmd']}"})
 
-    base_index = {s["group"]: i for i, s in enumerate(specs) if s["role"] == "baseline"}
+    base_index = {}
+    for i, s in enumerate(specs):
+        if s["role"] != "baseline":
+            continue
+        # keyed by group, so of two baselines of one group only the later would
+        # be named as a skipped mutant's "clean baseline" (#2237). `validate()`
+        # refuses the duplicate, but only `main()` runs it; `run_specs` is
+        # public, with an injectable runner.
+        if s["group"] in base_index:
+            n = sum(1 for other in specs
+                    if other["role"] == "baseline" and other["group"] == s["group"])
+            raise Refused(f"baseline id {s['group']!r} is declared {n} times, and run_specs "
+                          "keys the baselines by id: of two only the later would be read")
+        base_index[s["group"]] = i
     workers = 1 if serial else (jobs or min(n, 8))
     with cf.ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
         pending: set[cf.Future] = set()

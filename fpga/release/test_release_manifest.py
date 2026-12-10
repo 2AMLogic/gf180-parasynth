@@ -266,3 +266,24 @@ def test_control_a_key_dropped_from_the_derivation_is_stale_not_bound(monkeypatc
     assert verdict == "STALE", \
         f"a derivation that stopped emitting presets.default.calibration read {verdict}: {detail}"
     assert "presets.default.calibration" in detail, detail
+
+
+# ---- a variant two records ran (#2332) -----------------------------------------
+def _probe_record():
+    return json.loads((rm.EVIDENCE_DIR / "probe-247" / "run_all.json").read_text())
+
+
+def test_variant_rcs_refuse_a_variant_two_records_ran(fresh):
+    """`rc` keyed probe-247's records by the variant parsed out of each
+    command line, blind, so of two records under one variant only the later's
+    exit status was read and the earlier never mentioned. Measured on the
+    unfixed tree: the committed `orig` record (rc 1) followed by its re-run
+    (rc 0) gave `{'orig': 0, ...}` -- the release's evidence saying the
+    original variant passed. Now REFUSED, naming the variant and its count."""
+    record = _probe_record()
+    assert rm.variant_rcs(record) == fresh["evidence"]["probe_247"]["rc"]      # the committed six
+    again = dict(record[0], rc=0)
+    with pytest.raises(rm.Refused, match=r"'orig'.*\b2\b"):
+        rm.variant_rcs(record + [again])
+    with pytest.raises(rm.Refused, match=r"'orig'.*\b3\b"):
+        rm.variant_rcs(record + [again, dict(again, rc=1)])

@@ -196,6 +196,11 @@ def stage_sweep(seconds_list=(0.1, 0.4, 1.6, 4.0)):
     return rows
 
 
+#: the two cutoff quantisations stage_injected compares: tag, quantum in Hz.
+#: A tag's first word is the key its result is filed under (below).
+_INJECTED_TAGS = (("shipping (1 Hz)", 1), ("injected (32 Hz)", 32))
+
+
 def stage_injected():
     """START RED. Coarsen the cutoff control deliberately -- round the
     commanded cutoff to 32 Hz -- and the differential must rise by roughly the
@@ -216,13 +221,17 @@ def stage_injected():
         ref = LadderFx(**vf.LADDER_CFG).process(x, cut_f, 0.3, 1.0, k=None, gain=gain,
                                                 ogain=ogain, k_q14=k_eff)
         res = {}
-        for tag, cq in (("shipping (1 Hz)", 1), ("injected (32 Hz)", 32)):
+        for tag, cq in _INJECTED_TAGS:
             ci = np.clip(np.round(cut_f / cq) * cq, 30, 21600).astype(np.int64)
             y = LadderFx(**vf.LADDER_CFG).process(x, None, 0.3, 1.0,
                                                   g_q16=vf.g_from_cut(ci, G_ROM),
                                                   k=None, gain=gain, ogain=ogain, k_q14=k_eff)
             res[tag] = am.db(am.rms(np.asarray(y, float) - np.asarray(ref, float)),
                              am.rms(np.asarray(ref, float)))
+        # keyed by each tag's first word; unique by construction -- the two
+        # tags of _INJECTED_TAGS begin with different words, and `res` is a
+        # dict, so the strip cannot fold one onto the other (#2332, pinned in
+        # tools/test_dict_key_residue.py).
         out.append(dict(lo=lo, hi=hi, **{k.split()[0]: v for k, v in res.items()}))
         print(f"    {lo:5.0f}-{hi:<6.0f} Hz:  " +
               "   ".join(f"{k} {v:+7.1f} dB" for k, v in res.items()) +

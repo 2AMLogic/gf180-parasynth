@@ -1268,6 +1268,12 @@ def analyse(bundle: pathlib.Path, refdir: pathlib.Path | None = None,
             "left/right swap cannot be seen in the audio")
         props = structured
         rec["properties"] = props
+        # The three tables below key `results` by take id, blind. Unique by
+        # construction here: `results` holds `analyse_take(tk)` rows, whose id
+        # is `tk["id"]` copied, and check_session -- run unconditionally above,
+        # before any result exists -- refuses a repeated take id, so this
+        # point is reached only with distinct ones (#2332; pinned in
+        # tools/test_dict_key_residue.py through analyse itself).
         rec["coverage"] = {
             "release_compared": {t["id"]: t["metrics"].get("release_compared", True)
                                  for t in results if "_aligned" in t},

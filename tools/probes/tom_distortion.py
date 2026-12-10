@@ -1448,6 +1448,11 @@ def prop_M1_mechanism_classes() -> bool:
             and harmonic_trajectory(const, sr)["class"] == "constant-ratio")
 
 
+# keyed by each function's name with `prop_` stripped. Unique by construction:
+# a literal tuple of distinct `def`s, every name starting `prop_`, so the
+# five-character strip is the whole prefix and injective on them -- the
+# `_meas.ab` / `_measXab` shape #2237 fixed in discrimination_run cannot arise
+# while that holds, and tools/test_dict_key_residue.py pins it (#2332).
 PROPERTIES = {f.__name__[5:]: f for f in (
     prop_K1_known_answers, prop_K2_pure_sinusoid_reads_unresolved,
     prop_K3_applied_quadratic_reads_at_spec, prop_K4_nearby_partial_is_not_an_accurate_harmonic,

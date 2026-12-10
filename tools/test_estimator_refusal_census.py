@@ -1167,3 +1167,85 @@ def test_main_refuses_with_exit_2_when_the_estimator_module_is_absent(
     assert erc.main([]) == 2
     err = capsys.readouterr().err
     assert err.startswith("REFUSED") and "InsufficientEvidence" in err, err
+
+
+# ---- a label two Defs share (#2332) --------------------------------------------
+#: two `def measure()` under one module -- the conditional redefinition Python
+#: allows: two Defs, one `mod.name.qualname`
+TWIN_DEFS = '''\
+import refusal
+import audio_measure as am
+
+if True:
+    def measure():
+        return am.tone_amplitude([0.0] * 16, 440.0).require("first")
+else:
+    def measure():
+        return am.tone_amplitude([0.0] * 16, 880.0).require("second")
+
+def main():
+    try:
+        measure()
+    except refusal.Refused as e:
+        print(f"REFUSED {e}")
+        return 2
+    return 0
+'''
+
+
+def _twin_census(tmp_path):
+    tree = tmp_path / "twin"
+    tree.mkdir()
+    mods = _plant(tree, {"c_twin_defs": TWIN_DEFS})
+    return tree, mods, _read_at(tree, sorted(mods.values()))
+
+
+def test_the_twin_module_really_holds_two_defs_under_one_label(tmp_path):
+    """The control's premise, asserted rather than assumed: the census indexes
+    both `def measure()` as Defs, distinct objects with one label."""
+    _, mods, (old, new) = _twin_census(tmp_path)
+    m = next(m for m in new.mods if m.rel == "c_twin_defs.py")
+    twins = [d for d in m.defs if d.qualname == "measure"]
+    assert [d.label for d in twins] == ["c_twin_defs.measure", "c_twin_defs.measure"]
+    assert twins[0] is not twins[1] and twins[0] in new._one_hop and twins[1] in new._one_hop
+
+
+def test_to_json_refuses_a_label_two_defs_share(tmp_path):
+    """`to_json` keyed the origins tables by `Def.label`, blind, so of two
+    Defs sharing a label only the later's row was written and the earlier
+    never mentioned -- one origin reported where the census held two.
+    Measured on the unfixed tree: `origins.one_hop` held 1 key for the twin
+    module where `_one_hop` held 2 Defs, and `counts.origins_one_hop` read 19
+    over a table of 18 rows -- the count and its own table disagreed. Now
+    REFUSED, naming the label and its count."""
+    _, _, (old, new) = _twin_census(tmp_path)
+    with pytest.raises(erc.PreconditionRefused, match=r"c_twin_defs\.measure.*\b2\b"):
+        new.to_json()
+
+
+def test_to_json_keys_distinct_labels_and_its_tables_count_what_the_census_holds(live_pair):
+    """Disjoint control, on the live tree: every label the origins tables key
+    by is held by one Def, and each table's size is the count beside it."""
+    new = live_pair[1]
+    out = new.to_json()
+    tables = [(new._direct, out["origins"]["direct"]),
+              (new._one_hop, out["origins"]["one_hop"]),
+              (new._guarded_only, out["origins"]["guarded_only"]),
+              (new._chains, out["blind"]["chains"])]
+    for held, written in tables:
+        assert len(written) == len(held), (len(written), len(held))
+        assert not [(k, n) for k, n in [(d.label, 1) for d in held] if k not in written]
+    assert out["counts"]["origins_direct"] == len(out["origins"]["direct"])
+
+
+# ---- _by_info keyed by ModInfo, by identity (#2332) ---------------------------
+def test_by_info_holds_one_entry_per_indexed_module(live_pair):
+    """`_by_info = {m.info: m}`: keyed by ModInfo, which defines no __eq__,
+    so by identity -- one entry per indexed path, and the module behind each
+    key is the one built from it. Pinned on the live tree."""
+    new = live_pair[1]
+    assert len(new._by_info) == len(new.idx) == len(new.mods)
+    assert all(m is new._by_info[m.info] for m in new.mods)
+    assert rss.ModInfo.__eq__ is object.__eq__ and rss.ModInfo.__hash__ is object.__hash__, \
+        "ModInfo now compares by value: _by_info's annotation reads identity"
+    assert rss is erc.rss

@@ -456,3 +456,47 @@ def test_the_cli_writes_markdown(tmp_path, capsys):
     assert "| candidate |" in capsys.readouterr().out
     assert xt.main([]) == 2
     assert xt.main([str(tmp_path / "nope")]) == 2
+
+
+# ---- a repeated job name (#2332) ----------------------------------------------
+def _jobs_document(tmp_path, jobs):
+    p = tmp_path / "jobs.json"
+    p.write_text(json.dumps({"jobs": jobs}))
+    return p
+
+
+def test_the_cli_refuses_a_jobs_document_holding_one_job_name_twice(tmp_path, capsys):
+    """`read_jobs` keyed the Actions jobs document by name, blind, so of two
+    records under one name only the later's was read and the earlier never
+    mentioned: the row's whole-job wall would be the later record's, with no
+    word that two were held. Measured on the unfixed tree: a re-run of
+    `tools-n2-r1` at 14:00-14:30 appended after the committed 14:37-15:02
+    record printed the n2 row at 30.0 minutes -- the re-run's wall, where
+    the committed record reads 25.2 -- with exit 0. Through main(), as a
+    shell calls it: REFUSED (2), naming the job and its count."""
+    d = write_run(tmp_path, "n2", 1)
+    again = dict(JOBS["jobs"][0], started_at="2026-11-28T14:00:00Z",
+                 completed_at="2026-11-28T14:30:00Z")
+    jobs = _jobs_document(tmp_path, JOBS["jobs"] + [again])
+    assert xt.main([str(jobs), str(d)]) == 2
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err == ("REFUSED: the jobs document holds job 'tools-n2-r1' in 2 records, and "
+                   "read_jobs keys them by name: of two only the later would be read\n")
+
+
+def test_read_jobs_refuses_the_repeated_name_itself(tmp_path):
+    """The guard is read_jobs', not main()'s handler: the refusal names the
+    job and its count, and a name held three times says three."""
+    jobs = _jobs_document(tmp_path, [JOBS["jobs"][0]] * 3)
+    with pytest.raises(xt.Refusal, match=r"'tools-n2-r1' in 3 records"):
+        xt.read_jobs(jobs)
+
+
+def test_read_jobs_keys_distinct_names_unchanged(tmp_path):
+    """Disjoint control: the committed two-job document builds the two-way
+    table it always did."""
+    jobs = _jobs_document(tmp_path, JOBS["jobs"])
+    got = xt.read_jobs(jobs)
+    assert sorted(got) == ["tools-n1-r1", "tools-n2-r1"]
+    assert got["tools-n2-r1"] == JOBS["jobs"][0]

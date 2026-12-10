@@ -120,8 +120,20 @@ def worst_setup(m: dict, post: set) -> tuple[float | None, str]:
     "the slow corner is fine". On the run this was written against the difference is
     +34 ns against -178 ns.
     """
-    per = {k.split("corner:")[1]: v for k, v in m.items()
-           if k.startswith("timing__setup__ws__corner:") and k in post}
+    per = {}
+    for k, v in m.items():
+        if not (k.startswith("timing__setup__ws__corner:") and k in post):
+            continue
+        # keyed by the corner, so of two keys naming one corner only the
+        # later would be read (#2332): the worst-corner line would name the
+        # later's slack as the slow corner's.
+        c = k.split("corner:")[1]
+        if c in per:
+            n = sum(1 for other in m if other.startswith("timing__setup__ws__corner:")
+                    and other in post and other.split("corner:")[1] == c)
+            raise cr.Refusal(f"the run records corner {c!r} in {n} per-corner keys, and "
+                             "worst_setup keys them by corner: of two only the later would be read")
+        per[c] = v
     if not per:
         return None, "no per-corner setup slack was recorded after detailed routing"
     c = min(per, key=per.get)

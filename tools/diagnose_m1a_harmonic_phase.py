@@ -455,6 +455,9 @@ def pcm_sha(pcm):
 def model_psi(patch, osc2_phase, t_s):
     """Relative phase of the model's audible (2x) oscillators at t_s, from the
     integer accumulators: each advances (inc//2)*2 per base sample."""
+    # keyed by note, and EVENTS holds note 36 twice (events 0 and 2): the value
+    # is a function of the note alone, so one entry serves both events and the
+    # later changes nothing -- last-wins is harmless (#2237).
     incs = {e["note"]: lead.vf.VoiceFx.note_incs(e["note"], patch["detune"]) for e in EVENTS}
     acc, first_on = 0, EVENTS[0]["on_s"]
     for i, e in enumerate(EVENTS):
@@ -548,6 +551,11 @@ def _run() -> int:
     # --- step 1: reference phase behaviour from the isolated controls
     phase_rows = [relative_phase(controls["osc1_open"], controls["osc2_open"], e) for e in EVENTS]
     psi_ref = [r["psi_deg"] for r in phase_rows]
+    # keyed by note, and EVENTS holds note 36 twice: event 0's drift reading is
+    # replaced by event 2's. Intended -- `free_running_prediction` and
+    # `synth_phrase` take ONE drift per note (f2-2*f1 at that pitch), so there
+    # is one entry to give them. On the committed report the two readings of
+    # note 36 are -0.26340 and -0.26346 Hz (#2237).
     drift = {e["note"]: r["drift_hz"] for e, r in zip(EVENTS, phase_rows)}
     free = free_running_prediction(psi_ref[0], drift)
     reset = reset_prediction(psi_ref)
@@ -648,6 +656,8 @@ def _run() -> int:
         "model_phase": {"integer_psi_deg": model_psi_int,
                         "isolated_render_psi_deg": [r["psi_deg"] for r in model_iso],
                         "isolated_rows": model_iso,
+                        # keyed by note over EVENTS[:2] (36, 43), and the value
+                        # is a function of the note alone: last-wins is harmless (#2237)
                         "increments": {e["note"]: lead.vf.VoiceFx.note_incs(e["note"], selected["detune"])
                                        for e in EVENTS[:2]}},
         "matched_phase_check": matched_check,

@@ -226,7 +226,19 @@ class Probe:
                 .get_matching_blocks():
             for k in range(blk.size):
                 pair[blk.a + k] = blk.b + k
-        groups = {g.gid: g for g in s.groups}
+        groups = {}
+        for g in s.groups:
+            # keyed by gid, so of two groups the session numbered alike every
+            # packet of either would be read as the later one's: its latency
+            # against the wrong receipt (#2237). `midi_session` numbers groups
+            # from a counter, so this is an invariant of the session, asserted
+            # where its consumer is -- a bug if it ever fires, so a crash.
+            if g.gid in groups:
+                n = sum(1 for other in s.groups if other.gid == g.gid)
+                raise RuntimeError(f"the session numbered gid {g.gid} for {n} groups, and analyse() "
+                                   "keys the groups by gid: a packet of either would be read as "
+                                   "the later one's")
+            groups[g.gid] = g
         lat, hold, off_due, unpaired, by_kind, lat_at = [], [], 0, 0, {}, []
         for i, pk in enumerate(self.sent):
             g = groups[pk["gid"]]
