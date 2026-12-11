@@ -1,39 +1,63 @@
 #!/usr/bin/env python3
-"""Controls for `tools/estimator_refusal_census.py` (#1782): the #1763 walk,
-committed, plus the two rules that walk was blind to -- `Estimate.require()`
-and one hop through a function that raises nothing itself.
+"""Controls for `tools/estimator_refusal_census.py` (#1782, #1925): the #1763
+walk, committed, plus the rules that walk was blind to -- `Estimate.require()`,
+one hop through a function that raises nothing itself, and (#1925) every
+chain to a fixed point, with the NaN class reported apart.
 
 Every planted shape is RUN before the census is asked about it. The planted
 modules are real, importable Python, and each caller is started as a command
 with an input that makes its estimator refuse: the interpreter then either
-shows `audio_measure.InsufficientEvidence` in an exit-1 traceback (ESCAPED)
-or the caller's own `REFUSED` line and exit 2 (HANDLED). The census row is
-held to that verdict, not to the rule that produced it -- the hold the #1718
-controls put on `refusal_sibling_scan` -- so a rule that misreads a shape
-cannot pass by agreeing with itself. Two shapes escape and are NOT
-candidates: each is a stated blind spot (a two-hop chain; an Estimate that
-arrives as a parameter), and the control is that the census names them where
-it says what it cannot see, never silently.
+shows `audio_measure.InsufficientEvidence` or `audio_measure.NonFiniteAudio`
+in an exit-1 traceback (ESCAPED) or the caller's own `REFUSED` line and exit
+2 (HANDLED). The census row is held to that verdict, not to the rule that
+produced it -- the hold the #1718 controls put on `refusal_sibling_scan` --
+so a rule that misreads a shape cannot pass by agreeing with itself. What
+escapes and is not a candidate is never dropped: it is classed where the
+census says why (the NaN class), or named where it says what it cannot see
+(an Estimate that arrives as a parameter).
 
-STARTED RED (docs/verification-rules.md rule 1). Run against a stub whose
-`Census` reported no origins, no rows and no blind spots, all 53 controls
-failed; the stub's run is recorded in the PR. Running the planted code
-before the census existed was worth two fixes to the fixtures themselves --
-one caller named `refusal.Refused` without importing `refusal`, so its own
-handler raised a NameError over the refusal it was written to catch; and
-the "guarded inside" shape exits 0, not 2, because the callee absorbs its
-own refusal -- both found by the interpreter, neither by reading. The frozen-tree
-controls read `origin/main` as it stood when #1782 was filed straight out of
-git, so the known escape is shown absent under the old rules and present
-under the new ones on the bytes that had it -- the way
+THE #1925 CONTROL (rule 8) is `c_chain_two_hop` and `c_chain_two_hop_guarded`:
+the same two-hop call, once under a Refused-only handler (ESCAPED, and a
+candidate -- the one-hop census left it in "CHAINS BEYOND ONE HOP", which is
+where the red run left it) and once under a handler naming the family
+(HANDLED, not a candidate). Its adversary for the NaN class is `c_nan_mixed`:
+a NaN site must not hide an evidence refusal beside it.
+
+STARTED RED (docs/verification-rules.md rule 1). #1782: run against a stub
+whose `Census` reported no origins, no rows and no blind spots, all 53
+controls failed; the stub's run is recorded in the PR. #1925: the new
+controls run against the one-hop census of `78874bcc` (`main` when #1925 was
+built, the worktree's base) in a scratch tree -- 17 red where the fixed point
+makes them green, recorded in the PR. Running the planted code before the census
+existed was worth two fixes to the fixtures themselves -- one caller named
+`refusal.Refused` without importing `refusal`, so its own handler raised a
+NameError over the refusal it was written to catch; and the "guarded inside"
+shape exits 0, not 2, because the callee absorbs its own refusal -- both
+found by the interpreter, neither by reading; and #1925 added four more,
+three of them EXPECTATIONS rather than rules, each found by running the
+controls and none by reading: the `__main__` guard's call of `main()` becomes
+a site at the fixed point (every planted module gained a `<module>` row); a
+cycle's back-edge is listed among its members' edges (`ping` -> `pong` when
+`pong` is itself an origin); and a one-hop origin's `through` grows by every
+chain edge the tree always held (`tone_project` -> `tone_amplitude` ->
+`_as_float`, which #1782's table of edges did not show because nothing
+followed it). The fourth was a fixture: the cycle first seeded itself with a
+DIRECT origin, `am.plateau_db(...)`, which the #1763 walk sees -- so the
+module was a real candidate under `--rules direct` and broke the walk's
+parity; it is seeded with the one-hop `corner_from_curve` now. The
+frozen-tree controls read `origin/main` as it stood when #1782 was filed
+straight out of git, so the known escape is shown absent under the old rules
+and present under the new ones on the bytes that had it -- the way
 `fpga/test_verify_xdc_binding.py` reads `383f10b^` -- and they skip VISIBLY,
 naming the commit, in a clone without the object.
 """
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import pathlib
+import signal
 import subprocess
 import sys
 
@@ -153,6 +177,25 @@ def rms(x) -> float:
     return 0.5
 
 
+def require_finite(x, what="the signal"):
+    """The NaN boundary of the real module, in miniature: the one def here
+    that raises `NonFiniteAudio`."""
+    if any(v != v for v in x):
+        raise NonFiniteAudio(f"{what}: non-finite samples")
+    return x
+
+
+def _as_float(x, *, finite=True, what="the signal"):
+    return require_finite([float(v) for v in x], what)
+
+
+def band_energy(x, band=(0.0, 24000.0)) -> float:
+    """Two hops from `require_finite`, as every estimator that ingests through
+    `_as_float` is."""
+    y = _as_float(x, what="band_energy")
+    return float(sum(v * v for v in y))
+
+
 NOTED = []
 
 
@@ -172,6 +215,15 @@ import audio_measure as am
 
 class Rig:
     name = "rig"
+
+
+class ProbedRig(Rig):
+    """An `__init__` with a real edge to a refusal: the seed that, at a fixed
+    point, a by-NAME credit of every `super().__init__` would grow into a
+    site in every `class Refused(Exception)` of the tree."""
+    def __init__(self, amp):
+        self.levels = [am.tone_amplitude([0.0] * 4, 440.0).require("init probe 440 Hz")]
+        self.amp = amp
 
 
 class OurLadder(Rig):
@@ -365,18 +417,157 @@ def level(y, band):
     # #1763's criterion is a Refused-only boundary, and this has none
     "c_library_no_handler": "import audio_measure as am\n\n\ndef level(y):\n"
                             "    return am.tone_amplitude(y, 440.0).require('level')\n",
-    # the two stated blind spots: they escape, and the census must say so
-    "c_chain_two_hop": _c("import reference_rigs as rr\nimport refusal",
-                          body="return rr.SurgeRig.tone_gain_db([440.0], [0.0] * 16, "
-                               "0.7, 0.1)"),
+    # the remaining stated blind spot: it escapes, and the census must say so
     "c_parameter_require": _c("import audio_measure as am", fn="use", args="est",
                               setup=f"def give():\n    return am.tone_amplitude({SILENT}, 440.0)\n",
                               body="return est.require('passed in')", call="use(give())"),
+    # Rule 3 (#1925): the chain to a fixed point. The two-hop shape under a
+    # Refused-only handler ESCAPES and must be a candidate (rule 8's control:
+    # red on the one-hop census, which left it in no list but "blind"); the
+    # same module with a handler that catches the refusal must not be
+    "c_chain_two_hop": _c("import reference_rigs as rr\nimport refusal",
+                           body="return rr.SurgeRig.tone_gain_db([440.0], [0.0] * 16, "
+                                "0.7, 0.1)"),
+    "c_chain_two_hop_guarded": _c(
+        "import reference_rigs as rr\nimport audio_measure as am\nimport refusal",
+        body="return rr.SurgeRig.tone_gain_db([440.0], [0.0] * 16, 0.7, 0.1)",
+        handler="(refusal.Refused, am.InsufficientEvidence)"),
+    # a chain through a guarded edge stops there: the callee absorbs the
+    # refusal, so its own caller reaches no origin and the module has no site
+    "c_guarded_chain": f"""import sys
+import reference_rigs as rr
+import audio_measure as am
+import refusal
+
+
+def measure():
+    try:
+        return rr.SurgeRig.tone_gain_db([440.0], [0.0] * 16, 0.7, 0.1)
+    except am.InsufficientEvidence:
+        return []
+
+
+def main():
+    try:
+        measure()
+    except refusal.Refused as e:
+        print(f"REFUSED  {{e}}")
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+""",
+    # a cycle terminates: `pong` -> `ping` -> `pong` bottoms out in a ONE-HOP
+    # origin (`corner_from_curve`, which the #1763 walk cannot see, so this
+    # module stays no candidate under `--rules direct`), so every def on it is
+    # an origin and `main`'s call is three hops out, by the shortest chain and
+    # not the one round the loop; `loop_a`/`loop_b` cycle with nothing seeding
+    # them and are nothing
+    "c_cycle": f"""import sys
+import audio_measure as am
+import refusal
+
+
+def ping(n, freqs, gain):
+    if n <= 0:
+        return am.corner_from_curve(freqs, gain, ref_band=(1000.0, 2000.0))
+    return pong(n - 1, freqs, gain)
+
+
+def pong(n, freqs, gain):
+    return ping(n, freqs, gain)
+
+
+def loop_a(n):
+    return loop_b(n)
+
+
+def loop_b(n):
+    return loop_a(n)
+
+
+def main():
+    try:
+        pong(2, [100.0, 200.0], [0.0, -1.0])
+    except refusal.Refused as e:
+        print(f"REFUSED  {{e}}")
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+""",
+    # the NaN class: a chain that ends at `require_finite` can raise
+    # `NonFiniteAudio` alone. It ESCAPES a Refused-only handler exactly as an
+    # evidence refusal does, and is reported apart, not as a candidate row
+    "c_nan_two_hop": _c("import audio_measure as am",
+                         body="return am.band_energy([float('nan')] * 8)"),
+    "c_nan_guarded": _c("import audio_measure as am\nimport refusal",
+                         body="return am.band_energy([float('nan')] * 8)",
+                         handler="(refusal.Refused, am.InsufficientEvidence)"),
+    # the adversary for the class (rule 8): a NaN site does not hide an
+    # evidence refusal in the same module -- this one raises InsufficientEvidence
+    "c_nan_mixed": _c("import audio_measure as am",
+                       body="am.band_energy([1.0] * 8)\n"
+                            f"return am.tone_amplitude({SILENT}, 440.0).require('probe 440 Hz')"),
+    # `super().m(...)` is read precisely, never credited by method name: a
+    # `super().__init__` on a base the AST can name (here `refusal.Refused`,
+    # which defines no `__init__`) reaches nothing, though `ProbedRig.__init__`
+    # elsewhere in the tree is an origin. Credited by name, this module would
+    # be a candidate four hops from a refusal; the interpreter says HANDLED
+    "c_super_init": """import sys
+import refusal
+
+
+class Failure(refusal.Refused):
+    def __init__(self, msg):
+        super().__init__(msg)
+
+
+def main():
+    try:
+        raise Failure("nothing measured")
+    except refusal.Refused as e:
+        print(f"REFUSED  {e}")
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+""",
+    # ...and on a base that IS an origin, the precise reading finds it
+    "c_super_resolved": """import sys
+import reference_rigs as rr
+import refusal
+
+
+class MyRig(rr.ProbedRig):
+    def __init__(self, amp):
+        super().__init__(amp)
+
+
+def main():
+    try:
+        MyRig(0.1)
+    except refusal.Refused as e:
+        print(f"REFUSED  {e}")
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+""",
 }
 
 #: what the interpreter does with each planted caller and what the census must
 #: say: (escapes, a candidate under the #1763 rules, a candidate under all
-#: rules, how the site is resolved, which rule carries it). `True` escapes as
+#: rules, how the site is resolved, which rule carries it[, the def the site
+#: is written in, when how+via alone match more than one]). `True` escapes as
 #: an exit-1 traceback; `False` is handled at the boundary (exit 2, REFUSED);
 #: `"RETURNED"` never raises, the callee having absorbed its own refusal
 #: (exit 0); `"AttributeError"` is not a refusal at all; `None` marks a
@@ -404,8 +595,19 @@ SHAPES = {
     "c_module_alias": (True, False, True, "import", "one-hop"),
     "c_non_estimate_require": ("AttributeError", False, False, None, None),
     "c_library_no_handler": (None, False, False, None, None),
-    "c_chain_two_hop": (True, False, False, None, None),
     "c_parameter_require": (True, False, False, None, None),
+    # #1925: the two-hop chain is a candidate at the fixed point; its guarded
+    # twin and the NaN-only shapes are not, each for its own stated reason
+    "c_chain_two_hop": (True, False, True, "class", "chain"),
+    "c_chain_two_hop_guarded": (False, False, False, None, None),
+    "c_guarded_chain": ("RETURNED", False, False, None, None),
+    "c_cycle": (True, False, True, "local", "chain", "main"),
+    "c_nan_two_hop": (True, False, False, None, None),
+    "c_nan_guarded": (False, False, False, None, None),
+    "c_nan_mixed": (True, False, True, "estimate", "require"),
+    # `super().m()` is read precisely, not credited by method name
+    "c_super_init": (False, False, False, None, None),
+    "c_super_resolved": (True, False, True, "super", "one-hop"),
 }
 
 BASE = {"refusal": REFUSAL, "audio_measure": AUDIO_MEASURE, "reference_rigs": REFERENCE_RIGS,
@@ -457,11 +659,14 @@ def _listed(census, name):
 
 
 def _verdict(tree: pathlib.Path, name: str) -> str:
-    """What the interpreter does with a planted caller run as a command."""
+    """What the interpreter does with a planted caller run as a command. A
+    `NonFiniteAudio` leaving is an escape exactly as an `InsufficientEvidence`
+    is: the traceback names the subclass alone."""
     r = subprocess.run([sys.executable, f"{name}.py"], cwd=tree, capture_output=True,
                        text=True, timeout=120)
     err = r.stderr
-    if r.returncode == 1 and "Traceback" in err and "audio_measure.InsufficientEvidence" in err:
+    escaped = ("audio_measure.InsufficientEvidence", "audio_measure.NonFiniteAudio")
+    if r.returncode == 1 and "Traceback" in err and any(c in err for c in escaped):
         return "ESCAPED"
     if r.returncode == OK and not err.strip():
         return "RETURNED"
@@ -479,6 +684,28 @@ def _pair(files, rules=("direct", "transitive")):
     return tuple(erc.Census(files, rules=r, index=index) for r in rules)
 
 
+@contextlib.contextmanager
+def _alarm(seconds: int):
+    """RED, not slow (#1925): a read that does not answer within `seconds`
+    raises. The origin pass iterates to a fixed point, and one that did not
+    converge would hang every control at once with nothing to show. Where the
+    platform has no alarm the read is unbounded, as it was."""
+    if not hasattr(signal, "SIGALRM"):
+        yield
+        return
+
+    def fire(*_):
+        raise TimeoutError(f"the census did not answer within {seconds}s: "
+                           "a fixed point that does not converge?")
+    was = signal.signal(signal.SIGALRM, fire)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, was)
+
+
 def _read_at(tree: pathlib.Path, files, rules=("direct", "transitive")):
     """`Census` records each path relative to `erc.ROOT` as it is built; name
     the tree for exactly that long, and no longer -- a fixture that moved
@@ -487,7 +714,8 @@ def _read_at(tree: pathlib.Path, files, rules=("direct", "transitive")):
     exactly as it is repo-relative in a real run."""
     root, erc.ROOT = erc.ROOT, tree
     try:
-        return _pair(files, rules)
+        with _alarm(600):
+            return _pair(files, rules)
     finally:
         erc.ROOT = root
 
@@ -502,7 +730,7 @@ def planted(tmp_path_factory):
 @pytest.mark.parametrize("name", sorted(SHAPES))
 def test_each_planted_shape_runs_and_the_census_row_agrees_with_the_interpreter(planted, name):
     tree, old, new = planted
-    escapes, old_listed, new_listed, how, via = SHAPES[name]
+    escapes, old_listed, new_listed, how, via, *rest = SHAPES[name]
     if escapes is True:
         assert _verdict(tree, name) == "ESCAPED", name
     elif escapes is False:
@@ -514,15 +742,17 @@ def test_each_planted_shape_runs_and_the_census_row_agrees_with_the_interpreter(
     assert _listed(old, name) is old_listed, (name, "old rules", _row(old, name))
     assert _listed(new, name) is new_listed, (name, "new rules", _row(new, name))
     if new_listed:
-        site = _site(new, name, how=how, via=via)
+        # at the fixed point a module reaching an origin through its own
+        # `main` has a site at the `__main__` guard too: `main` is an origin
+        site = _site(new, name, **({"fn": rest[0]} if rest else {}), how=how, via=via)
     # what ESCAPES and is not a candidate is never dropped silently: it is
-    # named where the census says what it cannot see
+    # named where the census says what it cannot see, or classed where it says
+    # why it is not a candidate row (the NaN class, #1925)
     if escapes is True and not new_listed:
         blind = new.to_json()["blind"]
         unattributed = [u for u in blind["unresolved_requires"] if u["path"] == f"{name}.py"]
-        chained = [s for s in blind["chain_sites"] if s["path"] == f"{name}.py"]
-        assert unattributed or chained, (
-            name, "an escape the census neither lists nor declares blind to")
+        assert unattributed or _row(new, name)["nan_class"], (
+            name, "an escape the census neither lists, classes nor declares blind to")
 
 
 # --- the three controls the acceptance criteria name ------------------------
@@ -662,31 +892,179 @@ def test_a_raise_of_the_caught_name_is_a_reraise_and_a_new_exception_is_not(plan
         f"{_line(src, 'except am.InsufficientEvidence as e')}:am.InsufficientEvidence"], converted
 
 
-def test_a_chain_beyond_one_hop_is_reported_not_listed(planted):
-    """`SurgeRig.tone_gain_db` calls `SurgeRig.tone_project` and
-    `SurgeRig.curve` calls `self.tone_project`, a one-hop origin, which calls
-    `Estimate.require`: two hops. Out of #1782's scope, and the interpreter
-    shows the caller escaping -- so the census names the chain and every
-    module that calls into it rather than leaving them in no list at all."""
-    _, _, new = planted
+def test_a_chain_beyond_one_hop_is_an_origin_at_the_fixed_point_and_its_caller_is_listed(planted):
+    """THE #1925 CONTROL (rule 8, started red). `SurgeRig.tone_gain_db` calls
+    `SurgeRig.tone_project` and `SurgeRig.curve` calls `self.tone_project`, a
+    one-hop origin, which calls `Estimate.require`: two hops. The interpreter
+    shows the caller escaping as an exit-1 traceback, and the one-hop census
+    left it in no list but "CHAINS BEYOND ONE HOP". At the fixed point each
+    is an origin two hops out, and the module is a candidate."""
+    _, old, new = planted
+    src = PLANTED["c_chain_two_hop"]
     for chain in ("reference_rigs.SurgeRig.tone_gain_db", "reference_rigs.SurgeRig.curve"):
         assert chain not in new.one_hop and chain not in new.direct, chain
-    assert not _listed(new, "c_chain_two_hop")
-    blind = new.to_json()["blind"]
-    chains = blind["chains"]["reference_rigs.SurgeRig.tone_project"]
-    assert sorted((c["caller"], c["path"], c["line"]) for c in chains) == sorted([
-        ("reference_rigs.SurgeRig.tone_gain_db", "reference_rigs.py",
-         _line(REFERENCE_RIGS, "return SurgeRig.tone_project(")),
-        ("reference_rigs.SurgeRig.curve", "reference_rigs.py",
-         _line(REFERENCE_RIGS, "return self.tone_project(")),
-        # `capture_curve` calls the origin itself: one hop from it, and its
-        # own caller in `main` is the two-hop site the section exists for
-        ("c_known_escape.capture_curve", "c_known_escape.py",
-         _line(PLANTED["c_known_escape"], "rr.SurgeRig.tone_project("))])
-    assert [(s["callee"], s["line"], s["fn"]) for s in blind["chain_sites"]
-            if s["path"] == "c_chain_two_hop.py"] == [
-        ("reference_rigs.SurgeRig.tone_gain_db",
-         _line(PLANTED["c_chain_two_hop"], "rr.SurgeRig.tone_gain_db("), "measure")]
+        edges = new.chains[chain]
+        assert [(e["kind"], e["callee"], e["guarded"]) for e in edges] == [
+            ("chain", "reference_rigs.SurgeRig.tone_project", False)], edges
+        assert new.hops[chain] == 2 and new.to_json()["origins"]["terminals"][chain] == [
+            "audio_measure.Estimate.require"]
+    assert not _listed(old, "c_chain_two_hop")
+    row = _row(new, "c_chain_two_hop")
+    assert row["candidate"] and row["new"] and row["family_handlers"] == [], row
+    site = _site(new, "c_chain_two_hop", how="class", via="chain")
+    assert (site["line"], site["fn"], site["callees"], site["hops"]) == (
+        _line(src, "rr.SurgeRig.tone_gain_db("), "measure",
+        ["reference_rigs.SurgeRig.tone_gain_db"], 2), site
+    assert site["through"] == ["reference_rigs.SurgeRig.tone_project"], site
+    assert site["ends"] == ["audio_measure.Estimate.require"], site
+    # and `main`'s call of `measure` is itself a site: `measure` is now an
+    # origin three hops out, which is what a fixed point means
+    outer = _site(new, "c_chain_two_hop", how="local", via="chain", fn="main")
+    assert (outer["callees"], outer["hops"], outer["through"]) == (
+        ["c_chain_two_hop.measure"], 3, ["reference_rigs.SurgeRig.tone_gain_db"]), outer
+
+
+def test_the_same_chain_module_with_a_handler_that_catches_the_refusal_is_not_listed(planted):
+    """The other half of the rule-8 control: the identical two-hop call under
+    a handler naming the family is HANDLED by the interpreter and is not a
+    candidate -- the chain is reached, and stopped at the boundary."""
+    _, _, new = planted
+    row = _row(new, "c_chain_two_hop_guarded")
+    src = PLANTED["c_chain_two_hop_guarded"]
+    assert not row["candidate"] and not row["nan_class"], row
+    assert row["family_handlers"] == [
+        f"{_line(src, 'except (')}:(refusal.Refused, am.InsufficientEvidence)"], row
+    assert _site(new, "c_chain_two_hop_guarded", how="class", via="chain")["hops"] == 2
+
+
+def test_a_chain_through_a_guarded_edge_stops_there(planted):
+    """`measure` calls the two-hop origin under a try that stops the family:
+    the refusal ends inside it (the interpreter: RETURNED), `measure` is not
+    an origin, `main`'s call of `measure` reaches nothing, and the module's
+    one site is that guarded call. A guarded edge transmits neither
+    origin-ness nor a class."""
+    _, _, new = planted
+    assert ("c_guarded_chain.measure" not in new.one_hop
+            and "c_guarded_chain.measure" not in new.chains)
+    edges = new.guarded_only["c_guarded_chain.measure"]
+    assert [(e["kind"], e["callee"], e["guarded"]) for e in edges] == [
+        ("chain", "reference_rigs.SurgeRig.tone_gain_db", True)], edges
+    row = _row(new, "c_guarded_chain")
+    assert not row["candidate"] and row["printed"], row
+    assert [(s["fn"], s["callees"], s["guarded"]) for s in row["sites"]] == [
+        ("measure", ["reference_rigs.SurgeRig.tone_gain_db"], True)], row
+
+
+def test_a_cycle_terminates_and_a_cycle_nothing_seeds_is_no_origin(planted):
+    """`pong` -> `ping` -> `pong` bottoms out in `corner_from_curve`, a
+    one-hop origin, so the pass must visit the cycle and stop: `ping` two
+    hops out, `pong` three, `main`'s call three (the shortest chain, not the
+    one round the loop). `loop_a` <-> `loop_b` raise nothing and reach
+    nothing: neither is an origin, and nothing lists them. The read itself
+    ran under `_alarm`: a pass that did not converge would be RED, not slow."""
+    _, _, new = planted
+    assert new.hops["c_cycle.ping"] == 2 and new.hops["c_cycle.pong"] == 3
+    assert {(e["kind"], e["callee"], e["guarded"]) for e in new.chains["c_cycle.ping"]} == {
+        ("chain", "audio_measure.corner_from_curve", False), ("chain", "c_cycle.pong", False)}
+    assert [(e["kind"], e["callee"], e["guarded"]) for e in new.chains["c_cycle.pong"]] == [
+        ("chain", "c_cycle.ping", False)]
+    for loop in ("c_cycle.loop_a", "c_cycle.loop_b"):
+        for table in (new.direct, new.one_hop, new.chains, new.guarded_only):
+            assert loop not in table, (loop, table)
+    assert _listed(new, "c_cycle")
+    site = _site(new, "c_cycle", how="local", via="chain", fn="main")
+    assert (site["callees"], site["hops"], site["fn"]) == (["c_cycle.pong"], 3, "main"), site
+    assert site["through"] == ["c_cycle.ping"], site
+    assert site["ends"] == ["audio_measure.plateau_db"], site
+    assert site["classes"] == ["InsufficientEvidence"], site
+
+
+def test_the_nan_class_is_reported_apart_and_points_at_the_register(planted):
+    """AC (#1925): "chains whose terminal origin is `_as_float` ->
+    `require_finite` go in a separate class; not 100+ candidate rows; the
+    report points at the nan-boundary register". `band_energy` ->
+    `_as_float` -> `require_finite` raises `NonFiniteAudio`, which passes a
+    Refused-only handler (the interpreter: ESCAPED). The module is in the
+    class and NOT a candidate; its row carries the class and the site."""
+    _, _, new = planted
+    src = PLANTED["c_nan_two_hop"]
+    assert new.hops["audio_measure._as_float"] == 1 and new.hops["audio_measure.band_energy"] == 2
+    assert new.to_json()["origins"]["terminals"]["audio_measure.band_energy"] == [
+        "audio_measure.require_finite"]
+    row = _row(new, "c_nan_two_hop")
+    assert row["nan_class"] and not row["candidate"] and row["printed"], row
+    assert row["family_handlers"] == [] and row["raises"] == ["NonFiniteAudio"], row
+    # `measure`'s call, `main`'s call of `measure`, the `__main__` guard's
+    # call of `main`: every one can let a NonFiniteAudio out, none an
+    # InsufficientEvidence
+    assert (row["nan_sites"], row["n_sites"]) == (3, 3), row
+    site = _site(new, "c_nan_two_hop", how="import", via="chain")
+    assert (site["line"], site["callees"], site["through"], site["hops"]) == (
+        _line(src, "am.band_energy("), ["audio_measure.band_energy"],
+        ["audio_measure._as_float"], 2), site
+    assert site["classes"] == ["NonFiniteAudio"], site
+
+
+def test_a_nan_site_does_not_hide_an_evidence_refusal_in_the_same_module(planted):
+    """Rule 8's adversary for the class: a module with a NaN site AND a site
+    that raises `InsufficientEvidence` is a candidate, the NaN site listed
+    beside it -- the class must not become where evidence refusals vanish."""
+    _, _, new = planted
+    row = _row(new, "c_nan_mixed")
+    assert row["candidate"] and not row["nan_class"], row
+    assert row["raises"] == ["InsufficientEvidence", "NonFiniteAudio"], row
+    assert (row["nan_sites"], row["n_sites"]) == (1, 4), row
+    evidence = _site(new, "c_nan_mixed", via="require")
+    assert evidence["classes"] == ["InsufficientEvidence"], evidence
+    nan = _site(new, "c_nan_mixed", how="import", via="chain")
+    assert nan["classes"] == ["NonFiniteAudio"], nan
+
+
+def test_the_nan_class_under_a_handler_that_catches_it_is_covered_not_classed(planted):
+    _, _, new = planted
+    row = _row(new, "c_nan_guarded")
+    assert not row["nan_class"] and not row["candidate"] and row["n_sites"] == 2, row
+    assert row["family_handlers"], row
+    # ...and `main`'s edge to `measure` is guarded, so `main` is no origin
+    # and the `__main__` guard's call of it is no site
+    assert {s["fn"] for s in row["sites"]} == {"measure", "main"}, row
+
+
+def test_a_super_call_is_read_precisely_and_never_credited_by_method_name(planted):
+    """Rule 8's input for the fixed point (#1925). `ProbedRig.__init__` has a
+    real edge to `Estimate.require`, so at the fixed point it is an origin;
+    `super().__init__` is written in every class of the tree, and a by-NAME
+    credit of it makes them all one blob -- `c_super_init`, whose only call is
+    `super().__init__` on `refusal.Refused` (which defines none), would be a
+    candidate four hops from a refusal while the interpreter says HANDLED.
+    The precise reading resolves `super().m()` to a base of the enclosing
+    class and finds nothing there; on a base that IS an origin it finds it
+    (`c_super_resolved`, how `super`)."""
+    _, _, new = planted
+    assert "reference_rigs.ProbedRig.__init__" in new.one_hop
+    assert "c_super_init.Failure.__init__" not in new.one_hop and "c_super_init.Failure.__init__" not in new.chains
+    assert _row(new, "c_super_init")["sites"] == [] and not _listed(new, "c_super_init")
+    resolved = _site(new, "c_super_resolved", how="super", via="one-hop")
+    assert (resolved["fn"], resolved["callees"], resolved["through"]) == (
+        "__init__", ["reference_rigs.ProbedRig.__init__"], ["audio_measure.Estimate.require"]
+    ), resolved
+    # the constructor `MyRig(0.1)` is not followed into `__init__`: a stated
+    # blind spot, so `main` is no origin here and the module's one site is
+    # the `super()` call
+    assert _row(new, "c_super_resolved")["n_sites"] == 1 and _listed(new, "c_super_resolved")
+
+
+def test_without_the_nan_class_in_the_estimator_module_it_refuses(tmp_path):
+    """If `NonFiniteAudio` were renamed, the class would silently hold
+    nothing and every NaN chain would be a candidate row -- the flood #1925
+    exists to prevent. An instrument in the wrong state refuses."""
+    assert "class NonFiniteAudio(InsufficientEvidence):" in AUDIO_MEASURE
+    renamed = AUDIO_MEASURE.replace("class NonFiniteAudio(InsufficientEvidence):",
+                                    "class OtherAudio(InsufficientEvidence):")
+    renamed = renamed.replace("raise NonFiniteAudio(", "raise OtherAudio(")
+    files = _plant(tmp_path, replace={"audio_measure": renamed})
+    with pytest.raises(erc.PreconditionRefused, match="NonFiniteAudio"):
+        erc.Census(list(files.values()))
 
 
 # --- the known escape, in its own shape --------------------------------------
@@ -709,10 +1087,17 @@ def test_the_known_escape_shape_is_invisible_to_the_old_rules_and_listed_by_the_
 
 
 def test_an_instance_call_on_a_local_variable_is_credited_by_method_name_and_flagged(planted):
+    """By METHOD NAME, so every def of that name is credited: at the fixed
+    point `SurgeRig.tone_gain_db` is an origin too (two hops, through
+    `tone_project`), and an untyped `dev.tone_gain_db(...)` could be either
+    rig. The shortest chain decides `via`; `through` shows both."""
     _, _, new = planted
     site = _site(new, "c_untyped_receiver", how="untyped-receiver")
-    assert site["callees"] == ["reference_rigs.OurLadder.tone_gain_db"], site
-    assert (site["via"], site["through"]) == ("one-hop", ["audio_measure.Estimate.require"])
+    assert site["callees"] == ["reference_rigs.OurLadder.tone_gain_db",
+                               "reference_rigs.SurgeRig.tone_gain_db"], site
+    assert (site["via"], site["hops"]) == ("one-hop", 1), site
+    assert site["through"] == ["audio_measure.Estimate.require",
+                               "reference_rigs.SurgeRig.tone_project"], site
 
 
 # --- what counts as an Estimate, and what a guard has to name ----------------
@@ -827,8 +1212,11 @@ def test_red_first_the_old_rules_miss_the_known_escape_and_the_new_rules_list_it
     assert "tools/f1_level_capture.py" not in [r["path"] for r in old.candidates]
     row, = [r for r in new.candidates if r["path"] == "tools/f1_level_capture.py"]
     assert row["entry"] == "__main__" and row["family_handlers"] == [], row
+    # #1782's edge is `Estimate.require`; at the fixed point `tone_project`
+    # also has the chain edge the tree has always held -- it calls
+    # `tone_amplitude`, which ingests through `_as_float` (#1925)
     tone_project = (["reference_rigs.SurgeRig.tone_project"], "one-hop", "class",
-                    ["audio_measure.Estimate.require"])
+                    ["audio_measure.Estimate.require", "audio_measure.tone_amplitude"])
     sites = [s for s in row["sites"] if s["callees"] == ["reference_rigs.SurgeRig.tone_project"]]
     got = {(s["line"], s["fn"]): (s["callees"], s["via"], s["how"], s["through"]) for s in sites}
     assert got == {(154, "_projected_low_db"): tone_project,
@@ -837,23 +1225,33 @@ def test_red_first_the_old_rules_miss_the_known_escape_and_the_new_rules_list_it
 
 def test_the_edges_of_the_issue_table_hold_on_the_frozen_tree(escape_pair):
     """#1782's table of edges ("by AST"), each read off the tree by the
-    census: what it credits is what the AST holds, by line."""
+    census: what it credits is what the AST holds, by line. At the fixed
+    point a one-hop origin has every edge to an origin the tree holds, so
+    the table's edges are asserted PRESENT, not alone (#1925)."""
     _, new = escape_pair
     assert new.direct["audio_measure.plateau_db"] == [2088]
     assert new.direct["audio_measure.Estimate.require"] == [378]
     assert new.direct["audio_measure.harmonic_signature"] == [2379, 2389]
     assert "audio_measure.corner_from_curve" not in new.direct
-    assert {e["callee"]: e["guarded"] for e in new.one_hop["audio_measure.corner_from_curve"]} == {
-        "audio_measure.plateau_db": False}
-    assert {e["callee"]: e["guarded"] for e in new.one_hop["audio_measure.waveform_id"]} == {
-        "audio_measure.cycle_average": True, "audio_measure.harmonic_signature": False}
+    corner = {e["callee"]: e["guarded"] for e in new.one_hop["audio_measure.corner_from_curve"]}
+    assert corner == {"audio_measure.plateau_db": False, "audio_measure._as_float": False}, corner
+    waveform = {e["callee"]: e["guarded"] for e in new.one_hop["audio_measure.waveform_id"]}
+    assert waveform["audio_measure.cycle_average"] is True, waveform
+    assert waveform["audio_measure.harmonic_signature"] is False, waveform
+    assert set(waveform) > {"audio_measure.cycle_average", "audio_measure.harmonic_signature"}
     for origin in ("reference_rigs.SurgeRig.tone_project", "reference_rigs.OurLadder.tone_gain_db",
                    "reference_rigs.MiniV3Rig.tone_gain_db"):
-        assert [e["kind"] for e in new.one_hop[origin]] == ["require"], origin
-    # the chain #1782 put out of scope, on the bytes that have it
-    chains = new.to_json()["blind"]["chains"]
-    assert "reference_rigs.SurgeRig.tone_gain_db" in {
-        c["caller"] for c in chains["reference_rigs.SurgeRig.tone_project"]}
+        assert ("require", "audio_measure.Estimate.require", False) in {
+            (e["kind"], e["callee"], e["guarded"]) for e in new.one_hop[origin]}, origin
+        assert new.hops[origin] == 1, origin
+    # the chain #1782 put out of scope, on the bytes that have it: at the
+    # fixed point it is an origin two hops out, by the shortest chain (#1925)
+    assert new.hops["reference_rigs.SurgeRig.tone_gain_db"] == 2
+    assert ("chain", "reference_rigs.SurgeRig.tone_project", False) in {
+        (e["kind"], e["callee"], e["guarded"])
+        for e in new.chains["reference_rigs.SurgeRig.tone_gain_db"]}
+    assert new.terminals["reference_rigs.SurgeRig.tone_gain_db"] == [
+        "audio_measure.Estimate.require", "audio_measure.require_finite"]
 
 
 TABLE_1763 = {
@@ -905,8 +1303,47 @@ def test_the_new_rules_add_to_the_ten_and_take_none_away(escape_pair):
     old, new = escape_pair
     a = {r["path"] for r in old.candidates}
     b = {r["path"] for r in new.candidates}
-    assert a <= b, sorted(a - b)
+    nan = {r["path"] for r in new.nan_class}
+    assert a <= b | nan, sorted(a - b - nan)
     assert "tools/f1_level_capture.py" in b - a
+
+
+#: the 19 Refused-only modules #1925's table names: 79 two-hop sites the
+#: one-hop census could list only as "CHAINS BEYOND ONE HOP". The table was
+#: read at `a92ba38b` and first at `03148399` with the same numbers, so it
+#: is checked on the frozen tree the escape is checked on.
+TABLE_1925 = (
+    "tools/measure_promoted_bands.py", "model/voice_fx_sweep.py",
+    "tools/probes/repeat_period_multiple.py", "tools/score_ensemble_i2s.py",
+    "tools/probes/estimator_domains.py", "tools/probes/hihat/hh_probe.py",
+    "tools/probes/lowband_onset_window.py", "model/probe_rungs_2_4_gaps.py",
+    "tools/envelope_history_337.py", "tools/f1_rtl_filter_path.py",
+    "tools/probes/edge_leak_flatness.py", "tools/probes/hihat/hh_probe4.py",
+    "tools/pytest_collection_inventory.py", "tools/compare_mono_attack_context.py",
+    "tools/measure_m5a_attack_bias.py", "tools/mono_m1a_score.py",
+    "tools/probe_orphan_reap.py", "tools/rolloff_systematic.py", "tools/stage_case.py",
+)
+
+
+def test_the_nineteen_refused_only_modules_of_issue_1925_are_each_a_row_of_one_class_or_the_other(
+        escape_pair):
+    """AC (#1925): "the 19 Refused-only modules in the table above are
+    reported as candidates, or each has a stated reason it is not". On the
+    tree the table was read from, every one is a candidate (it can raise
+    InsufficientEvidence) or in the NaN class (it can raise NonFiniteAudio
+    alone, every chain ending at `require_finite`, and the section says so and
+    points at the register): none is left in no row, and none in both."""
+    _, new = escape_pair
+    rows = {r["path"]: r for r in new.rows}
+    for path in TABLE_1925:
+        row = rows[path]
+        assert row["printed"] and row["family_handlers"] == [] and not row["is_test"], (path, row)
+        assert row["candidate"] != row["nan_class"], (path, row)
+    for path in (p for p in TABLE_1925 if rows[p]["nan_class"]):
+        assert {e for s in rows[path]["sites"] for e in s["ends"]} == {
+            "audio_measure.require_finite"}, path
+    for path in (p for p in TABLE_1925 if rows[p]["candidate"]):
+        assert "InsufficientEvidence" in rows[path]["raises"], path
 
 
 def _scratch_walk(root: pathlib.Path) -> list[tuple]:
@@ -1016,24 +1453,40 @@ def test_old_rules_agree_with_the_1763_walk_on_this_tree(live_pair):
 
 
 def test_the_two_rule_sets_are_reported_with_consistent_counts_and_labels(live_pair):
-    """Not a pin (NOT A GATE): the numbers a report quotes must add up, and
-    a row must carry what tells a new candidate from a #1763 row."""
+    """Not a pin (NOT A GATE): the numbers a report quotes must add up, a
+    row must carry what tells a new candidate from a #1763 row, and the
+    Refused-only modules must fall into exactly one of the two classes the
+    report keeps: a candidate (it can raise InsufficientEvidence) or the NaN
+    class (it can raise NonFiniteAudio alone) -- never both, never neither."""
     old, new = live_pair
     a = {r["path"] for r in old.candidates}
     b = {r["path"] for r in new.candidates}
-    assert a <= b, sorted(a - b)
+    nan = {r["path"] for r in new.nan_class}
+    assert not b & nan
+    assert a <= b | nan, sorted(a - b - nan)
     out = new.to_json()
     assert out["counts"]["candidates_direct"] == len(a)
     assert out["counts"]["candidates_transitive"] == len(b)
     assert out["counts"]["candidates_new"] == len(b - a)
     assert out["counts"]["callers_direct"] == len([r for r in old.rows if r["n_sites"]])
     assert out["counts"]["callers_transitive"] == len([r for r in new.rows if r["n_sites"]])
+    assert out["counts"]["origins_chains"] == len(new.chains)
+    assert out["counts"]["nan_class"] == len(nan)
+    assert out["counts"]["nan_sites"] == sum(r["nan_sites"] for r in new.nan_class)
     assert {r["path"] for r in new.candidates if r["new"]} == b - a
     assert all(r["candidate"] and not r["is_test"] and r["family_handlers"] == []
                for r in new.candidates)
+    classes = new.classes
     for r in new.rows:
         if r["n_sites"] and not r["is_test"]:
             assert r["raises"], r
+            shape = r["printed"] and not r["family_handlers"]
+            assert r["candidate"] is (shape and not r["nan_class"]), r
+            assert r["nan_class"] is (shape and r["nan_sites"] == r["n_sites"] > 0), r
+            assert r["nan_sites"] == len([s for s in r["sites"] if s["classes"] == [erc.NAN_CLASS]])
+            for s in r["sites"]:
+                assert (s["via"] == "chain") == (s["hops"] >= 2), (r["path"], s)
+                assert s["classes"] == sorted({c for d in s["callees"] for c in classes[d]}), s
 
 
 # ---------------------------------------------------------------------------
@@ -1116,7 +1569,10 @@ def test_main_prints_the_tree_it_read_both_rule_sets_and_the_candidates(
     assert "origin/main" in head and "behind" in head, head
     assert any("CANDIDATES, NOT DEFECTS" in ln for ln in out.splitlines()), out
     assert "rules=direct (the #1763 walk): 3 callers, 0 candidates" in out, out
-    assert "rules=transitive: 21 callers, 13 candidates (13 new)" in out, out
+    assert ("rules=transitive: 29 callers, 17 candidates (17 new); "
+            "NaN class 1 module apart, not candidates") in out, out
+    assert "origins 5 direct, 20 one-hop, 33 beyond one hop (to a fixed point; 9 more fully " \
+        "guarded, not origins)" in out, out
     # the three the walk called covered are the two that raise again and the
     # one that converts: none is a Refused-only boundary the walk could see
     assert not [ln for ln in _section(out, "CANDIDATES (") if "c_converting_handler" in ln], out
@@ -1124,15 +1580,31 @@ def test_main_prints_the_tree_it_read_both_rule_sets_and_the_candidates(
     assert any(ln.startswith("  c_known_escape.py") for ln in cand), out
     assert "capture_curve" in "\n".join(cand), out
     assert "reference_rigs.SurgeRig.tone_project" in "\n".join(cand), out
+    # the #1925 control, in the report: the two-hop module is a candidate row
+    # with its chain spelled out, and its guarded twin is covered
+    assert any(ln.startswith("  c_chain_two_hop.py") for ln in cand), out
+    assert any("c_chain_two_hop.measure  through reference_rigs.SurgeRig.tone_gain_db  (hops 3)"
+               in ln for ln in cand), out
+    assert not any(ln.startswith("  c_chain_two_hop_guarded.py") for ln in cand), out
     assert not any(ln.startswith("  c_require_guarded.py") for ln in cand), out
+    assert not any(ln.startswith("  c_nan_two_hop.py") for ln in cand), out
+    assert any("c_chain_two_hop_guarded.py" in ln for ln in _section(out, "COVERED")), out
     assert any("c_require_guarded.py" in ln for ln in _section(out, "COVERED")), out
     assert any("c_library_no_handler.py" in ln for ln in _section(out, "NOT THE SHAPE")), out
+    # the NaN class is its own section, names where its chains end, and
+    # points at the register; the NaN-and-evidence module stays a candidate
+    header, = [ln for ln in out.splitlines() if ln.startswith("NAN CLASS (")]
+    assert header.startswith("NAN CLASS (1) -- can raise NonFiniteAudio ALONE: every chain ends "
+                             "at audio_measure.require_finite"), header
+    assert "tools/nan_guard_audit.py" in header, header
+    nan = _section(out, "NAN CLASS (")
+    assert any(ln.startswith("  c_nan_two_hop.py  3 sites  ends at audio_measure.require_finite")
+               for ln in nan), out
+    assert not any(ln.startswith("  c_nan_mixed.py") for ln in nan), out
+    assert any(ln.startswith("  c_nan_mixed.py") for ln in cand), out
+    assert "CHAINS BEYOND ONE HOP" not in out, out
     unattributed = _section(out, "UNRESOLVED .require()")
     assert any(ln.startswith("  c_parameter_require.py") for ln in unattributed), out
-    chains = "\n".join(_section(out, "CHAINS BEYOND ONE HOP"))
-    escape = [ln for ln in chains.splitlines()
-              if ln.startswith("  reference_rigs.SurgeRig.tone_project")]
-    assert escape and "c_chain_two_hop.py" in escape[0] and "c_known_escape.py" in escape[0], out
 
 
 def test_main_json_is_machine_readable_and_host_independent(tmp_path, monkeypatch, capsys):
@@ -1144,12 +1616,28 @@ def test_main_json_is_machine_readable_and_host_independent(tmp_path, monkeypatc
     assert out["rules"] == "transitive"
     assert set(out["counts"]) >= {"candidates_direct", "candidates_transitive", "candidates_new",
                                   "callers_direct", "callers_transitive", "origins_direct",
-                                  "origins_one_hop", "origins_guarded_only"}
+                                  "origins_one_hop", "origins_chains", "origins_guarded_only",
+                                  "nan_class", "nan_sites"}
     assert {"rev", "origin_main", "behind_origin_main"} <= set(out)
+    assert out["nan_register"] == "tools/nan_guard_audit.py"
+    assert set(out["origins"]) == {"direct", "one_hop", "chains", "guarded_only", "hops",
+                                   "classes", "terminals"}
+    assert out["origins"]["hops"]["reference_rigs.SurgeRig.tone_gain_db"] == 2
+    assert out["origins"]["terminals"]["audio_measure.band_energy"] == [
+        "audio_measure.require_finite"]
+    assert "blind" in out and set(out["blind"]) == {"unresolved_requires", "test_files"}, (
+        "nothing may be declared blind that the fixed point now reaches")
     rows = {r["path"]: r for r in out["rows"]}
     assert rows["c_known_escape.py"]["candidate"] is True
     assert rows["c_known_escape.py"]["new"] is True
     assert rows["c_library_no_handler.py"]["candidate"] is False
+    assert rows["c_chain_two_hop.py"]["candidate"] is True
+    assert rows["c_chain_two_hop_guarded.py"]["candidate"] is False
+    nan = rows["c_nan_two_hop.py"]
+    assert (nan["nan_class"], nan["candidate"], nan["nan_sites"], nan["n_sites"]) == (
+        True, False, 3, 3), nan
+    assert rows["c_nan_mixed.py"]["candidate"] is True and not rows["c_nan_mixed.py"]["nan_class"]
+    assert out["counts"]["nan_class"] == 1 and out["counts"]["nan_sites"] == 3
     assert "c_parameter_require.py" in {u["path"] for u in out["blind"]["unresolved_requires"]}
 
 

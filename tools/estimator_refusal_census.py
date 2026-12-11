@@ -49,17 +49,37 @@ AN ORIGIN is a `def` a call to which can raise the family:
     (not); `reference_rigs.SurgeRig.tone_project` -> `Estimate.require`. A
     def whose only raising edges are all guarded is NOT an origin and is
     listed apart (`guarded_only`): the refusal stops inside it.
+  * CHAIN (rule 3, #1925) -- the same, to a FIXED POINT: a def whose own
+    subtree calls an origin -- direct, `.require()`, or a def this pass has
+    already made one -- under no guard is an origin, and so is its caller.
+    #1782 stopped at one hop and filed what it found: 201 defs calling a
+    one-hop origin and 732 sites reaching one, 79 of them in 19 Refused-only
+    modules no row named, exactly the escape the census exists to list. The
+    pass iterates until no def gains an edge, as
+    `tools/child_failure_escape_census.py` reads its callers to a fixed
+    point. A chain through a guarded edge stops there: a guarded edge
+    transmits neither origin-ness nor a class. A cycle terminates because
+    origin-ness only grows and a hop only falls, and a cycle nothing seeds is
+    no origin at all. Each origin's `hops` is its SHORTEST unguarded chain
+    to a direct origin, and `terminals` the direct origins it reaches; a
+    def with a direct edge and a chain edge is one-hop.
 
 Each origin carries the family class it raises, and so does each site. That
 separates two populations at a glance: rows that raise
 `InsufficientEvidence` (an evidence refusal on the tool's own signals) and
 rows that can raise only `NonFiniteAudio` -- everything that reaches
-`run_case.prepare` or `run_case.load_reference`, which call
-`require_finite`. A NaN is not a property of a signal but of a loader, and
+`audio_measure.require_finite`, the one def in the tree that raises it:
+through `_as_float`, which every estimator ingests through, or through
+`run_case.prepare` or `run_case.load_reference`. THE SECOND POPULATION IS
+THE NaN CLASS, reported apart and not as candidate rows (#1925). At the
+fixed point it is most of the tree's measurement tools -- every estimator
+is two hops from `require_finite` through `_as_float` -- and a hundred rows
+saying "two hops via `_as_float`" tell a reader nothing a hundred times. A
+NaN is not a property of a signal but of a loader, and
 `tools/nan_guard_audit.py` keeps the register of the boundaries that assert
-it; those rows are still candidates, because the register is not this
-census's to read, and they are labelled so nobody traces twenty of them as
-if they were twenty different questions.
+it; the NAN CLASS section points there. A module with a NaN site AND an
+evidence-refusal site is a candidate, the NaN site listed beside the other:
+the class must not become where evidence refusals vanish.
 
 WHAT A GUARD IS. A handler stops the family when, resolved through the
 module's bindings, it names the root class (`InsufficientEvidence` by any
@@ -91,13 +111,19 @@ ORIGINAL def), a binding written inside a function (`capture_curve`'s own
 `import reference_rigs as rr`), `module.Class.method(...)` and
 `module.imported_module.f(...)` (`ref.am.harmonic_signature`, through which
 `tools/measure_mono_m1a_reference.py` reaches an estimator and is in no
-#1763 row), a bare name to a def of the same module, and `self.method(...)`
-to the enclosing class or a base of it named in the same module. A call on
-a receiver the AST cannot type -- a local variable, a parameter, a call
+#1763 row), a bare name to a def of the same module, `self.method(...)` to
+the enclosing class or a base of it named in the same module, and
+(#1925) `super().method(...)` to a base of the enclosing class, named in the
+module or through a binding (`preparation_contract.Refused`). A call on a
+receiver the AST cannot type -- a local variable, a parameter, a call
 result -- is credited by METHOD NAME when any def of that name is an
 origin, and flagged `untyped-receiver`: `dev.tone_gain_db(...)`. That is
 the reading that cannot report a false covered; the price is a row to
-triage.
+triage. `self` and `super()` are NOT credited by name: they are read
+precisely, and `super().__init__` is written in every class of the tree --
+credited by name at the fixed point, one `__init__` with a real edge made
+every `__init__` an origin and every `class Refused(Exception)` a site four
+hops from a refusal (9 of the first run's 39 candidates were that).
 
 `--rules direct` IS THE #1763 WALK, exactly, so the known escape can be
 shown ABSENT under it: the estimator module's top-level functions with a
@@ -107,18 +133,21 @@ rules', and the report marks every other candidate `NEW`.
 
 WHAT IT IS BLIND TO, printed in every run rather than only said here:
 
-  * a def that calls a ONE-HOP origin is two hops from the refusal and is
-    not a candidate: `SurgeRig.tone_gain_db` -> `self.tone_project` ->
-    `Estimate.require`. "CHAINS BEYOND ONE HOP" lists every such def and
-    every site that calls one (#1782: out of scope, filed). That is also
-    why `_as_float` -> `require_finite` makes `_as_float` a one-hop origin
-    and no estimator that calls it one;
   * a `.require()` whose receiver is not typed is listed under
     "UNRESOLVED .require()" with the receiver as written: an Estimate
     passed in as a parameter, read off a returned object's field, or
     produced by a closure from another module
     (`tools/measure_repeatability.py:880`, `t20(y, sr).require("T20")` with
-    `t20 = rc._t20_ms(0.005)`);
+    `t20 = rc._t20_ms(0.005)`) -- the one escape left in no row;
+  * an ARGUMENT is not read, so `_as_float(..., finite=False)` -- the six
+    documented opt-outs of the NaN check -- is credited with the check its
+    callee takes by default: an estimator that only ever opts out is a NaN
+    chain to this census. A row to triage, never a false covered;
+  * a CONSTRUCTOR is not followed into `__init__`: `Foo(...)` is a call to a
+    class, and the index resolves defs. An `__init__` that reaches an
+    estimator is an origin nothing credits but an explicit `super().__init__()`
+    in a subclass; and a `super().m(...)` whose base the AST cannot name is
+    unresolved, as an unresolvable `self.m(...)` is;
   * `contextlib.suppress` is not read at all, an `except` that names a
     TUPLE ALIAS (`FAILURES = (...)`) is not expanded, and a handler is not
     followed into another function. A handler that re-raises CONDITIONALLY
@@ -144,15 +173,18 @@ tree the reader cannot see.
 
 PRECONDITIONS, ASSERTED AT THE POINT OF USE AND REFUSED (exit 2) WHEN UNMET:
 every tracked file parses; exactly one module is named `audio_measure.py`
-(a colliding stem is not guessed); it defines `InsufficientEvidence`; and
-exactly one of its classes has a `require` that raises the family -- if
-that ever stops being so (a rebase onto `refusal.Refused` is #1763's
-recorded design decision) rule 1 is void, and a census that silently
-reported no `.require()` origins would look exactly like one that found
-none.
+(a colliding stem is not guessed); it defines `InsufficientEvidence`; a
+subclass of it is named `NonFiniteAudio` -- else the NaN class would
+silently hold nothing and every NaN chain would be a candidate row, the
+flood #1925 exists to prevent; and exactly one of its classes has a
+`require` that raises the family -- if that ever stops being so (a rebase
+onto `refusal.Refused` is #1763's recorded design decision) rule 1 is void,
+and a census that silently reported no `.require()` origins would look
+exactly like one that found none.
 
-WRONG BEFORE RIGHT, so a reader can calibrate a row. Three times in this
-file's making, each in a different direction, and none by reading:
+WRONG BEFORE RIGHT, so a reader can calibrate a row. Four times in this
+file's making, each in a different direction; the first three by no one
+reading, the fourth by reading a delta and not by a control:
 
   * the planted callers of `tools/test_estimator_refusal_census.py` were
     run before the census existed. One named `refusal.Refused` in a handler
@@ -167,7 +199,19 @@ file's making, each in a different direction, and none by reading:
   * an optimisation of the module walk broke handler detection -- an `elif`
     swallowed every `except ... as e` -- and reported 17 candidates where
     the walk has 11. Found by diffing the optimised output against the
-    unoptimised one, line for line, before believing either.
+    unoptimised one, line for line, before believing either;
+  * #1925: the fixed point's first run on `78874bcc` reported 39 candidates
+    where the one-hop census had 56, and the delta named 10 the fixed point
+    had "found". Nine were `class Refused(Exception): super().__init__(msg)`
+    in nine modules: `super().__init__` was credited by METHOD NAME with
+    every `__init__` of the tree, one of which (`SelectedFilterPath.__init__`)
+    has a real edge, so at a fixed point every `__init__` was an origin and
+    every `super().__init__()` a site. At one hop that was latent -- no
+    `__init__` was a direct origin -- and the planted tree had no shape that
+    could show it. Found by reading every row of the delta against its
+    sites, not by a control; the control (`c_super_init`) was planted after,
+    and is red on the one-hop census too. `super().m()` is read precisely
+    now, as `self.m()` always was.
 """
 
 from __future__ import annotations
@@ -188,6 +232,10 @@ import refusal_sibling_scan as rss  # noqa: E402  (the module index and import r
 
 ESTIMATOR_STEM = "audio_measure"
 FAMILY_ROOT = "InsufficientEvidence"
+#: the family class the NaN boundary raises (`audio_measure.require_finite`),
+#: and the register of the boundaries that assert finiteness
+NAN_CLASS = "NonFiniteAudio"
+NAN_REGISTER = "tools/nan_guard_audit.py"
 REQUIRE = "require"
 REFUSED = "Refused"
 MAIN = "__main__"
@@ -245,6 +293,13 @@ def _git(*args: str) -> str:
     except Exception:
         return ""
     return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def _is_super(node: ast.AST) -> bool:
+    """The `super()` of a `super().name(...)` call, written with or without
+    arguments."""
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "super")
 
 
 def _reraises(h: ast.ExceptHandler) -> bool:
@@ -395,9 +450,27 @@ class Mod:
         return self.entry != "none" or bool(self.refused_handlers)
 
     @property
+    def nan_sites(self) -> list[dict]:
+        """The sites that can raise `NonFiniteAudio` alone."""
+        return [s for s in self.sites if s["classes"] == [NAN_CLASS]]
+
+    @property
+    def nan_class(self) -> bool:
+        """The NaN class: the shape #1763 defined -- an entry point or a
+        Refused handler, no handler stopping the family -- and nothing the
+        module can raise but a `NonFiniteAudio`. Not a candidate row
+        (#1925): a NaN is a property of a loader, not of a signal, and
+        `tools/nan_guard_audit.py` keeps the register of the boundaries
+        that assert it. Under the #1763 walk's rules the class is not read:
+        that walk is reproduced exactly, NaN rows and all."""
+        return (self.census.rules != "direct" and self.printed and bool(self.sites)
+                and len(self.nan_sites) == len(self.sites)
+                and not self.is_test and not self.family_handlers)
+
+    @property
     def candidate(self) -> bool:
         return (self.printed and bool(self.sites) and not self.is_test
-                and not self.family_handlers)
+                and not self.family_handlers and not self.nan_class)
 
     @property
     def walk_candidate(self) -> bool:
@@ -412,6 +485,7 @@ class Mod:
                     printed=self.printed, candidate=self.candidate,
                     new=self.candidate and not self.walk_candidate, walk=self.walk,
                     walk_candidate=self.walk_candidate,
+                    nan_class=self.nan_class, nan_sites=len(self.nan_sites),
                     reraising_handlers=self.reraising_handlers,
                     raises=sorted({c for s in self.sites for c in s["classes"]}),
                     refused_handlers=self.refused_handlers,
@@ -491,13 +565,14 @@ class Census:
         self._walk = frozenset(d for d in self.est.defs if d.cls is None and self._raise_items(d))
         self._direct: dict[Def, list[int]] = {}
         self._one_hop: dict[Def, list[dict]] = {}
-        self._guarded_only: dict[Def, list[dict]] = {}
-        self.unresolved_requires: list[dict] = []
-        self.chain_sites: list[dict] = []
         self._chains: dict[Def, list[dict]] = {}
+        self._guarded_only: dict[Def, list[dict]] = {}
+        self._classes: dict[Def, frozenset[str]] = {}
+        self._terminals: dict[Def, frozenset[Def]] = {}
+        self._hops: dict[Def, int] = {}
+        self.unresolved_requires: list[dict] = []
         self._pass_origins()
         self._pass_sites()
-        self._pass_chains()
         self.rows = [m.row() for m in self.mods]
 
     # -- preconditions --------------------------------------------------------
@@ -517,6 +592,10 @@ class Census:
                     members.add(name)
                     growing = True
         self.members = frozenset(members)
+        if NAN_CLASS not in self.members:
+            raise PreconditionRefused(
+                f"{self.est.rel} defines no {NAN_CLASS} subclass of {FAMILY_ROOT}: the NaN "
+                f"class would hold nothing and every NaN chain would be a candidate row")
         raising = sorted(
             name for name, c in self.est.classes.items()
             if any(isinstance(b, FUNC) and b.name == REQUIRE
@@ -711,7 +790,7 @@ class Census:
 
     def resolve_call(self, m: Mod, call: ast.Call) -> tuple[Def | None, str]:
         """(def called, how it was found), or (None, why not). `how`:
-        import, from-import, local, class, re-export, self."""
+        import, from-import, local, class, re-export, self, super."""
         f = call.func
         if isinstance(f, ast.Name):
             ent = m.info.from_import(f.id, call)
@@ -726,6 +805,9 @@ class Census:
         if not isinstance(f, ast.Attribute):
             return None, "not-a-name"
         v = f.value
+        if _is_super(v):
+            d = self._super_method(m, call, f.attr)
+            return (d, "super") if d is not None else (None, "unresolved")
         if isinstance(v, ast.Name):
             stem = m.info.resolve_head(v.id, call)
             if stem is not None:
@@ -774,6 +856,29 @@ class Census:
                 return cur
         return None
 
+    def _super_method(self, m: Mod, at: ast.AST, name: str) -> Def | None:
+        """`super().name(...)`: the def `name` of a base of the enclosing
+        class, as `self.name(...)` is read -- a base named in this module, or
+        one a binding denotes (`preparation_contract.Refused`). Read
+        precisely and NEVER credited by method name (#1925): `super().__init__`
+        is written in every class of the tree, and crediting it with every
+        `__init__` made them one blob at the fixed point -- one `__init__`
+        with a real edge, and every `class Refused(Exception)` in the tree
+        was a site four hops from a refusal. A base the AST cannot name is
+        unresolved, as an unresolvable `self.name(...)` is."""
+        cls = self._enclosing_class(m, at)
+        if cls is None:
+            return None
+        for base in cls.bases:
+            if isinstance(base, ast.Name) and base.id in m.classes:
+                d = self._in_module(m, base.id, name)
+            else:
+                r = self._class_denoted(m, base)
+                d = self._in_module(r[0], r[1], name) if r is not None else None
+            if d is not None:
+                return d
+        return None
+
     def _chain(self, m: Mod, node: ast.AST) -> tuple[Def, ...]:
         """The defs `node` is written in, innermost first."""
         out = []
@@ -812,10 +917,13 @@ class Census:
     def _rooted_at_a_value(self, m: Mod, call: ast.Call) -> bool:
         """Whether a method call's receiver is rooted at something that can
         be an instance: not a module binding (`os.path.join` is not a method
-        call) and not `self`, which `resolve_call` reads precisely."""
+        call), not `self` and not `super()`, which `resolve_call` reads
+        precisely."""
         root = call.func.value
         while isinstance(root, ast.Attribute):
             root = root.value
+        if _is_super(root):
+            return False
         return not (isinstance(root, ast.Name)
                     and (root.id == "self" or m.info.resolve_head(root.id, call) is not None))
 
@@ -866,17 +974,20 @@ class Census:
     # -- origins ---------------------------------------------------------------
 
     def _is_origin(self, d: Def) -> bool:
-        return d in self._direct or d in self._one_hop
+        return d in self._direct or d in self._one_hop or d in self._chains
 
     def _origin_targets(self, info: dict) -> list[Def]:
         return [d for d in info["defs"] if self._is_origin(d)]
 
     def raises(self, d: Def) -> list[str]:
-        """The family classes a call to `d` can let out."""
-        if d in self._direct:
-            return sorted(set(self._raised[d].values()))
-        return sorted({c for e in self._one_hop.get(d, ()) if not e["guarded"]
-                       for c in self.raises(e["target"])})
+        """The family classes a call to `d` can let out: what its own subtree
+        raises by name, and what its unguarded edges to origins let out."""
+        return sorted(self._classes.get(d, ()))
+
+    def _origin_edges(self, t: Def) -> list[dict]:
+        """The edges to origins of a one-hop or chain origin `t`; none for a
+        direct one, which is where a chain ends."""
+        return self._one_hop.get(t) or self._chains.get(t) or []
 
     def _guarded(self, m: Mod, at: ast.AST) -> bool:
         """Whether a `try` whose body holds `at`, in the function `at` is
@@ -909,33 +1020,72 @@ class Census:
         return False
 
     def _pass_origins(self) -> None:
-        """Direct origins, then one hop: a def with no direct raise whose own
-        subtree has an edge to a direct origin or an attributed `.require()`."""
+        """Direct origins, then every chain to a FIXED POINT (rule 3, #1925):
+        a def with no direct raise whose own subtree calls an origin -- a
+        direct one, an attributed `.require()`, or a def this pass has already
+        made one -- under no guard is an origin one hop further out. Iterate
+        until no def gains an edge, carrying the guard state along: a guarded
+        edge transmits neither origin-ness nor a class, so a chain through
+        one stops there. It terminates because origin-ness only grows, a hop
+        only falls and a class set only grows; a cycle nothing seeds is never
+        an origin. The hop is the SHORTEST unguarded chain to a direct one.
+        `tools/child_failure_escape_census.py` reads its callers the same
+        way."""
         direct: dict[Def, list[int]] = {}
         defs = self._walk if self.rules == "direct" else (d for m in self.mods for d in m.defs)
         for d in sorted(defs, key=lambda d: (d.mod.rel, d.node.lineno)):
             if self._raise_items(d):
                 direct[d] = self._raise_items(d)
         self._direct = direct
+        self._classes = {d: frozenset(self._raised[d].values()) for d in direct}
+        self._terminals = {d: frozenset([d]) for d in direct}
+        self._hops = {d: 0 for d in direct}
         if self.rules == "direct":
             return
         edges_of: dict[Def, list[dict]] = {}
         for m in self.mods:
             for node in m.calls:
                 info = self._call(m, node)
-                target = self.require_def if info["require"] else next(
-                    (t for t in info["defs"] if t in direct), None)
-                if target is None:
-                    continue
-                edge = dict(line=node.lineno, kind="require" if info["require"] else "direct",
-                            target=target, guarded=self._guarded(m, node))
-                for d in info["chain"]:
-                    if d not in direct and edge not in edges_of.setdefault(d, []):
-                        edges_of[d].append(edge)
+                for target in ([self.require_def] if info["require"] else info["defs"]):
+                    edge = dict(line=node.lineno,
+                                kind=("require" if info["require"] else
+                                      "direct" if target in direct else "chain"),
+                                target=target, guarded=self._guarded(m, node))
+                    for d in info["chain"]:
+                        if edge not in edges_of.setdefault(d, []):
+                            edges_of[d].append(edge)
+        origin, none = set(direct), frozenset()
+        grown = True
+        while grown:
+            grown = False
+            for d, edges in edges_of.items():
+                for e in edges:
+                    t = e["target"]
+                    if e["guarded"] or t not in origin:
+                        continue
+                    if d not in origin:
+                        origin.add(d)
+                        self._hops[d] = self._hops[t] + 1
+                        grown = True
+                    elif d not in direct and self._hops[d] > self._hops[t] + 1:
+                        self._hops[d] = self._hops[t] + 1
+                        grown = True
+                    classes, terms = self._classes.get(d, none), self._terminals.get(d, none)
+                    if not classes >= self._classes[t] or not terms >= self._terminals[t]:
+                        self._classes[d] = classes | self._classes[t]
+                        self._terminals[d] = terms | self._terminals[t]
+                        grown = True
+        keeping: dict[Def, list[dict]] = {}
         for d, edges in edges_of.items():
-            edges.sort(key=lambda e: (e["line"], e["target"].label))
-            bucket = self._one_hop if any(not e["guarded"] for e in edges) else self._guarded_only
-            bucket[d] = edges
+            if d in direct:
+                continue
+            kept = [e for e in edges if e["target"] in origin]
+            if kept:
+                kept.sort(key=lambda e: (e["line"], e["target"].label))
+                keeping[d] = kept
+        self._one_hop = {d: es for d, es in keeping.items() if self._hops.get(d) == 1}
+        self._chains = {d: es for d, es in keeping.items() if self._hops.get(d, 0) >= 2}
+        self._guarded_only = {d: es for d, es in keeping.items() if d not in origin}
 
     @property
     def direct(self) -> _ByLabel:
@@ -946,8 +1096,29 @@ class Census:
         return _ByLabel(self._one_hop, self._emit)
 
     @property
+    def chains(self) -> _ByLabel:
+        """Origins two or more hops from a refusal, by label."""
+        return _ByLabel(self._chains, self._emit)
+
+    @property
     def guarded_only(self) -> _ByLabel:
         return _ByLabel(self._guarded_only, self._emit)
+
+    @property
+    def hops(self) -> dict[str, int]:
+        """By label, each origin's shortest unguarded chain to a direct one."""
+        return {d.label: n for d, n in sorted(self._hops.items(), key=lambda i: i[0].label)}
+
+    @property
+    def classes(self) -> dict[str, list[str]]:
+        return {d.label: self.raises(d) for d in sorted(self._hops, key=lambda d: d.label)}
+
+    @property
+    def terminals(self) -> dict[str, list[str]]:
+        """By label, the direct origins each origin reaches through unguarded
+        edges: where its chains end."""
+        return {d.label: sorted(x.label for x in self._terminals[d])
+                for d in sorted(self._hops, key=lambda d: d.label)}
 
     def _emit(self, edges: list[dict]) -> list[dict]:
         return [dict(line=e["line"], kind=e["kind"], callee=e["target"].label,
@@ -977,56 +1148,26 @@ class Census:
                     f = node.func
                     d = self.est.top.get(f.attr if isinstance(f, ast.Attribute) else f.id)
                     targets, via, how, through = [d], "direct", info["how"], []
+                    hops, ends = 0, [d.label]
                 else:
                     targets = self._origin_targets(info)
                     if not targets:
                         continue
-                    via = ("require" if info["require"] else
-                           "direct" if all(t in self._direct for t in targets) else "one-hop")
+                    hops = min(self._hops[t] for t in targets)
+                    via = ("require" if info["require"] else "direct" if not hops
+                           else "one-hop" if hops == 1 else "chain")
                     how = info["how"]
                     through = sorted({e["target"].label + (" [guarded]" if e["guarded"] else "")
-                                      for t in targets for e in self._one_hop.get(t, ())})
+                                      for t in targets for e in self._origin_edges(t)})
+                    ends = sorted({x.label for t in targets for x in self._terminals[t]})
                 sites.append(dict(line=node.lineno, col=node.col_offset,
                                   fn=self._fn_at(info["chain"]),
                                   callees=[t.label for t in targets], via=via, how=how,
-                                  through=through,
+                                  through=through, hops=hops, ends=ends,
                                   classes=sorted({c for t in targets for c in self.raises(t)}),
                                   guarded=self._guarded(m, node)))
             sites.sort(key=lambda s: (s["line"], s["col"], s["callees"], s["through"]))
             m.sites = sites
-
-    def _pass_chains(self) -> None:
-        """Every def that calls a one-hop origin (two hops from the
-        refusal), and every site that calls one of those."""
-        if self.rules == "direct":
-            return
-        chain_defs: dict[Def, Def] = {}
-        for m in self.mods:
-            if m.is_test:
-                continue
-            for node in m.calls:
-                info = self._call(m, node)
-                for t in info["defs"]:
-                    if t not in self._one_hop:
-                        continue
-                    for d in info["chain"]:
-                        rec = dict(caller=d.label, path=m.rel, line=node.lineno)
-                        if rec not in self._chains.setdefault(t, []):
-                            self._chains[t].append(rec)
-                        chain_defs.setdefault(d, t)
-        seen: set[tuple] = set()
-        for m in self.mods:
-            if m.is_test:
-                continue
-            for node in m.calls:
-                info = self._call(m, node)
-                for d in info["defs"]:
-                    if d in chain_defs and (m.rel, node.lineno, d.label) not in seen:
-                        seen.add((m.rel, node.lineno, d.label))
-                        self.chain_sites.append(dict(
-                            path=m.rel, line=node.lineno, fn=self._fn_at(info["chain"]),
-                            callee=d.label, through=chain_defs[d].label))
-        self.chain_sites.sort(key=lambda s: (s["path"], s["line"], s["callee"]))
 
     # -- the report ------------------------------------------------------------
 
@@ -1034,20 +1175,25 @@ class Census:
     def candidates(self) -> list[dict]:
         return [r for r in self.rows if r["candidate"]]
 
+    @property
+    def nan_class(self) -> list[dict]:
+        return [r for r in self.rows if r["nan_class"]]
+
     def counts(self) -> dict:
         rows = self.rows
         return dict(
             origins_direct=len(self._direct),
             origins_one_hop=len(self._one_hop),
+            origins_chains=len(self._chains),
             origins_guarded_only=len(self._guarded_only),
             callers_transitive=len([r for r in rows if r["n_sites"]]),
             candidates_transitive=len([r for r in rows if r["candidate"]]),
             candidates_new=len([r for r in rows if r["new"]]),
+            nan_class=len(self.nan_class),
+            nan_sites=sum(r["nan_sites"] for r in self.nan_class),
             callers_direct=len([r for r in rows if r["walk"]]),
             candidates_direct=len([r for r in rows if r["walk_candidate"]]),
             unresolved_requires=len(self.unresolved_requires),
-            chain_defs=len({c["caller"] for cs in self._chains.values() for c in cs}),
-            chain_sites=len(self.chain_sites),
         )
 
     def to_json(self, rev: str = UNKNOWN, origin_main: str = UNKNOWN,
@@ -1063,16 +1209,21 @@ class Census:
                 direct={d.label: dict(lines=v, raises=self.raises(d))
                         for d, v in by_label(self._direct.items())},
                 one_hop={d.label: self._emit(v) for d, v in by_label(self._one_hop.items())},
+                chains={d.label: self._emit(v) for d, v in by_label(self._chains.items())},
                 guarded_only={d.label: self._emit(v)
-                              for d, v in by_label(self._guarded_only.items())}),
+                              for d, v in by_label(self._guarded_only.items())},
+                hops=self.hops, classes=self.classes, terminals=self.terminals),
             counts=self.counts(),
+            nan_register=NAN_REGISTER,
             rows=self.rows,
             blind=dict(
                 unresolved_requires=self.unresolved_requires,
-                chain_sites=self.chain_sites,
-                chains={t.label: cs for t, cs in by_label(self._chains.items())},
                 test_files=[r["path"] for r in self.rows if r["is_test"] and r["n_sites"]]),
         )
+
+    def _hops_span(self, sites: list[dict]) -> str:
+        lo, hi = min(s["hops"] for s in sites), max(s["hops"] for s in sites)
+        return f"hops {lo}" if lo == hi else f"hops {lo}-{hi}"
 
     def report(self, rev: str = UNKNOWN, origin_main: str = UNKNOWN,
                behind: int | None = None) -> str:
@@ -1086,16 +1237,21 @@ class Census:
         out.append("# CANDIDATES, NOT DEFECTS: read off the AST. Whether any input makes the "
                    "estimator refuse is UNTRACED for every row below.")
         out.append(f"rules={self.rules}: origins {c['origins_direct']} direct, "
-                   f"{c['origins_one_hop']} one-hop ({c['origins_guarded_only']} more fully "
-                   f"guarded, not origins); unresolved .require() {c['unresolved_requires']}; "
-                   f"chains beyond one hop: {c['chain_defs']} defs calling a one-hop origin, "
-                   f"{c['chain_sites']} sites reaching one")
+                   f"{c['origins_one_hop']} one-hop, {c['origins_chains']} beyond one hop (to a "
+                   f"fixed point; {c['origins_guarded_only']} more fully guarded, not origins); "
+                   f"unresolved .require() {c['unresolved_requires']}")
+        nan = ""
+        if self.rules != "direct":
+            nan = (f"; NaN class {c['nan_class']} module{'s' if c['nan_class'] != 1 else ''} "
+                   f"apart, not candidates")
         out.append(f"rules=direct (the #1763 walk): {c['callers_direct']} callers, "
                    f"{c['candidates_direct']} candidates   rules=transitive: "
                    f"{c['callers_transitive']} callers, {c['candidates_transitive']} candidates "
-                   f"({c['candidates_new']} new)")
+                   f"({c['candidates_new']} new){nan}")
         out.append(f"CANDIDATES ({c['candidates_transitive']}) -- a Refused-only boundary: an "
-                   "InsufficientEvidence would pass every handler this module defines")
+                   "InsufficientEvidence would pass every handler this module defines. Can "
+                   "raise InsufficientEvidence; a module that can raise NonFiniteAudio ALONE "
+                   "is in the NAN CLASS below")
         for r in rows:
             if not r["candidate"]:
                 continue
@@ -1108,7 +1264,24 @@ class Census:
             for s in r["sites"]:
                 through = f"  through {' | '.join(s['through'])}" if s["through"] else ""
                 out.append(f"    :{s['line']:<5d} {s['fn']:<30s} {s['via']:<8s} {s['how']:<18s} "
-                           f"{', '.join(s['callees'])}{through}")
+                           f"{', '.join(s['callees'])}{through}  ({self._hops_span([s])})")
+        nan_rows = self.nan_class if self.rules != "direct" else []
+        if nan_rows:
+            ends = sorted({e for r in nan_rows for s in r["sites"] for e in s["ends"]})
+            out.append(f"NAN CLASS ({len(nan_rows)}) -- can raise NonFiniteAudio ALONE: every "
+                       f"chain ends at {', '.join(ends)}. Not candidate rows (#1925): a NaN is a "
+                       "property of a loader, not of a signal, and "
+                       f"{NAN_REGISTER} keeps the register of the boundaries that assert "
+                       "finiteness. A Refused-only boundary all the same, UNTRACED; every site "
+                       "in --json")
+            for r in nan_rows:
+                alone = [h for h in r["subclass_only_handlers"]
+                         if h.split(":")[-1].split(".")[-1] == NAN_CLASS]
+                note = (f"  (a handler names {NAN_CLASS} alone, which catches exactly this: "
+                        f"{','.join(alone)})") if alone else ""
+                out.append(f"  {r['path']}  {r['n_sites']} sites  ends at "
+                           f"{', '.join(sorted({e for s in r['sites'] for e in s['ends']}))}  "
+                           f"({self._hops_span(r['sites'])}){note}")
         reached = [r for r in rows if r["n_sites"] and not r["is_test"]]
         covered = [r for r in reached if r["printed"] and r["family_handlers"]]
         out.append(f"COVERED ({len(covered)}) -- a handler stops the family; the call cannot "
@@ -1129,22 +1302,6 @@ class Census:
                    "typed as an audio_measure.Estimate; a blind spot, listed not guessed")
         out.extend(f"  {u['path']}:{u['line']}  {u['fn']}  {u['receiver']}.require()"
                    for u in self.unresolved_requires)
-        out.append(f"CHAINS BEYOND ONE HOP ({c['chain_defs']} defs calling a one-hop origin, "
-                   f"{c['chain_sites']} sites) -- two hops from the refusal; not candidates "
-                   "(#1782: out of scope). Every def and site in --json")
-        reaching: dict[str, list[dict]] = {}
-        for site in self.chain_sites:
-            reaching.setdefault(site["through"], []).append(site)
-        for t in sorted(self._chains, key=lambda d: (-len(reaching.get(d.label, ())), d.label)):
-            label = t.label
-            callers = {x["caller"] for x in self._chains[t]}
-            where = sorted({x["path"] for x in self._chains[t]})
-            sites = reaching.get(label, [])
-            reach = sorted({s["path"] for s in sites})
-            more = f" +{len(reach) - 8} more" if len(reach) > 8 else ""
-            reached = f"; reached from {len(sites)} sites in {', '.join(reach[:8])}{more}"
-            out.append(f"  {label}  <- {len(callers)} defs in {', '.join(where)}"
-                       + (reached if sites else ""))
         return "\n".join(out)
 
 
@@ -1154,7 +1311,7 @@ def main(argv=None) -> int:
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     ap.add_argument("--rules", choices=RULES, default="transitive",
                     help="direct: the #1763 walk alone; transitive (default): plus .require() "
-                         "and one hop")
+                         "and every chain to a fixed point")
     a = ap.parse_args(argv)
     try:
         census = Census(tracked_files(), rules=a.rules)
