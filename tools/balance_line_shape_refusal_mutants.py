@@ -37,10 +37,11 @@ before any mutant verdict line is printed:
      red can mean anything
   3. a `verdict` of REFUSED: see holdout_injected_controls for the cases
 
-NOT WIRED into `make controls`. It is the instrument behind the mutation
-table in the test file's docstring and is run on demand; wiring it beside
-`bd_pitch_predeclaration_mutants.py` is a follow-up, because that script's
-history (#755) is that an unwired mutant script rots silently.
+Wired into `make controls` beside `bd_pitch_predeclaration_mutants.py`
+(#2012), because that script's history (#755) is that an unwired mutant
+script rots silently: it sat unwired for four weeks with its targets drifted,
+matching nothing, and nobody knew. It is also the instrument behind the
+mutation table in the test file's docstring.
 """
 from __future__ import annotations
 

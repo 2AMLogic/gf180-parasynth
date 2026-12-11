@@ -541,6 +541,18 @@ verify-full:
 ## tools/test_bd_pitch_predeclaration_mutants.py, the same precheck read
 ## statically off the real tree -- runs under `verify`.
 ##
+## balance_line_shape_refusal_mutants.py (#1910's instrument, wired here by
+## #2012) is that shape again for the #1782 census row that says a NaN or Inf
+## leaving run_case.load_reference or prepare is CONVERTED to a Refused, never
+## an exit-1 traceback: 8 text-replacement mutants -- each removing or widening
+## ONE conversion, or narrowing or widening the probe's handler -- in one
+## scratch copy, every one of which must turn
+## tools/test_balance_line_shape_refusal.py RED at a RECORDED assertion, else
+## exit 1 (survivor) or 2 (REFUSED: the red was somewhere else, or a baseline
+## was not green). It shipped in PR #2013 wired to nothing, the state its
+## predecessor sat in for four weeks. Pure Python, no corpus, ~220 s wall
+## measured (one copytree + 9 focused pytest runs, one process at a time).
+##
 ## check_doc_claims_789_marker_controls.py (the probe PR #798 added, wired
 ## here as a STANDING control by #811) is the
 ## red-first record for the #789 claim markers. Since #905 it is satisfiable
@@ -714,7 +726,8 @@ controls:
 	  "$(PY) tools/check_iverilog_generate_case_string.py --inject NO_IVERILOG --expect refused" \
 	  "$(PY) tools/check_iverilog_generate_case_string.py --inject BROKEN_REPRO --expect refused" \
 	  "$(PY) tools/check_iverilog_generate_case_string.py --inject GARBAGE --expect refused" \
-	  "$(PY) tools/bd_pitch_predeclaration_mutants.py"
+	  "$(PY) tools/bd_pitch_predeclaration_mutants.py" \
+	  "$(PY) tools/balance_line_shape_refusal_mutants.py"
 
 test:
 	@$(PY) -m pytest model/ spec/ tools/ fpga/ pnr/ rtl-sketch/test_verify_ctl_blindness.py rtl-sketch/test_verify_drums.py rtl-sketch/test_synth_count.py -q
