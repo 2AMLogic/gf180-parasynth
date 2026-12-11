@@ -473,6 +473,145 @@ class TestTheTwoShapesTheWindowMissed:
         """)] == [scan_mod.WHY_NAME]
 
 
+# -------------------------- a comparison against what the path assigned (#2315)
+def _compare_source(condition: str, value: int, form: str = "if") -> str:
+    """A refusal that prints, assigns `code`, and exits through ONE comparison
+    of `code` against a module int, in the two forms the real tree reaches
+    that comparison (tools/cymbal_vca_clip.py:1211 `if status != PASS:` and
+    tools/mono_artifact_probe.py:858 `rc = ... if why is not None else ...`,
+    origin/main @ edb777a5).  The true arm exits 1, a hit; the false arm exits
+    0, which the scan reports as UNREAD (WHY_ZERO): each arm has its own
+    reading, so which one was taken is read off the result, never inferred
+    from the absence of a crash.  The template is dedented BEFORE the tail is
+    substituted, so the tail's lines carry their final indentation."""
+    tail = {
+        "if": "if {condition}:\n        return 1\n    return 0",
+        "conditional expression": "rc = 1 if {condition} else 0\n    return rc",
+    }[form]
+    return textwrap.dedent("""
+        class Refused(Exception):
+            pass
+
+        REFUSED = 2
+
+        def main(exc):
+            try:
+                if exc:
+                    raise Refused("box preconditions failed")
+                x = 0
+            except Refused as e:
+                print(f"REFUSED: {{e}}")
+                code = {value}
+            {tail}
+    """).format(value=value, tail=tail.format(condition=condition))
+
+
+# (operator, what the path assigned `code`, whether the comparison is true):
+# Python's own comparison of two ints.  `is` / `is not` are identity in the
+# interpreter, which for the small ints here is the same answer -- run for
+# real in test_the_interpreter_takes_the_same_arm, where the scan rests on it.
+COMPARE_CASES = [("==", 2, True), ("==", 1, False),
+                 ("!=", 2, False), ("!=", 1, True),
+                 ("is", 2, True), ("is", 1, False),
+                 ("is not", 2, False), ("is not", 1, True)]
+
+
+class TestAComparisonAgainstWhatThePathAssigned:
+    """The one-comparator `ast.Compare` branch of `_eval` -- `code == 2` read
+    against what the refusal's path assigned.
+
+    WRONG BEFORE IT WAS RIGHT (#2315).  That branch named its nodes
+    `ast.Equal` / `ast.NotEqual`, which are not `ast` names (`ast.Eq` /
+    `ast.NotEq` are), and all 96 planted controls in this file were green
+    over it because not one of them compared anything: the first comparison
+    the real tree handed `_eval` raised AttributeError, which only the five
+    TestTheRealTree tests reach -- and this file is not in `make
+    verify-fast`, the batch CI's m5a-fast job runs (728cf010), so the red
+    reached nobody until `make verify` on the build box.  So the arm TAKEN is
+    asserted here -- true arm, a hit at 1; false arm, UNREAD (WHY_ZERO) --
+    and a comparison the scan does not read is asserted UNREAD, never
+    guessed."""
+
+    @pytest.mark.parametrize("form", ["if", "conditional expression"])
+    @pytest.mark.parametrize("op, value, true_arm", COMPARE_CASES)
+    def test_the_arm_taken_is_the_comparison(self, form, op, value, true_arm):
+        src = _compare_source(f"code {op} REFUSED", value, form)
+        h, u = hits(src), unread(src)
+        if true_arm:
+            assert [(x["shape"], x["status"], x["func"], x["line"]) for x in h] == [
+                ("print-exit", 1, "main", 13)]
+            assert u == []
+        else:
+            assert h == [] and [x["why"] for x in u] == [scan_mod.WHY_ZERO]
+
+    @pytest.mark.parametrize("op, value, true_arm", COMPARE_CASES)
+    def test_the_interpreter_takes_the_same_arm(self, op, value, true_arm):
+        """COMPARE_CASES is the interpreter's answer, run for real: the planted
+        function under `sys.exit(main(True))`.  For `==` / `!=` that is the
+        language.  For `is` / `is not` it is identity, which for ints this
+        small is the same object in CPython -- the one fact the scan's reading
+        of `is` by VALUE rests on, asserted where it is used rather than
+        carried."""
+        src = ("import sys\n" + _compare_source(f"code {op} REFUSED", value)
+               + "sys.exit(main(True))\n")
+        r = subprocess.run([sys.executable, "-c", src], capture_output=True, text=True, check=False)
+        # the precondition of an exit-status oracle: an uncaught exception
+        # also exits 1, which would read as the true arm
+        assert r.stdout.strip() == "REFUSED: box preconditions failed"
+        assert "Traceback" not in r.stderr
+        assert r.returncode == (1 if true_arm else 0)
+
+    @pytest.mark.parametrize("condition", ['code == "REFUSED"',      # an operand that is no int
+                                           "code < REFUSED",         # an operator the scan does not read
+                                           "0 <= code <= 2",         # two comparators
+                                           "code in (1, 2)"])
+    def test_a_comparison_it_does_not_read_is_unread_never_guessed(self, condition):
+        assert hits(_compare_source(condition, 2)) == []
+        assert [x["why"] for x in unread(_compare_source(condition, 2))] == [scan_mod.WHY_FLAG]
+
+    def test_the_cymbal_vca_clip_shape__a_name_the_path_did_not_assign(self):
+        """tools/cymbal_vca_clip.py:1204-1212 on origin/main @ edb777a5, the
+        first comparison the real tree handed `_eval`: `status` is `check()`'s,
+        which the scan cannot read, so `status != PASS` is UNREAD (WHY_FLAG)
+        and the `return status` behind it is nobody's hit."""
+        src = """
+            from exit_contract import FAIL, PASS, REFUSED
+
+            def main(skip):
+                if not skip:
+                    ok, lines, status = check()
+                    print("\\n".join(lines))
+                    if status == REFUSED:
+                        print("\\nREFUSED: this instrument's own controls have no verdict")
+                    elif status == FAIL:
+                        print("\\nFAIL: this instrument's own controls do not pass")
+                    if status != PASS:
+                        return status
+                    print()
+        """
+        assert hits(src) == [] and [u["why"] for u in unread(src)] == [scan_mod.WHY_FLAG]
+
+    def test_the_mono_artifact_probe_shape__a_conditional_expression_on_a_call(self):
+        """tools/mono_artifact_probe.py:855-858 on origin/main @ edb777a5, the
+        second: `rc` is a conditional expression whose test reads `why`, a
+        call's result, so `return rc` resolves to no int (WHY_NAME)."""
+        src = """
+            import exit_contract
+
+            def main(a):
+                try:
+                    res = measure_point(a)
+                    why = _output_refusal(res)
+                    if why is not None:
+                        print(f"REFUSED: {a} note: output stage refused: {why}")
+                    rc = exit_contract.REFUSED if why is not None else (0 if res["verdict"] == "MEASURED" else 1)
+                except OSError:
+                    rc = 1
+                return rc
+        """
+        assert hits(src) == [] and [u["why"] for u in unread(src)] == [scan_mod.WHY_NAME]
+
+
 # ------------------------------------------------------- what stays UNREAD
 class TestUnreadIsReportedNotGuessed:
     def test_a_break_or_continue_redirects_the_flow(self):
