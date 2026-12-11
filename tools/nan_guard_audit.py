@@ -12,7 +12,8 @@ stop it? (#134)
     python3 tools/nan_guard_audit.py --aggregates  # every builtin max()/min() with a
                                                   # non-literal argument and its verdict
                                                   # (#2014); --ref reads another tree
-    python3 tools/nan_guard_audit.py --aggregates --check  # exit 1 on an untriaged or stale site
+    python3 tools/nan_guard_audit.py --aggregates --check  # exit 1 on an untriaged or stale site,
+                                                  # or a REACHABLE verdict citing no control
 
 WHY THIS EXISTS
 
@@ -852,10 +853,14 @@ def _key_text(key: tuple) -> str:
 
 
 def triage_gaps(sites: list, root: pathlib.Path = ROOT, table: dict | None = None,
-                table_name: str = "SITE_VERDICTS", what: str = "comparison") -> list[str]:
+                table_name: str = "SITE_VERDICTS", what: str = "comparison",
+                require_control: bool = False) -> list[str]:
     """`--sites --check`'s entire content, and `--aggregates --check`'s: what a
     verdict table gets wrong about the tree. An empty list is the all-clear;
-    anything else is a gap with its fix."""
+    anything else is a gap with its fix. `require_control` is for a table that
+    has no open REACHABLE verdict: there a REACHABLE entry citing no control is
+    a gap whatever its `why` says, because with no control there is nothing
+    here that goes red when the repair's test is renamed or deleted (#2218)."""
     table = SITE_VERDICTS if table is None else table
     gaps = []
     live = {s.key for s in sites if s.in_scope}
@@ -873,6 +878,11 @@ def triage_gaps(sites: list, root: pathlib.Path = ROOT, table: dict | None = Non
         if verdict not in VERDICTS:
             gaps.append(f"BAD-VERDICT {verdict!r} (not one of {VERDICTS}): {key}")
         if control is None:
+            if require_control and verdict == REACHABLE:
+                gaps.append(f"CONTROL-UNCITED {key}: a REACHABLE verdict in {table_name} "
+                            "must cite its injected-NaN control, "
+                            "control='tools/test_x.py::test_...'; one with no control is "
+                            "outside the CONTROL-MISSING check")
             continue
         f, _, name = control.partition("::")
         p = root / f
@@ -1134,9 +1144,15 @@ def aggregate_sites(sources: dict[str, str],
 #: dropped. A `file:line` cites the tree the verdict was written against --
 #: origin/main as above -- and this branch's two guards come after it, shifting
 #: the lines from cymbal_band_balance.py:736 and cymbal_tone_render.py:292 down.
+#: The five REACHABLE entries that were open on that tree were re-read against
+#: origin/main @ c4fd3043, 2026-11-29 (#2218), and their `file:line` cite it.
 #:
-#:   12 REACHABLE, 10 keys     7 repaired here behind two refusals, 2 with a
-#:                             repair in flight on #1928, 3 filed as #2081
+#:   12 REACHABLE, 10 keys     all 12 repaired, each behind a refusal with an
+#:                             injected-NaN control: 7 in #2014 / PR #2090, 2 in
+#:                             #1928 / PR #2017, 3 in #2081 / PR #2115; none in
+#:                             flight, none open, so every REACHABLE verdict
+#:                             cites a control, and `--aggregates --check`
+#:                             refuses one that does not
 #:   45 UNREACHABLE, 39 keys   an integer, a literal beside a first-position
 #:                             value, a token grammar with no nan spelling, a
 #:                             guard that raises first, or a value nothing reads
@@ -1189,31 +1205,46 @@ AGGREGATE_VERDICTS: dict[tuple, tuple] = {
            ("the worst over the DECAY columns of the `d_hml` entry's own result; same reader, same "
             "repair. `h-minus-l-tracks-808` is the property that reads it."),
            control='tools/test_cymbal_tone_render.py::test_the_record_reader_refuses_a_non_finite_cell_naming_the_setting_and_field'),
-    # --- REACHABLE, repair already on another branch
+    # --- REACHABLE, repaired by #1928 (PR #2017): rule-bind's gate refuses first
     ('tools/cymbal_band_balance.py', 'max', 'properties', 'max(abs(v["gap_db"]) for v in g.values())'):
         _v(REACHABLE,
-           ("rule-bind's `biggest`. Repair in flight: #1928 (PR #2017), which asserts both routes' "
-            "`gap_db` and `bound_db` finite before these two calls.")),
+           ("rule-bind's `biggest`. Repaired by #1928 (PR #2017): `properties()` asserts every "
+            "band's schematic-route `gap_db` and figure-route `bound_db` a finite number and "
+            "raises `Refused` naming the route, band and field before these two calls "
+            "(cymbal_band_balance.py:971-979; `is_finite_number` imported at L103). A NaN in "
+            "`decay` or `short` was dropped, and the short band's 39.8 dB gap left the claim."),
+           control='tools/test_cymbal_band_balance.py::test_rule_bind_refuses_a_non_finite_gap_even_from_a_bypassed_gap_db'),
     ('tools/cymbal_band_balance.py', 'max', 'properties', 'max(v["bound_db"] for v in figg.values())'):
         _v(REACHABLE,
-           ("rule-bind's `widest`. Repair in flight: #1928 (PR #2017), which measured a non-finite "
-            "figure-route bound turning this from 21.3 dB into 14.7 dB and asserts both fields before "
-            "these two calls.")),
-    # --- REACHABLE, filed as one follow-up
+           ("rule-bind's `widest`. Same gate (cymbal_band_balance.py:971-979): #1928 measured a "
+            "non-finite figure-route bound turning this from 21.3 dB into 14.7 dB. The control "
+            "mocks the figure term directly, so `figure_tone_term()`'s own guard (L387) is not "
+            "what refuses."),
+           control='tools/test_cymbal_band_balance.py::test_rule_bind_refuses_a_non_finite_figure_bound_even_from_a_bypassed_term'),
+    # --- REACHABLE, repaired by #2081 (PR #2115): the reader refuses before anything aggregates
     ('tools/check_m1a_selection.py', 'max', 'check', 'max(pairs, key=lambda p: abs(p[0] - p[1]))'):
         _v(REACHABLE,
-           ("`pairs` is the record's `diagnostics.events[*].attack_10_90_ms.{model,reference}`, a "
-            "json.loads that refuses decode errors only -- the reader #2019 marked for this same "
-            "function (L149). A NaN key is never the greatest, so that event stops being 'its own "
-            "worst event'. Filed with the follow-up, #2081.")),
+           ("`pairs` is the record's `diagnostics.events[*].attack_10_90_ms.{model,reference}`, "
+            "read by `load_json_refused` (check_m1a_selection.py:241), a json.loads that refuses "
+            "decode errors only and so admits a NaN literal. A NaN key is never the greatest, so "
+            "that event stopped being 'its own worst event'. Repaired by #2081 (PR #2115): `check()` "
+            "asserts every event attack a finite number and raises `mf.Refused` naming the field "
+            "before this call (L190-196; `is_finite_number` imported at L34)."),
+           control='tools/test_check_m1a_selection.py::test_a_non_finite_event_attack_is_refused_naming_the_field'),
     ('tools/cymbal_low_tail.py', 'max', 'summarise', 'max(v, key=v.get)'):
         _v(REACHABLE,
-           "the `argmax` half of the entry above; same file, same reader, same follow-up (#2081)."),
+           ("the `argmax` half of the `argmin` entry below; same file, same reader, same repair "
+            "(#2081, PR #2115)."),
+           control='tools/test_cymbal_low_tail.py::test_a_non_finite_rho_is_refused_naming_where_it_sits'),
     ('tools/cymbal_low_tail.py', 'min', 'summarise', 'min(v, key=v.get)'):
         _v(REACHABLE,
-           ("`v` is the result file's `windows.<w>.fischer.<k>.rho.<band>.<depth>`, a json.loads "
-            "(L960) whose `is not None` test (L891) admits a NaN; a NaN key is never the least, so "
-            "`argmin` names another 808. Filed with the follow-up, #2081.")),
+           ("`v` is the result file's `windows.<w>.fischer.<k>.rho.<band>.<depth>`, read by "
+            "`json.loads` (cymbal_low_tail.py:995), which admits a NaN literal, and the `is None` "
+            "test that skips a refused depth (L921) let one through; a NaN key is never the least, "
+            "so `argmin` named another 808. Repaired by #2081 (PR #2115): `summarise()` asserts "
+            "each rho a finite number and raises `Refused` naming the window, 808, band and depth "
+            "before the row is built (L923-925; `is_finite_number` imported at L234)."),
+           control='tools/test_cymbal_low_tail.py::test_a_non_finite_rho_is_refused_naming_where_it_sits'),
     # --- UNREACHABLE: the entry cites the type, the grammar, the guard or the absence of a reader
     ('tools/analyse_m1a_phase_cycle.py', 'max', 'summarise', 'max(binned)'):
         _v(UNDETERMINED,
@@ -1604,9 +1635,13 @@ AGGREGATE_VERDICTS: dict[tuple, tuple] = {
 
 
 def aggregate_gaps(sites: list[Aggregate], root: pathlib.Path = ROOT) -> list[str]:
-    """`--aggregates --check`'s entire content."""
+    """`--aggregates --check`'s entire content. Every REACHABLE verdict in
+    `AGGREGATE_VERDICTS` cites its control: none is open, and a verdict left
+    saying "in flight" after its repair landed kept that control outside the
+    CONTROL-MISSING check (#2218)."""
     return triage_gaps(sites, root, table=AGGREGATE_VERDICTS,
-                       table_name="AGGREGATE_VERDICTS", what="max()/min()")
+                       table_name="AGGREGATE_VERDICTS", what="max()/min()",
+                       require_control=True)
 
 
 def aggregates_main(gate: bool, ref: str | None, root: pathlib.Path = ROOT) -> int:
