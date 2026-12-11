@@ -41,13 +41,22 @@ voices for two different reasons. See "THE PRECONDITION" below: the rule is
 the doubling test, it is what `dc_blocker` REFUSES on, and it is why the
 cymbal's clip length changed from 0.60 s to 2.40 s between records.
 
-`case()` reports four numbers and `main()` refuses unless all four hold:
+`case()` reports four numbers and `main()` refuses unless all six hold -- the
+four, and the two clip-invariance legs of THE PRECONDITION (below):
 
   1. the global T20 of the contaminated signal is INFLATED well past the truth
   2. the >= 20 Hz T20 of the contaminated signal recovers the truth
   3. on a pedestal-free control the two agree (the repair is a no-op there)
   4. on a genuinely 10 % faster decay the >= 20 Hz T20 still REGISTERS it
      -- the repair must not be a gate that cannot fail
+  5. a decay that fits the clip is clip-invariant under a doubled window
+  6. a decay that does NOT fit the clip is rejected by the same test
+
+THE TWO LEGS ARE PEDESTAL-PINNED AND DO NOT FOLLOW `--pedestal-frac`. That
+flag removes `case()`'s premise (controls 1-4); the doubling test is about the
+window, not the pedestal. Each leg records the pedestal it was built at, and
+would read the same at any other: the pedestal is a standing offset, exactly
+bin 0, and the brick wall zeroes it before `t20_ms` reads.
 
 (4) is the control that matters. A preservation gate loosened until the
 candidate passes is not a repair, it is a goalpost; the way to tell the
@@ -227,8 +236,15 @@ def clip_invariance(t20_ms_target: float, clip_s: float = CLIP_S,
                     energy_frac: float = PEDESTAL_ENERGY_FRAC,
                     pedestal_hz: float = PEDESTAL_HZ) -> dict[str, float]:
     """The doubling test on a constructed decay: the banded estimate at
-    `clip_s` and at `2 * clip_s`, and the percentage between them."""
-    out = {"true_t20_ms": t20_ms_target, "clip_s": clip_s}
+    `clip_s` and at `2 * clip_s`, and the percentage between them.
+
+    `pedestal_energy_frac` names the condition the leg was BUILT at, so a
+    record carrying the leg beside a `pedestal_energy_frac` read at another
+    flag value cannot be mistaken for one condition. The leg does not depend
+    on it: the pedestal is a standing offset, exactly bin 0, and the brick
+    wall zeroes it before `t20_ms` reads."""
+    out = {"true_t20_ms": t20_ms_target, "clip_s": clip_s,
+           "pedestal_energy_frac": energy_frac}
     for tag, s in (("short", clip_s), ("long", 2.0 * clip_s)):
         x, _ = with_pedestal(carrier(t20_ms_target, n=int(s * SR)),
                              energy_frac, pedestal_hz)
@@ -245,7 +261,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pedestal-frac", type=float, default=PEDESTAL_ENERGY_FRAC,
                     help="sub-20 Hz share of clip energy; set it to ~0 to "
                          "remove this qualification's own premise and watch "
-                         "it REFUSE rather than report")
+                         "it REFUSE rather than report (case() only: the "
+                         "clip-invariance legs are pedestal-pinned)")
     a = ap.parse_args(argv)
     r = case(energy_frac=a.pedestal_frac)
     print(f"truth (by construction)        T20 = {r['true_t20_ms']:.1f} ms")
@@ -275,8 +292,20 @@ def main(argv: list[str] | None = None) -> int:
     print("  THE PRECONDITION: a decay does not depend on how long you watched.")
     print("  Double the window; an estimate that moves is measuring the window.")
     print()
-    fits = clip_invariance(TRUE_T20_MS)
-    trunc = clip_invariance(TRUNCATED_T20_MS)
+    # PEDESTAL-PINNED, and named here so it is a decision and not a default.
+    # `--pedestal-frac` removes `case()`'s premise (controls 1-4); the doubling
+    # test is about the window, not the pedestal. Threading the flag through
+    # would be a bit-identical no-op -- the pedestal is a standing offset,
+    # exactly bin 0, and the brick wall zeroes it before `t20_ms` reads, see
+    # `test_the_legs_do_not_depend_on_the_pedestal_...` -- while implying the
+    # legs follow it. Each leg records the pedestal it was built at.
+    fits = clip_invariance(TRUE_T20_MS, energy_frac=PEDESTAL_ENERGY_FRAC)
+    trunc = clip_invariance(TRUNCATED_T20_MS, energy_frac=PEDESTAL_ENERGY_FRAC)
+    if a.pedestal_frac != PEDESTAL_ENERGY_FRAC:
+        print(f"    (both legs are read at the pinned "
+              f"{100 * PEDESTAL_ENERGY_FRAC:.1f} % pedestal, not at "
+              "--pedestal-frac: a standing offset is removed by the band limit"
+              " before they read, so they do not move with the flag)")
     print(f"    {'true T20':>10s} {'at 0.60 s':>10s} {'at 1.20 s':>10s} {'move':>9s}")
     for tag, row in (("fits the clip", fits), ("does NOT fit", trunc)):
         print(f"    {row['true_t20_ms']:9.1f} {row['short_t20_ms']:10.1f} "
