@@ -1,4 +1,5 @@
 import hashlib
+import os
 import pathlib
 import re
 import subprocess
@@ -9,6 +10,22 @@ import score_m5a_i2s as scorer
 from score_m5a_i2s import validate_integration_report
 
 _HASH = "a" * 64
+VERIFIED_LINE = "path verified from SPI pins through the production voice and I2S pins"
+
+
+def _committed_files_containing(root: pathlib.Path, *match: str) -> list[str]:
+    """Every tracked file under docs/ and fpga/reports holding `match`, each
+    by its real name.  NUL-delimited (#2250): without `-z`, `git grep -l`
+    prints a path with a space as it is and C-quotes one with a quote, a tab,
+    a newline or a non-ASCII byte, and `str.split()` returned `docs/a` and
+    `b.py` for `docs/a b.py` -- the run left the set, two names that are not
+    files took its place, and `read_text` raised on the first of them.  A
+    reader that is wrong only on a name the tree does not hold today passes
+    every test written against the tree;
+    `tools/test_git_path_lists_diff_grep.py` builds one."""
+    raw = subprocess.run(["git", "grep", "-lz", *match, "--", "docs", "fpga/reports"],
+                         cwd=root, capture_output=True, check=True).stdout
+    return [os.fsdecode(rel) for rel in raw.split(b"\0") if rel]
 
 
 def _report(detail="27.2 s phrase and complete release", config="selected 2x saw + causal 2x filter candidate"):
@@ -176,9 +193,7 @@ def test_every_committed_m5a_run_that_binds_a_wav_still_passes_with_its_own_dige
     what this scorer reads. Mutation controls are not clean runs and are
     excluded rather than expected to pass."""
     root = pathlib.Path(scorer.ROOT)
-    verified = "path verified from SPI pins through the production voice and I2S pins"
-    listed = subprocess.run(["git", "grep", "-lF", verified, "--", "docs", "fpga/reports"],
-                            cwd=root, capture_output=True, text=True, check=True).stdout.split()
+    listed = _committed_files_containing(root, "-F", VERIFIED_LINE)
     bound = []
     for rel in listed:
         text = (root / rel).read_text()
