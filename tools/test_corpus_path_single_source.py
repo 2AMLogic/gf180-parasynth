@@ -110,6 +110,11 @@ CORPUS_ENV_TEST_FILES = {
     pathlib.PurePosixPath("tools/test_estimator_defects_refusal.py"): frozenset({"_probe"}),
     pathlib.PurePosixPath("tools/test_probe_tom_numerator_refusal.py"): frozenset({"_probe"}),
     pathlib.PurePosixPath("tools/test_audio_distance_floor_refusal.py"): frozenset({"_corpus_env"}),
+    # #1887: _cli scrubs both variables from the parent environment and sets
+    # them on the CHILD's, so the child's run_case.configured_refs() (evaluated
+    # as the --refs default even when --refs is passed) cannot raise on a
+    # disagreeing inherited pair. Resolution stays in the child.
+    pathlib.PurePosixPath("tools/test_clap_final_strike_reference_boundary.py"): frozenset({"_cli"}),
     # #1892: cymbal_mid's non-finite-audio refusal controls drive the tool as a
     # subprocess and set the corpus location on the CHILD's environment, same
     # shape as `_corpus_env` above. `_env` only; any other read still trips.
