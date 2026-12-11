@@ -57,7 +57,8 @@ sibling rows that take that path (#1898-#1908) have a different question --
 there `_stage_diagnostics` (mono_m5a_score.py:219) calls the same estimator on
 four stage vectors with no pitch gate in front of it.
 
-WRONG-THEN-RIGHT (2, both a prediction from reading that the run corrected):
+WRONG-THEN-RIGHT (3: two predictions from reading that the run corrected, and
+one description of the rows' inputs that review corrected):
 
   1. The issue suggests "a segment with a pitch lock but no dominant
      fundamental" as a route. There is none: the dominance check at :2389 runs
@@ -67,6 +68,14 @@ WRONG-THEN-RIGHT (2, both a prediction from reading that the run corrected):
      partial absent on one side is compared against that side's measured floor
      and counts as measured (mono_m5a_score.py:135-143). The rows pin the words
      the run printed.
+  3. Not a verdict, the inputs (#2068). Four rows were built "at the note"
+     from a 6.5 s switch that sat after both saw events, which put the wrong
+     note under two of the four events; and the second-event row zeroed its
+     window in the whole phrase with segment-relative indices. The first event
+     is the only one any of the four reaches, and the rows pin the words it
+     refuses with, so no verdict moved when the four were rebuilt at that note
+     alone. The `pulse` row is what pins the offset: the old cut zeroes `saw`
+     MIDI 84 instead, and the second-event row alone cannot see it.
 """
 from __future__ import annotations
 
@@ -120,6 +129,7 @@ _CHILD_PATHS = "sys.path[:0] = %r\n" % [str(ROOT / p) for p in ("model", "tools"
 class Event(NamedTuple):
     wave: str
     segment_samples: int
+    offset_samples: int      # where the segment starts in the whole phrase
     a: int                   # first sample of the window, in its segment
     b: int                   # one past the last
     note_hz: float
@@ -128,16 +138,28 @@ class Event(NamedTuple):
     def n(self) -> int:
         return self.b - self.a
 
+    @property
+    def abs_a(self) -> int:
+        """`a` in the whole phrase: what to slice a whole-file PCM with."""
+        return self.offset_samples + self.a
+
+    @property
+    def abs_b(self) -> int:
+        return self.offset_samples + self.b
+
 
 def _events(case_id: str) -> list[Event]:
     """Every note event of a frozen manifest with the window `measure` gives
-    the estimator, computed the way `measure` computes it."""
+    the estimator, computed the way `measure` computes it: the segment is cut
+    out of the phrase by `offset_samples` (mono_m5a_score.py:438) and the
+    window out of the segment (:456). `a`/`b` are in the segment; `abs_a`/
+    `abs_b` are the same window in the whole phrase."""
     manifest = json.loads(m5a.MANIFESTS[case_id].read_text())
     events = []
     for seg in manifest["timeline"]["segments"]:
         for ev in seg["midi_events"]:
             on, off = float(ev["on_s"]), float(ev["on_s"]) + float(ev["gate_s"])
-            events.append(Event(seg["wave"], int(seg["samples"]),
+            events.append(Event(seg["wave"], int(seg["samples"]), int(seg["offset_samples"]),
                                 int((on + WINDOW_AFTER_ON_S) * SR),
                                 int((off - WINDOW_BEFORE_OFF_S) * SR),
                                 m5a.vf.note_hz(int(ev["note"]))))
@@ -159,6 +181,34 @@ def test_every_frozen_window_holds_the_periods_harmonic_signature_requires(case_
         # by at most MAX_TRIM_SAMPLES: the reference's window must stay whole,
         # or the count above is the candidate's and not the reference's
         assert e.b + MAX_TRIM_SAMPLES <= e.segment_samples, e
+
+
+@pytest.mark.parametrize("case_id", sorted(m5a.MANIFESTS))
+def test_event_windows_carry_their_segments_offset_into_whole_file_time(case_id):
+    """`a`/`b` are in the segment, as `measure` cuts them
+    (mono_m5a_score.py:438 then :456); `abs_a`/`abs_b` are the same window in
+    the whole phrase, the indices to zero in a whole-file PCM (#2068: the
+    second-event row cut with `a`/`b`, right only because `saw` starts the
+    phrase, at offset 0). Every event is checked against the manifest, read
+    here with stdlib json, so an offset dropped from `Event` or ignored by
+    `abs_a` is red at the first `pulse` event."""
+    manifest = json.loads(m5a.MANIFESTS[case_id].read_text())
+    expected = [(seg["wave"], int(seg["offset_samples"]), ev)
+                for seg in manifest["timeline"]["segments"] for ev in seg["midi_events"]]
+    events = _events(case_id)
+    assert len(events) == len(expected) >= 4
+    for e, (wave, offset, ev) in zip(events, expected, strict=True):
+        on, off = float(ev["on_s"]), float(ev["on_s"]) + float(ev["gate_s"])
+        a, b = int((on + WINDOW_AFTER_ON_S) * SR), int((off - WINDOW_BEFORE_OFF_S) * SR)
+        assert (e.wave, e.a, e.b) == (wave, a, b), "segment-relative window: " + repr(e)
+        assert e.offset_samples == offset, e
+        assert (e.abs_a, e.abs_b) == (offset + a, offset + b), "whole-phrase window: " + repr(e)
+        assert e.abs_b - e.abs_a == e.n > 0, e
+    saw = [e for e in events if e.wave == "saw"]
+    pulse = [e for e in events if e.wave == "pulse"]
+    assert saw and pulse, [e.wave for e in events]
+    assert all(e.offset_samples == 0 for e in saw)
+    assert all(e.offset_samples > 0 for e in pulse)
 
 
 # ---------------------------------------------------------------------------
@@ -252,27 +302,25 @@ def _write(tmp_path: pathlib.Path, name: str, samples: np.ndarray) -> pathlib.Pa
     return path
 
 
-def _per_note(make) -> np.ndarray:
-    """`make(freq, t)` evaluated for the first saw event's note over the first
-    half of the record and for the second event's note over the rest."""
-    t = _time()
-    return np.where(t < SWITCH_S, make(NOTE[84], t), make(NOTE[96], t))
-
-
-def _committed_with_second_event_silenced(tmp_path: pathlib.Path, name: str) -> pathlib.Path:
-    """The committed passing run with the second saw event's window zeroed:
-    the first event passes everything, so the pitch gate that stops this input
-    is the gate at the second event, not an earlier refusal."""
-    sr, pcm = wavfile.read(str(COMMITTED_WAV))
-    assert sr == SR and pcm.dtype == np.int16
-    pcm = pcm.copy()
-    second = _events("M5A")[1]
-    pcm[second.a:second.b] = 0
-    assert not np.any(pcm[second.a:second.b]), SEAM_FAILED + ": the event is not silent now"
-    assert np.any(pcm), SEAM_FAILED + ": the whole phrase is silent now"
-    path = tmp_path / f"{name}.wav"
-    wavfile.write(str(path), SR, pcm)
-    return path
+def _committed_with_event_silenced(index: int):
+    """`build(tmp_path, name)`: the committed passing run with the window of
+    event `index` of the M5A manifest zeroed. Every event before it passes
+    everything, so the pitch gate that stops the input is the gate at that
+    event, not an earlier refusal. The window is cut from the whole phrase by
+    `abs_a`/`abs_b`: the segment-relative `a`/`b` are right only for `saw`,
+    which starts the phrase (#2068)."""
+    def build(tmp_path: pathlib.Path, name: str) -> pathlib.Path:
+        sr, pcm = wavfile.read(str(COMMITTED_WAV))
+        assert sr == SR and pcm.dtype == np.int16
+        pcm = pcm.copy()
+        event = _events("M5A")[index]
+        pcm[event.abs_a:event.abs_b] = 0
+        assert not np.any(pcm[event.abs_a:event.abs_b]), SEAM_FAILED + ": the event is not silent now"
+        assert np.any(pcm), SEAM_FAILED + ": the whole phrase is silent now"
+        path = tmp_path / f"{name}.wav"
+        wavfile.write(str(path), SR, pcm)
+        return path
+    return build
 
 
 def _sine(freq: float, t: np.ndarray) -> np.ndarray:
@@ -286,9 +334,12 @@ class Row(NamedTuple):
     reaches_site: bool            # True when the input gets past the pitch gate
 
 
-#: between the saw segment's two events (0.1-0.7 s and 5.7-6.3 s)
-SWITCH_S = 6.5
-NOTE = {note: m5a.vf.note_hz(note) for note in (84, 96)}
+#: The first saw event's note (MIDI 84, 0.1-0.7 s). `measure` reads the events
+#: in order and stops at the first that refuses, so each row below built at
+#: this note is measured at that event alone; what it would put in a later
+#: event is never read (#2068: they switched notes at 6.5 s, after both saw
+#: events, on a comment that said between them).
+FIRST_NOTE_HZ = _events("M5A")[0].note_hz
 
 CANDIDATES = (
     Row("digital_silence",
@@ -297,19 +348,19 @@ CANDIDATES = (
     # the weakest and the loudest signals that still lock the pitch: both
     # reach the estimator, which answers
     Row("one_lsb_square_at_the_note",
-        lambda d, n: _write(d, n, _per_note(lambda f, t: np.sign(_sine(f, t)) / 32768)),
+        lambda d, n: _write(d, n, np.sign(_sine(FIRST_NOTE_HZ, _time())) / 32768),
         ("envelope estimator refused",), True),
     Row("full_scale_square_at_the_note",
-        lambda d, n: _write(d, n, _per_note(lambda f, t: 0.999 * np.sign(_sine(f, t)))),
+        lambda d, n: _write(d, n, 0.999 * np.sign(_sine(FIRST_NOTE_HZ, _time()))),
         ("envelope estimator refused",), True),
     Row("dc_at_full_scale",
         lambda d, n: _write(d, n, np.full(_length(), 0.999)),
         ("MIDI 84 pitch refused:",), False),
     Row("an_octave_down",
-        lambda d, n: _write(d, n, _per_note(lambda f, t: 0.9 * _sine(f / 2, t))),
+        lambda d, n: _write(d, n, 0.9 * _sine(FIRST_NOTE_HZ / 2, _time())),
         ("MIDI 84 pitch refused:",), False),
     Row("sixty_cents_sharp",
-        lambda d, n: _write(d, n, _per_note(lambda f, t: 0.9 * _sine(f * 2 ** (60 / 1200), t))),
+        lambda d, n: _write(d, n, 0.9 * _sine(FIRST_NOTE_HZ * 2 ** (60 / 1200), _time())),
         ("MIDI 84 pitch refused:", "within 50 cents"), False),
     Row("white_noise",
         lambda d, n: _write(d, n, np.random.default_rng(1923).uniform(-1, 1, _length())),
@@ -318,8 +369,13 @@ CANDIDATES = (
         lambda d, n: _write(d, n, np.where(np.arange(_length()) % 2 == 0, 0.999, -0.999)),
         ("MIDI 84 pitch refused:",), False),
     Row("committed_run_second_event_silenced",
-        _committed_with_second_event_silenced,
+        _committed_with_event_silenced(1),
         ("MIDI 96 pitch refused: silent",), True),
+    # the same cut on the first event of the segment that does not start the
+    # phrase: only its `offset_samples` puts the zeros under `pulse` MIDI 84
+    Row("committed_run_first_pulse_event_silenced",
+        _committed_with_event_silenced(2),
+        ("pulse MIDI 84 pitch refused: silent",), True),
 )
 
 
