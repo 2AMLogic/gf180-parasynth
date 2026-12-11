@@ -76,6 +76,7 @@ for _p in ("fpga", "rtl-sketch", "model"):
 
 import uart_host as uh                              # noqa: E402
 import verify_synth_top as top                      # noqa: E402
+import build_arty                                   # noqa: E402
 from build_arty import roms                         # noqa: E402
 import record_compare as rc                         # noqa: E402
 _REFUSAL_TOOLS = str(ROOT / "tools")
@@ -95,10 +96,10 @@ VERDICTS = ("PASS", "FAIL")
 def config_defines() -> list:
     """The voice defines of CONFIG: the published R1 configuration by default;
     rtl-sketch/verify_deadline.py sets PULSE2X for the R2 candidate's UART
-    run (with_config below). The model is built from the same CONFIG."""
-    return (["VOICE_OSC_2X"] if CONFIG["OSC2X"] else []) \
-        + (["VOICE_FILTER_2X"] if CONFIG["FILTER2X"] else []) \
-        + (["VOICE_PULSE_2X"] if CONFIG["PULSE2X"] else [])
+    run (with_config below). The model is built from the same CONFIG, and the
+    defines are fpga/build_arty.py's, so the bench cannot compile another
+    configuration than the one it builds."""
+    return build_arty.config_defines(CONFIG)
 
 
 def config_model(stm_mod):
@@ -567,20 +568,49 @@ def simulate_replay(prefix, outdir, inject=None, tail_frames=None,
                 "defines": defines, "model_tail": model_tail, "reused": True,
                 "reuse": {"asked": asked, "reused": True, "why": "identical run on disk"},
                 "identity": identity}
+    run = _compile_and_run(srcs, defines, cmd_path, outdir, tail_frames,
+                           timeout_s=timeout_s, stale=[id_path])   # a failed run leaves no identity
+    if run is None:
+        return None
+    report, files = run
+    outputs = {k: _sha(f) for k, f in files.items()}
+    outputs["transcript"] = _sha(outdir / "transcript.txt")
+    id_path.write_text(json.dumps({"identity": identity, "outputs": outputs},
+                                  indent=1) + "\n")
+    return {"outdir": outdir, "items": items, "bodies": [items],
+            "planned": planned_segments, "reset_frames": [],
+            "report": report, "files": files,
+            "scenario": "replay", "inject": inject,
+            "defines": defines, "model_tail": model_tail, "reused": False,
+            "reuse": {"asked": asked, "reused": False, "why": why_simulated},
+            "identity": identity}
+
+
+def _compile_and_run(srcs, defines, cmd_path, outdir, tail_frames, *, timeout_s=3600, stale=()):
+    """iverilog, then vvp, the wrapper bench: the one compile-and-run behind
+    simulate_replay and simulate. Returns (report, files), or None after saying
+    why. cwd is rtl-sketch: the core's $readmemh ROM paths resolve from there,
+    exactly as verify_synth_top.simulate runs it -- from anywhere else the ROMs
+    silently load as X and every downstream sample is X. The uart_{i2s,wrs,
+    txd,samp}.txt of an earlier run, and `stale`, are removed once the compile
+    succeeds and before vvp runs; a vvp that exits 0 without writing all four
+    is a failed run, not a run."""
+    iverilog, vvp = top.tool("iverilog"), top.tool("vvp")
     if not iverilog or not vvp:
         print("verify_uart_bridge: REFUSED -- iverilog/vvp not on PATH")
         return None
+    outdir = Path(outdir)
     exe = outdir / "tb_uart_bx.vvp"
-    compile_cmd = [iverilog, "-g2012", "-o", str(exe)] + [f"-D{d}" for d in defines] + srcs
-    r = subprocess.run(compile_cmd, capture_output=True, text=True)
+    files = {k: str(outdir / f"uart_{k}.txt") for k in ("i2s", "wrs", "txd", "samp")}
+    r = subprocess.run([iverilog, "-g2012", "-o", str(exe)] + [f"-D{d}" for d in defines]
+                       + srcs, capture_output=True, text=True)
     if r.returncode != 0:
         print("verify_uart_bridge: compile failed:\n" + r.stdout + r.stderr)
         return None
-    id_path.unlink(missing_ok=True)       # a failed run leaves no identity
+    for f in (*files.values(), *stale):
+        Path(f).unlink(missing_ok=True)
     run_cmd = [vvp, "-n", str(exe), f"+uart={cmd_path}",
-               f"+i2s={files['i2s']}", f"+wrs={files['wrs']}",
-               f"+txd={files['txd']}", f"+samp={files['samp']}",
-               f"+frames={tail_frames}"]
+               *[f"+{k}={f}" for k, f in files.items()], f"+frames={tail_frames}"]
     try:
         r = subprocess.run(run_cmd, capture_output=True, text=True, timeout=timeout_s,
                            cwd=str(ROOT / "rtl-sketch"))
@@ -592,17 +622,11 @@ def simulate_replay(prefix, outdir, inject=None, tail_frames=None,
     if r.returncode != 0:
         print("verify_uart_bridge: vvp failed:\n" + r.stdout + r.stderr)
         return None
-    outputs = {k: _sha(f) for k, f in files.items() if Path(f).exists()}
-    outputs["transcript"] = _sha(outdir / "transcript.txt")
-    id_path.write_text(json.dumps({"identity": identity, "outputs": outputs},
-                                  indent=1) + "\n")
-    return {"outdir": outdir, "items": items, "bodies": [items],
-            "planned": planned_segments, "reset_frames": [],
-            "report": report, "files": files,
-            "scenario": "replay", "inject": inject,
-            "defines": defines, "model_tail": model_tail, "reused": False,
-            "reuse": {"asked": asked, "reused": False, "why": why_simulated},
-            "identity": identity}
+    missing = [Path(f).name for f in files.values() if not Path(f).exists()]
+    if missing:
+        print(f"verify_uart_bridge: vvp exited 0 without writing {', '.join(missing)}")
+        return None
+    return report, files
 
 
 def simulate(scenario, inject, outdir, *, rtl_wrapper=WRAPPER, uart_hier=True):
@@ -639,35 +663,10 @@ def simulate(scenario, inject, outdir, *, rtl_wrapper=WRAPPER, uart_hier=True):
         defines.append(f"INJECT_BUG_{inject}")
     if uart_hier:
         defines.append("UART_HIER")
-    iverilog, vvp = top.tool("iverilog"), top.tool("vvp")
-    if not iverilog or not vvp:
-        print("verify_uart_bridge: REFUSED -- iverilog/vvp not on PATH")
+    run = _compile_and_run(srcs, defines, cmd_path, outdir, tail_frames)
+    if run is None:
         return None
-    exe = outdir / "tb_uart_bx.vvp"
-    compile_cmd = [iverilog, "-g2012", "-o", str(exe)] + [f"-D{d}" for d in defines] + srcs
-    r = subprocess.run(compile_cmd, capture_output=True, text=True)
-    if r.returncode != 0:
-        print("verify_uart_bridge: compile failed:\n" + r.stdout + r.stderr)
-        return None
-    files = {k: str(outdir / f"uart_{k}.txt") for k in ("i2s", "wrs", "txd", "samp")}
-    run_cmd = [vvp, "-n", str(exe), f"+uart={cmd_path}",
-               f"+i2s={files['i2s']}", f"+wrs={files['wrs']}",
-               f"+txd={files['txd']}", f"+samp={files['samp']}",
-               f"+frames={tail_frames}"]
-    try:
-        # cwd = rtl-sketch: the core's $readmemh ROM paths resolve from there,
-        # exactly as verify_synth_top.simulate runs it. From anywhere else the
-        # ROMs silently load as X and every downstream sample is X.
-        r = subprocess.run(run_cmd, capture_output=True, text=True, timeout=3600,
-                           cwd=str(ROOT / "rtl-sketch"))
-    except subprocess.TimeoutExpired:
-        print("verify_uart_bridge: simulation timed out")
-        return None
-    report = [l for l in r.stdout.splitlines() if l.startswith("tb_uart_bx")]
-    (outdir / "transcript.txt").write_text("\n".join(report) + "\n")
-    if r.returncode != 0:
-        print("verify_uart_bridge: vvp failed:\n" + r.stdout + r.stderr)
-        return None
+    report, files = run
     return {"outdir": outdir, "items": items, "bodies": bodies,
             "planned": planned_segments, "reset_frames": reset_frames,
             "report": report, "files": files, "scenario": scenario,
@@ -960,18 +959,12 @@ def analyze(run):
             detail.append(f"release tail peak {tail_peak} LSB: the envelope "
                           f"did not decay to its floor; the floor claim is unmet")
 
-    clean = (comp["writes_bad"] == 0 and comp["frame_pred_bad"] == 0
-             and comp["frame_no_pred"] == 0 and comp["x_bad"] == 0
-             and comp["wire_mismatch"] == 0 and comp["swap"] == 0
-             and comp["width"] == 0 and comp["core_bad"] == 0
-             and comp["collisions"] == 0 and comp["busy_at_tick"] == 0
-             and comp["overrun"] == 0 and comp["overflow"] == 0
-             and comp["frames_no_sample"] == 0
-             and 0 < comp["worst_strobe_cycle"] < 256
-             and comp["ack_missing"] == 0 and comp["status_bad"] == 0
-             and ok_specific and not comp["i2s_incomplete"])
+    # the bench's verdict IS the gate's contract (fpga/build_arty.py): the same
+    # 15 zero-error counters, bounds and #300 completeness, judged one way
+    problems = build_arty.comparison_problems(comp, require_uart=True)
+    clean = ok_specific and not problems
     if not clean:
-        for d in detail:
+        for d in detail + problems:
             print("    " + d)
     return clean, comp, detail
 
