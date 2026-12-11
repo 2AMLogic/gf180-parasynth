@@ -404,6 +404,18 @@ def _feature_set_pass(a, refs, laws, cache, names, arms, curve_voices, extra, re
     return out
 
 
+_MEAS = "_meas."
+
+
+def _law_measurements(laws: dict) -> dict:
+    """The measurements `fit_laws` took, keyed by what they measured. Each is
+    written `_meas.<name>`, so the prefix is all six characters. Filtering on
+    `_meas` and stripping six admitted `_measXab` as "ab" beside `_meas.ab`,
+    and the later replaced the earlier in the record (#2237). `laws` is a
+    dict, so the strip is injective on what it admits."""
+    return {k[len(_MEAS):]: v for k, v in laws.items() if k.startswith(_MEAS)}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -470,8 +482,8 @@ def main(argv=None) -> int:
     print("\nfitting the control law on FIT_KNOBS =", FIT_KNOBS, "only")
     laws = fit_laws(a.refs, all_sounds=all16)
     for k, v in sorted(laws.items()):
-        if k.startswith("_meas"):
-            print(f"  measured {k[6:]:22s} " +
+        if k.startswith(_MEAS):
+            print(f"  measured {k[len(_MEAS):]:22s} " +
                   "  ".join(f"k={kk}:{vv:.4g}" for kk, vv in zip(FIT_KNOBS, v)))
 
     print(f"\nrendering {len(arms)} arms on {a.jobs} workers...")
@@ -488,7 +500,7 @@ def main(argv=None) -> int:
                    fit_knobs=FIT_KNOBS, test_knobs=TEST_KNOBS, equiv_margin=EQUIV_MARGIN,
                    n_for_margin=n_for_margin(), arm_doc=ARM_DOC, no_knob=nokn,
                    laws={k: repr(v) for k, v in laws.items() if not k.startswith("_")},
-                   law_measurements={k[6:]: v for k, v in laws.items() if k.startswith("_meas")})
+                   law_measurements=_law_measurements(laws))
     for ex in sets:
         _feature_set_pass(a, refs, laws, cache, names_by_set[ex], arms, curve_voices,
                           ex, results)

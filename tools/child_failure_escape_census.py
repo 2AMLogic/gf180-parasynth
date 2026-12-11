@@ -289,6 +289,10 @@ class _Walk:
             raise Refused(f"{refusal_path} does not define class Refused; it is the base of every "
                           f"module's Refused and this census reads it")
         self.mods = [_Mod(p, p.relative_to(root.parent).as_posix()) for p in paths]
+        # keyed by stem, blind: of two modules under root that share one the
+        # later stands here and is taken out again just below, with a notice
+        # that calls into either are not resolved -- so no lookup below reads
+        # a collapsed entry (#2237).
         self.by_stem.update({mod.stem: mod for mod in self.mods})
         shared = {m.stem for m in self.mods if sum(x.stem == m.stem for x in self.mods) > 1}
         for stem in sorted(shared - {REFUSAL_STEM}):
@@ -309,6 +313,11 @@ class _Walk:
                              else [node])
             self._collect(unit, [], roots)
             self.units.append(unit)
+        # keyed by (stem, name). Within a module the names are dict keys and
+        # MODULE_ENTRY is one sentinel, so a uid repeats only across modules
+        # that share a stem -- and those were taken out of by_stem above, so
+        # `function()` never names one and no callee reaches a repeated uid
+        # (#2237).
         self.by_uid = {unit.uid: unit for unit in self.units}
         self.entries = sum(unit.name == MODULE_ENTRY or unit.name == "main" for unit in self.units)
 
@@ -526,6 +535,10 @@ class _Walk:
                 for key in self._keys_of(unit, other) if self._handler_catches(unit, handler, key)}
 
     def _propagate(self):
+        # one escapes table per uid. Units of two modules that share a stem
+        # share one table: both write to it, nothing is dropped, the notice
+        # above says calls into either are not resolved, and a row that gains
+        # the other's classes fails --check as not named (#2237).
         self.escapes = {unit.uid: {} for unit in self.units}
         changed = True
         while changed:
