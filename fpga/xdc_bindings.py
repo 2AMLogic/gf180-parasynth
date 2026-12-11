@@ -109,19 +109,23 @@ def tcl_assertions(xdc_text: str, report_path: str) -> str:
 
 def check_report(report_text: str, xdc_text: str) -> list:
     """Problems with a build's constraint_matches.rpt against the XDC it
-    compiled (empty = every constraint bound exactly its objects)."""
+    compiled (empty = every constraint bound exactly its objects). A count the
+    tool never settled is one problem naming the row, never a bare ValueError."""
     try:
         want = {(n, kind, query_id(rx)): (exp, ar, rx)
                 for n, kind, rx, exp, ar in object_queries(xdc_text)}
+        got, end = {}, None
+        for line in report_text.splitlines():
+            f = line.split("\t")
+            if f[0] == "MATCH" and len(f) == 7:
+                what = f"{REPORT} MATCH row {line!r}"
+                got[(refusal.int_field(f[1], what, Refused), f[2], f[6])] = (
+                    refusal.int_field(f[3], what, Refused),
+                    refusal.int_field(f[4], what, Refused), f[5])
+            elif f[0] == "END" and len(f) == 2:
+                end = refusal.int_field(f[1], f"{REPORT} END row {line!r}", Refused)
     except Refused as exc:
         return [str(exc)]
-    got, end = {}, None
-    for line in report_text.splitlines():
-        f = line.split("\t")
-        if f[0] == "MATCH" and len(f) == 7:
-            got[(int(f[1]), f[2], f[6])] = (int(f[3]), int(f[4]), f[5])
-        elif f[0] == "END" and len(f) == 2:
-            end = int(f[1])
     problems = []
     if end is None:
         problems.append(f"{REPORT} is incomplete (no END line)")
@@ -243,16 +247,21 @@ def reported_exceptions(report_text: str) -> list:
 
 
 def check_route(report_text: str, exceptions_text: str, xdc_text: str) -> list:
-    """The publisher's check of the after-route section and the exception list."""
+    """The publisher's check of the after-route section and the exception list.
+    A count the tool never settled is one problem naming the row, never a bare
+    ValueError."""
     probs = []
     checks = {}
     end = None
-    for line in report_text.splitlines():
-        f = line.split("\t")
-        if f[0] == "CHECK" and len(f) >= 3:
-            checks[f[1]] = (f[2], f[3] if len(f) > 3 else "")
-        elif f[0] == "ROUTE_END" and len(f) == 2:
-            end = int(f[1])
+    try:
+        for line in report_text.splitlines():
+            f = line.split("\t")
+            if f[0] == "CHECK" and len(f) >= 3:
+                checks[f[1]] = (f[2], f[3] if len(f) > 3 else "")
+            elif f[0] == "ROUTE_END" and len(f) == 2:
+                end = refusal.int_field(f[1], f"{REPORT} ROUTE_END row {line!r}", Refused)
+    except Refused as exc:
+        return [str(exc)]
     if end is None:
         probs.append(f"{REPORT} has no after-route section (ROUTE_END)")
     for name in ROUTE_CHECKS:

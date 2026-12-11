@@ -255,7 +255,10 @@ _PINNED: dict = {}
 def ext_io_instrument(instrument_sha256: str, commit: str | None = None):
     """fpga/ext_io_extract.py as of `commit` (default EXT_IO_INSTRUMENT_COMMIT,
     R1's), with its own ext_io_timing; REFUSED unless it is the instrument the
-    record names."""
+    record names. The two files are written to a temp dir that is removed on
+    every exit path -- success, a Refused, an execution error -- so the module
+    returned (and cached) lives on in memory alone: nothing may read its
+    __file__ afterwards (its own main() hashes it; this module never calls it)."""
     import importlib.util
     import tempfile
     commit = commit or EXT_IO_INSTRUMENT_COMMIT
@@ -273,25 +276,26 @@ def ext_io_instrument(instrument_sha256: str, commit: str | None = None):
     if hashlib.sha256(src).hexdigest() != instrument_sha256:
         raise Refused(f"{EXT_IO} was produced by an fpga/ext_io_extract.py other than the one "
                       f"pinned at {commit[:12]}")
-    d = Path(tempfile.mkdtemp(prefix="ext-io-pinned-"))
-    (d / "ext_io_timing.py").write_bytes(blob("fpga/ext_io_timing.py"))
-    (d / "ext_io_extract.py").write_bytes(src)
-    saved = {k: sys.modules.get(k) for k in ("ext_io_timing",)}
-    try:
-        spec = importlib.util.spec_from_file_location("ext_io_timing", d / "ext_io_timing.py")
-        iot = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(iot)
-        sys.modules["ext_io_timing"] = iot            # what the pinned extractor imports
-        spec = importlib.util.spec_from_file_location("ext_io_extract_pinned",
-                                                      d / "ext_io_extract.py")
-        eie = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(eie)
-    finally:
-        for k, v in saved.items():
-            if v is None:
-                sys.modules.pop(k, None)
-            else:
-                sys.modules[k] = v
+    with tempfile.TemporaryDirectory(prefix="ext-io-pinned-") as td:
+        d = Path(td)
+        (d / "ext_io_timing.py").write_bytes(blob("fpga/ext_io_timing.py"))
+        (d / "ext_io_extract.py").write_bytes(src)
+        saved = {k: sys.modules.get(k) for k in ("ext_io_timing",)}
+        try:
+            spec = importlib.util.spec_from_file_location("ext_io_timing", d / "ext_io_timing.py")
+            iot = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(iot)
+            sys.modules["ext_io_timing"] = iot            # what the pinned extractor imports
+            spec = importlib.util.spec_from_file_location("ext_io_extract_pinned",
+                                                          d / "ext_io_extract.py")
+            eie = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(eie)
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
     _PINNED[(commit, instrument_sha256)] = eie
     return eie
 

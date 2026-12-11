@@ -72,3 +72,15 @@ def test_an_unconstrained_port_refuses(tmp_path, port):
     text = _edit(PATHS.read_text(), "clean", port, "max", "NONE")
     rc, rec = _run(tmp_path, text)
     assert rc == 2 and port in rec["reason"]
+
+
+def test_control_a_sync_count_that_never_settled_refuses(tmp_path):
+    """Vivado wrote `SYNC<TAB>label<TAB>x`: REFUSED (exit 2) with a record
+    naming the row, not a bare int() traceback and no record at all."""
+    text = PATHS.read_text().replace("SYNC\txdc:spi_async_reg\t6\t", "SYNC\txdc:spi_async_reg\tx\t")
+    assert text != PATHS.read_text()
+    rc, rec = _run(tmp_path, text)
+    assert rc == 2 and rec["state"] == "REFUSED"
+    assert "SYNC xdc:spi_async_reg" in rec["reason"] and "not an integer" in rec["reason"]
+    with pytest.raises(ex.Refused, match="SYNC xdc:spi_async_reg.*not an integer"):
+        ex.parse("SYNC\txdc:spi_async_reg\tx\tu_spi/sck_q_reg[0]\n")

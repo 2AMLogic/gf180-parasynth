@@ -19,7 +19,9 @@ REFUSED is a first-class outcome (docs/failure-modes.md), exit 2:
     in-session control below changes constraints in memory only);
   * Vivado is asserted to be 2025.1 inside the Tcl;
   * every expected output port must report a max and a min path;
-  * the injected control must be caught (below) or nothing is reported.
+  * the injected control must be caught (below) or nothing is reported;
+  * a count in ext_io_paths.txt the tool never settled (a SYNC row whose
+    match count is not an integer) is REFUSED naming the row, not a traceback.
 
 THE CONTROL (docs/verification-rules.md rule 2). After the clean
 measurement, the same session replaces spi_miso's -max output delay with
@@ -147,7 +149,8 @@ def parse(text: str) -> dict:
             inputs[f[1]] = None if f[2] == "NONE" else {"slack_ns": _num(f[2]),
                                                          "endpoint": f[3] if len(f) > 3 else ""}
         elif f[0] == "SYNC":
-            sync[f[1]] = {"matched": int(f[2]), "objects": [o for o in f[3].split(",") if o]}
+            sync[f[1]] = {"matched": refusal.int_field(f[2], f"SYNC {f[1]} row {line!r}", Refused),
+                          "objects": [o for o in f[3].split(",") if o]}
         elif f[0] == "ASYNC":
             async_reg[f[1]] = f[2]
     return {"paths": paths, "inputs": inputs, "sync": sync, "async_reg": async_reg}

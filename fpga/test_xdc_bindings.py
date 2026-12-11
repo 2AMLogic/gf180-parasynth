@@ -174,3 +174,50 @@ def test_control_r1s_exception_list_lacks_the_uart_false_path():
                                    for i, (f, t) in enumerate(rows, 2))
     ok = "".join(f"CHECK\t{c}\t1\tx\n" for c in xb.ROUTE_CHECKS) + "ROUTE_END\t0\n"
     assert any("not exactly the XDC" in p for p in xb.check_route(ok, rep, TEXT))
+
+
+# ---- a count the tool never settled is a stated refusal, not a traceback (#2338) ---
+_N0 = xb.object_queries(TEXT)[0][0]
+
+
+@pytest.mark.parametrize("old,new", [
+    ("END\t0", "END\tx"),
+    (f"MATCH\t{_N0}\t", "MATCH\tx\t"),
+    ("\tcells\t6\t6\t", "\tcells\tx\t6\t"),
+    ("\tcells\t6\t6\t", "\tcells\t6\tx\t"),
+])
+def test_control_a_count_that_never_settled_is_a_problem_not_a_traceback(old, new):
+    report = _report(TEXT)
+    assert old in report
+    probs = xb.check_report(report.replace(old, new, 1), TEXT)
+    assert len(probs) == 1 and xb.REPORT in probs[0] and "not an integer" in probs[0], probs
+
+
+def test_a_truncated_match_row_is_still_ignored():
+    """Fewer than 7 fields is not a MATCH row (kept behaviour): the query it
+    would have bound is reported missing, as before."""
+    report = _report(TEXT)
+    first = report.splitlines()[0]
+    truncated = "\t".join(first.split("\t")[:-1])
+    probs = xb.check_report(report.replace(first, truncated, 1), TEXT)
+    assert any(f"line {_N0}" in p and f"not in {xb.REPORT}" in p for p in probs), probs
+
+
+def test_control_a_route_end_count_that_never_settled_is_a_problem_not_a_traceback():
+    ok = "".join(f"CHECK\t{c}\t1\tx\n" for c in xb.ROUTE_CHECKS) + "ROUTE_END\tx\n"
+    rep = "--------\n" + "".join(f"{i}  {f}  *  {t}  false  false\n"
+                                   for i, (f, t) in enumerate(xb.expected_exceptions(TEXT), 2))
+    probs = xb.check_route(ok, rep, TEXT)
+    assert len(probs) == 1 and xb.REPORT in probs[0] and "not an integer" in probs[0], probs
+
+
+def test_control_publisher_refuses_a_count_the_tool_never_settled(tmp_path):
+    """The publisher's own guard must read the parser's stated refusal, not
+    the bare int() error: `invalid literal for int()` names no report."""
+    import publish_arty as publish
+    art = _publishable(tmp_path)
+    rpt = art / xb.REPORT
+    rpt.write_text(rpt.read_text().replace("END\t0", "END\tx"))
+    _rebind(art)
+    with pytest.raises(ValueError, match="XDC constraints did not bind.*END.*not an integer"):
+        publish.publish(art, tmp_path / "out")
