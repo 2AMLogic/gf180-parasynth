@@ -78,6 +78,11 @@ import pathlib
 import re
 import sys
 
+_REFUSAL_TOOLS = str(pathlib.Path(__file__).resolve().parents[1] / "tools")
+if _REFUSAL_TOOLS not in sys.path:
+    sys.path.append(_REFUSAL_TOOLS)
+import refusal  # noqa: E402
+
 XDC = pathlib.Path(__file__).resolve().parent / "boards/arty-a7-100.xdc"
 
 # ---- the core and the forwarded I2S clock -----------------------------------
@@ -139,8 +144,10 @@ UART_TX_DISPOSITION = {
 }
 
 
-class Infeasible(ValueError):
-    """A requested rate cannot carry the interface; refuse, never report."""
+class Infeasible(refusal.Refused, ValueError):
+    """A requested rate cannot carry the interface: a REFUSAL, never a report
+    -- on `refusal.Refused` so a base handler catches it by class (#2311),
+    with `ValueError` kept as a base for its `except ValueError` consumers."""
 
 
 def bclk_checks() -> dict:

@@ -107,8 +107,12 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+_REFUSAL_TOOLS = os.path.join(HERE, "..", "tools")
+if _REFUSAL_TOOLS not in sys.path:
+    sys.path.append(_REFUSAL_TOOLS)
 
 import audio_measure as am                                          # noqa: E402
+import refusal  # noqa: E402
 
 SR = 48000
 
@@ -178,7 +182,7 @@ CENTROID_MIN_RATIO = 1.25
 MONOTONIC_SLACK = 0.02
 
 
-class RigRefusal(AssertionError):
+class RigRefusal(refusal.Refused, AssertionError):
     """A precondition of the rig failed, so the rig must not be used.
 
     Carries the `Qualification` that produced it: a refusal whose evidence is

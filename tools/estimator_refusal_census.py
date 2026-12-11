@@ -184,6 +184,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(ROOT / "tools"))
 
+import refusal  # noqa: E402
 import refusal_sibling_scan as rss  # noqa: E402  (the module index and import resolution)
 
 ESTIMATOR_STEM = "audio_measure"
@@ -203,7 +204,7 @@ MODULE = "<module>"
 UNKNOWN = "unknown"
 
 
-class PreconditionRefused(Exception):
+class PreconditionRefused(refusal.Refused, Exception):
     """The census cannot answer on this tree. Exit 2: an instrument in the
     wrong state refuses rather than report."""
 

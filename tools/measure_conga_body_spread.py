@@ -86,7 +86,7 @@ PUBLISHED_TAKES = tuple(anchor["ref_file"] for anchor in PUBLISHED.values())
 FISCHER_TUNING = {"00": 0.0, "25": 2.5, "50": 5.0, "75": 7.5, "10": 10.0}
 
 
-class InventoryRefused(Exception):
+class InventoryRefused(refusal.Refused, Exception):
     """An expected reference take is absent or is not a regular file.
 
     The corpus readers used to skip such takes (`exists()` + `continue`), so a
