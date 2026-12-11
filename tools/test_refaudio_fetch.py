@@ -296,6 +296,30 @@ def test_an_incomplete_index_row_is_an_error_naming_the_field_not_a_size(lib, ro
         rf.indexed_sizes(ARCHIVE)
 
 
+# ---- a catalog missing the key pack_record() reads with [] is REFUSED
+# (exit 2), not a traceback (#1604, #1623), through the tool's own main().
+def test_a_catalog_without_packs_is_refused(lib, capsys):
+    (lib / "catalog.json").write_text("{}")
+    assert rf.main([ARCHIVE, MEMBER]) == rf.REFUSED
+    out = capsys.readouterr().out
+    assert "REFUSED" in out and "'packs'" in out
+
+
+def test_a_catalog_with_null_packs_is_refused(lib, capsys):
+    (lib / "catalog.json").write_text(json.dumps({"packs": None}))
+    assert rf.main([ARCHIVE, MEMBER]) == rf.REFUSED
+    out = capsys.readouterr().out
+    assert "REFUSED" in out and "'packs'" in out
+
+
+@pytest.mark.parametrize("catalog, why", [([], "not a JSON object"), (None, "not a JSON object")])
+def test_a_catalog_that_is_not_an_object_is_refused(lib, capsys, catalog, why):
+    (lib / "catalog.json").write_text(json.dumps(catalog))
+    assert rf.main([ARCHIVE, MEMBER]) == rf.REFUSED
+    out = capsys.readouterr().out
+    assert "REFUSED" in out and why in out
+
+
 # --- START RED (#1602): an index that cannot be read is REFUSED, before ssh ----
 # The three outcomes are kept apart on purpose: a malformed index is a precondition
 # not met, so it is exit 2 and no network. It used to escape `main()` as a
