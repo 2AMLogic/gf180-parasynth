@@ -8,14 +8,17 @@ green."""
 import json
 import os
 import re
+import subprocess
 import sys
 
 import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "rtl-sketch"))
 
+import exit_contract  # noqa: E402
 import verify_deadline as vd  # noqa: E402
 
 GO = 8
@@ -533,3 +536,67 @@ def test_the_controls_can_fail(tmp_path, monkeypatch):
     assert vd.stimulus_binding(cur, inc, sched_rows=rows, record=rec)[0] == "refused"
     monkeypatch.setattr(vd, "schedule_projection", lambda cmds: [c[:4] for c in cmds])   # values ignored
     assert vd.stimulus_binding(cur, inc, sched_rows=rows, record=rec)[0] == "drum-values"
+
+
+LATE_ANCHOR, FULL2XWIN_ANCHOR = vd.MUTANTS["late"][0][0], vd.MUTANTS["full2xwin"][0][0]
+STALE_ANCHORS = {
+    "late-anchor-gone": ("late", lambda t: t.replace(LATE_ANCHOR, LATE_ANCHOR.replace("d19", "d20"))),
+    "late-anchor-doubled": ("late", lambda t: t.replace(LATE_ANCHOR, LATE_ANCHOR * 2)),
+    "full2xwin-anchor-gone": ("full2xwin",
+                              lambda t: t.replace(FULL2XWIN_ANCHOR, FULL2XWIN_ANCHOR.replace("||", "|"))),
+}
+CLI_REFUSALS = {
+    "write-mutant": ["--write-mutant", "bogus", "--outdir", "{out}"],
+    "spi-expect-fail": ["--scenario", "stress-saw", "--mutant", "bogus", "--expect-fail",
+                        "--outdir", "{out}"],
+    "arty-uart-expect-fail": ["--scenario", "arty-uart", "--mutant", "bogus", "--expect-fail",
+                              "--outdir", "{out}"],
+}
+
+
+def test_an_unknown_mutant_kind_refuses_with_the_refused_status(tmp_path, capsys):
+    """make_mutant's two refusals are REFUSED (2), never a result (issue #2325).
+
+    A negative control is generated from voice_dp.v at run time, from anchors
+    that must each occur exactly once. An unknown kind or a stale anchor REFUSES
+    before any simulation exists to run. On origin/main @ 32b75b7f (red-first,
+    2026-11-29) it did so by raising SystemExit(<string>) -- exit 1, which a
+    runner reads as a RESULT and --expect-fail as a control that ran and was not
+    caught."""
+    with pytest.raises(SystemExit) as e:
+        vd.make_mutant("bogus", str(tmp_path))
+    assert e.value.code == exit_contract.REFUSED
+    assert capsys.readouterr().err.strip() == "verify_deadline: REFUSED -- unknown mutant 'bogus'"
+    assert list(tmp_path.iterdir()) == [], "no mutant RTL was written"
+
+
+@pytest.mark.parametrize("name", sorted(STALE_ANCHORS))
+def test_a_mutant_anchor_that_no_longer_occurs_exactly_once_refuses(tmp_path, monkeypatch, capsys, name):
+    kind, edit = STALE_ANCHORS[name]
+    anchor = vd.MUTANTS[kind][0][0]
+    committed = open(os.path.join(ROOT, "rtl-sketch", "voice_dp.v")).read()
+    assert committed.count(anchor) == 1, "the tree's anchor is unique today"
+    assert edit(committed) != committed, "the edit changes the source"
+    _tree_with(tmp_path, monkeypatch, "voice_dp.v", edit)
+    count = open(os.path.join(vd.HERE, "voice_dp.v")).read().count(anchor)
+    assert count != 1, "the stale anchor is what the tree holds now"
+    (tmp_path / "m").mkdir()
+    with pytest.raises(SystemExit) as e:
+        vd.make_mutant(f"{kind}:37", str(tmp_path / "m"))
+    assert e.value.code == exit_contract.REFUSED
+    err = capsys.readouterr().err
+    assert f"verify_deadline: REFUSED -- mutant {kind} anchor occurs {count} times in voice_dp.v" in err
+    assert list((tmp_path / "m").iterdir()) == [], "no mutant RTL was written"
+
+
+@pytest.mark.parametrize("name", sorted(CLI_REFUSALS))
+def test_the_cli_refuses_an_unknown_mutant_before_any_simulation(tmp_path, name):
+    """Each of main()'s three make_mutant call sites, as a real process: the
+    status a runner sees is the contract's refusal, under --expect-fail too."""
+    out = tmp_path / "out"
+    argv = [a.format(out=out) for a in CLI_REFUSALS[name]]
+    p = subprocess.run([sys.executable, os.path.join(ROOT, "rtl-sketch", "verify_deadline.py"), *argv],
+                       capture_output=True, text=True, cwd=ROOT, timeout=600)
+    assert p.returncode == exit_contract.REFUSED, (p.returncode, p.stdout[-400:], p.stderr[-400:])
+    assert "verify_deadline: REFUSED -- unknown mutant 'bogus'" in p.stderr
+    assert not out.exists(), "no simulation was started"
