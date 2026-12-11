@@ -680,6 +680,8 @@ jobs:
         fpga/test_uart_host_pty.py
         fpga/test_verify_flash.py
         fpga/test_verify_live_midi_unwrap.py
+        fpga/test_verify_live_midi_output_path.py
+        fpga/test_pads_rom.py
     steps:
       - uses: actions/checkout@v4
         with:
@@ -697,7 +699,7 @@ jobs:
         run: python -m pytest $FPGA_UNCOVERED_PATHS -q
       - name: collection floor -- an exclusion cannot be silent
         run: |
-          FLOOR=342
+          FLOOR=386
           st=0
           out=$(python -m pytest $FPGA_UNCOVERED_PATHS --collect-only -q 2>&1) || st=$?
           n=$(printf '%s\n' "$out" | sed -n 's/^\([0-9][0-9]*\) tests\? collected.*/\1/p' | tail -n 1)
