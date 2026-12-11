@@ -55,11 +55,13 @@ Exit 0 PASS, 1 FAIL (a disagreement with the policy, printed per event),
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import re
 import subprocess
 import sys
 import tempfile
+import types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,21 +71,23 @@ for _p in ("fpga", "rtl-sketch", "model"):
 
 import late_event_policy as pol                           # noqa: E402
 import uart_host as uh                                    # noqa: E402
+from build_arty import sha                                # noqa: E402
 _REFUSAL_TOOLS = str(Path(__file__).resolve().parents[1] / "tools")
 if _REFUSAL_TOOLS not in sys.path:
     sys.path.append(_REFUSAL_TOOLS)
 import refusal  # noqa: E402
+from exit_contract import FAIL, PASS, REFUSED  # noqa: E402
 
 BENCH = ROOT / "rtl-sketch/tb_uart_late.v"
 BRIDGE = ROOT / "rtl-sketch/uart_bridge.v"
 SYNTH_TOP = ROOT / "rtl-sketch/synth_top.v"
-CYC = 256
+CYC = uh.CYC_PER_FRAME
+SR = uh.SR
 BAUD = uh.DEFAULT_BAUD
-DIV = (12_288_000 + BAUD // 2) // BAUD
-EVENT_CYCLES = 10 * 10 * DIV                  # one event packet on the wire
-STATUS_CYCLES = 2 * 10 * DIV
-GAP = 3 * 10 * DIV                            # idle between packets
-SR = 48_000
+BYTE = uh.byte_cycles(BAUD)                   # device cycles per byte on the wire
+EVENT_CYCLES = 10 * BYTE                      # one event packet on the wire
+STATUS_CYCLES = 2 * BYTE
+GAP = 3 * BYTE                                # idle between packets
 MID = 128                                     # a mid-frame cycle, clear of the slots
 
 
@@ -190,24 +194,27 @@ def packets(steps: list) -> list:
 
 
 # ---- responses on the wire -------------------------------------------------------
+# Bytes on the wire per reply kind. uart_host.scan_packets frames the replies
+# but does not say how many bytes it stepped over, so coverage is asserted here.
+_PKT_LEN = {"boot": 1, "ack": 2, "err": 4, "status": 8}
+
+
 def parse_replies(bs: list) -> list:
-    """TX bytes -> [("boot",), ("ack", seq), ("err", code, seq, info), ("status", {...})]"""
-    out, i = [], 0
-    while i < len(bs):
-        b = bs[i]
-        if b == 0xA5:
-            out.append(("boot",)); i += 1
-        elif b == 0x06:
-            out.append(("ack", bs[i + 1])); i += 2
-        elif b == 0x1C:
-            out.append(("err", bs[i + 1], bs[i + 2], bs[i + 3])); i += 4
-        elif b == 0x55:
-            f = bs[i + 1:i + 8]
-            out.append(("status", {"frame": (f[0] << 8) | f[1], "evq": f[2], "wrq": f[3],
-                                   "drops": f[4], "errs": f[5], "flags": f[6]})); i += 8
-        else:
-            raise Refused(f"unparseable reply byte 0x{b:02x} at {i}")
-    return out
+    """TX bytes -> [uh.DevicePacket ...]: exactly the whole packets in them, or
+    Refused. scan_packets resynchronises: it steps over a byte no packet owns
+    and leaves an incomplete tail unconsumed, so a reply stream -- which must
+    be whole packets back to back -- is held to every byte being accounted for
+    (rule 8: [0xA5, 0xFF, 0x06, 1] passes scan_packets with consumed == 4)."""
+    try:
+        raw = bytes(bs)
+    except (ValueError, TypeError) as exc:
+        raise Refused(f"a TX byte that is not a byte: {exc}") from exc
+    pkts, consumed = uh.scan_packets(raw)
+    covered = sum(_PKT_LEN[p.kind] for p in pkts)
+    if consumed != len(raw) or covered != len(raw):
+        raise Refused(f"TX bytes are not whole packets: {len(pkts)} replies cover {covered} of "
+                      f"{len(raw)} bytes, {len(raw) - consumed} unconsumed at the tail")
+    return pkts
 
 
 # ---- the RTL -------------------------------------------------------------------------
@@ -251,9 +258,9 @@ def run_rtl(name: str, workdir: Path, *, control: str | None = None) -> dict:
     total = prev_end + CYC * 700
     log = _sim(workdir / (name + (f"-{control}" if control else "")), lines, frame0, total,
                defines=["CTL_FRAME_LAG"] if control == "rtl-frame-lag" else [])
-    acc = [(int(f[1]), int(f[2]), int(f[3])) for f in log if f[0] == "ACC"]
-    wr = [(int(f[1]), int(f[2]), int(f[6])) for f in log if f[0] == "W"]
-    tx = [int(f[2]) for f in log if f[0] == "T"]
+    acc = _rows(log, "ACC", (1, 2, 3))
+    wr = _rows(log, "W", (1, 2, 6))
+    tx = [t[0] for t in _rows(log, "T", (2,))]
     if any(f[0] == "OVERLAP" for f in log):
         raise Refused(f"{name}: the bench reports an overlapping packet")
     ev_idx = [i for i, s in enumerate(steps) if s[0] == "event"]
@@ -275,9 +282,22 @@ def run_rtl(name: str, workdir: Path, *, control: str | None = None) -> dict:
             "replies": parse_replies(tx), "latency_cycles": lat}
 
 
+def _rows(log: list, tag: str, cols: tuple) -> list:
+    """The bench log's `tag` rows as tuples of ints from columns `cols`. A row
+    that is not what the bench format says it is -- an 'x' the bench never
+    settled, a short or blank line -- has measured nothing: REFUSED."""
+    try:
+        return [tuple(int(f[c]) for c in cols) for f in log if f[0] == tag]
+    except (ValueError, IndexError) as exc:
+        raise Refused(f"a bench log {tag} row is not well-formed ({exc!r}): nothing was "
+                      "measured") from exc
+
+
 def _sim(d: Path, lines: list, frame0: int, total: int, defines=()) -> list:
     d.mkdir(parents=True, exist_ok=True)
     (d / "cmds.txt").write_text("\n".join(lines) + "\n")
+    log = d / "log.txt"
+    log.unlink(missing_ok=True)             # an earlier run's log is not this run's
     exe = d / "tb.vvp"
     r = subprocess.run(["iverilog", "-g2012", "-o", str(exe), *[f"-D{x}" for x in defines],
                         str(BENCH), str(BRIDGE)],
@@ -292,7 +312,9 @@ def _sim(d: Path, lines: list, frame0: int, total: int, defines=()) -> list:
         raise Refused(f"{exc}; the simulation did not finish, so nothing was measured") from exc
     if r.returncode or "done at cycle" not in r.stdout:
         raise Refused(f"vvp failed: {r.stdout[-400:]}{r.stderr[-400:]}")
-    return [ln.split() for ln in (d / "log.txt").read_text().splitlines()]
+    if not log.is_file():
+        raise Refused(f"vvp finished without writing {log.name}: nothing was measured")
+    return [ln.split() for ln in log.read_text().splitlines()]
 
 
 _LAT = {}
@@ -303,7 +325,7 @@ def _calibrate(workdir: Path) -> int:
         start = 2000
         log = _sim(workdir / "calibrate", [f"S {start} " + " ".join(
             f"{b:02x}" for b in uh.pkt_event(500, 0, 0, 0x40, 1))], 0, start + 20000)
-        acc = [int(f[1]) for f in log if f[0] == "ACC"]
+        acc = [a[0] for a in _rows(log, "ACC", (1,))]
         if len(acc) != 1:
             raise Refused(f"calibration saw {len(acc)} acceptances")
         _LAT["lat"] = acc[0] - start
@@ -352,7 +374,6 @@ def _model_module(control: str | None):
     """The device model under test: this tree's, or -- the CONTROL -- the
     model exactly as it shipped before #329, read from git (rule 5: the bug
     as it shipped, not a re-imagining of it)."""
-    import importlib.util
     import uart_device_sim as dev
     if control != "model-revolution":
         return dev
@@ -361,12 +382,9 @@ def _model_module(control: str | None):
                          capture_output=True, text=True)
     if src.returncode:
         raise Refused(f"cannot read the pre-#329 model from git: {src.stderr.strip()}")
-    d = Path(tempfile.mkdtemp(prefix="pre329-"))
-    (d / "uart_device_sim_pre329.py").write_text(src.stdout)
-    spec = importlib.util.spec_from_file_location("uart_device_sim_pre329",
-                                                  d / "uart_device_sim_pre329.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    mod = types.ModuleType("uart_device_sim_pre329")
+    exec(compile(src.stdout, f"<git {PRE_329_MODEL_COMMIT}:fpga/uart_device_sim.py>", "exec"),
+         mod.__dict__)
     return mod
 
 
@@ -386,7 +404,7 @@ def compare(run: dict) -> dict:
     steps = run["steps"]
     ev = [(i, s) for i, s in enumerate(steps) if s[0] == "event"]
     want = pol.expected([(run["accepted"][i], s[3]) for i, s in ev])
-    replies = [r for r in run["replies"] if r[0] != "boot"]
+    replies = [r for r in run["replies"] if r.kind != "boot"]
     if len(replies) != len(steps):
         return {"verdict": "NO VERDICT", "why": f"{len(replies)} replies for {len(steps)} packets",
                 "rows": []}
@@ -394,14 +412,14 @@ def compare(run: dict) -> dict:
     for (i, s), w in zip(ev, want):
         r = replies[i]
         got_exec = run["executed"].get(i, [])
-        if r[0] == "ack":
+        if r.kind == "ack":
             got = "ack"
-        elif r[0] == "err" and r[1] == 3:
+        elif r.kind == "err" and r.code == uh.ERR_DUE:
             got = "late" if got_exec else "drop-order"
-        elif r[0] == "err" and r[1] == 2:
+        elif r.kind == "err" and r.code == uh.ERR_EVQ_FULL:
             got = "drop-full"
         else:
-            got = f"reply {r}"
+            got = f"reply {r.describe()}"
         ok = got == w.verdict and (got_exec == ([w.executes] if w.executes is not None else []))
         bad += not ok
         rows.append({"step": i, "tag": s[4], "accept": run["accepted"][i],
@@ -409,7 +427,9 @@ def compare(run: dict) -> dict:
                      "want_exec": w.executes, "got_exec": got_exec, "ok": ok,
                      "beyond_effective_due": (got_exec[0] - w.effective_due)
                      if (got_exec and w.effective_due is not None) else None})
-    status = [(i, replies[i][1]) for i, s in enumerate(steps) if s[0] == "status"]
+    status = [(i, {k: getattr(replies[i], k) for k in ("frame", "evq", "wrq", "drops", "errs",
+                                                      "flags")})
+              for i, s in enumerate(steps) if s[0] == "status"]
     for i, st in status:
         rows.append({"step": i, "tag": steps[i][4], "status": st})
     worst = max((r["beyond_effective_due"] for r in rows
@@ -494,10 +514,6 @@ def main(argv=None) -> int:
     ap.add_argument("--json", type=Path, default=ROOT / "build/late-events/verification.json")
     ap.add_argument("--workdir", type=Path, default=None)
     a = ap.parse_args(argv)
-    import hashlib
-
-    def _sha(p):
-        return hashlib.sha256(Path(p).read_bytes()).hexdigest()
     head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True,
                           text=True).stdout.strip()
     ivl = subprocess.run(["iverilog", "-V"], capture_output=True, text=True) \
@@ -505,58 +521,62 @@ def main(argv=None) -> int:
     record = {"tool": "fpga/verify_late_events.py", "policy": "fpga/late_event_policy.py",
               "control": a.control, "git_head": head,
               "iverilog": ivl.stdout.splitlines()[0] if ivl and ivl.stdout else None,
-              "sources_sha256": {str(p.relative_to(ROOT)): _sha(p) for p in (
+              "sources_sha256": {str(p.relative_to(ROOT)): sha(p) for p in (
                   BENCH, BRIDGE, SYNTH_TOP, ROOT / "fpga/uart_device_sim.py",
                   ROOT / "fpga/late_event_policy.py", Path(__file__))},
               "rtl": {}, "model": {}}
     verdicts = []
-    work = a.workdir or Path(tempfile.mkdtemp(prefix="late-events-"))
-    for name in a.scenario:
-        if not a.model_only and a.control != "model-revolution":
+    with contextlib.ExitStack() as cleanup:
+        work = a.workdir or Path(cleanup.enter_context(
+            tempfile.TemporaryDirectory(prefix="late-events-")))
+        for name in a.scenario:
+            if not a.model_only and a.control != "model-revolution":
+                try:
+                    rr = run_rtl(name, work, control=a.control)
+                    c = judge(name, compare(rr))
+                    p = status_checks(name, c)
+                    c["latency_cycles"] = rr["latency_cycles"]
+                except Refused as exc:
+                    c, p = {"verdict": "NO VERDICT", "why": str(exc), "rows": []}, []
+                    print(f"late-events RTL[{name}]: NO VERDICT -- {exc}")
+                else:
+                    print(report("late-events RTL", name, c, p))
+                v = c["verdict"] if not p else "FAIL"
+                record["rtl"][name] = dict(c, status_problems=p, verdict=v)
+                verdicts.append(v)
+            if a.control == "rtl-frame-lag":
+                continue
             try:
-                rr = run_rtl(name, work, control=a.control)
-                c = judge(name, compare(rr))
-                p = status_checks(name, c)
-                c["latency_cycles"] = rr["latency_cycles"]
+                mm = run_model(name, control=a.control)
             except Refused as exc:
-                c, p = {"verdict": "NO VERDICT", "why": str(exc), "rows": []}, []
-                print(f"late-events RTL[{name}]: NO VERDICT -- {exc}")
-            else:
-                print(report("late-events RTL", name, c, p))
+                print(f"late-events model[{name}]: NO VERDICT -- {exc}")
+                record["model"][name] = {"verdict": "NO VERDICT", "why": str(exc), "rows": []}
+                verdicts.append("NO VERDICT")
+                continue
+            c = judge(name, compare(mm))
+            p = status_checks(name, c)
+            if name in record["rtl"] and record["rtl"][name].get("rows"):
+                diff = same_behaviour(record["rtl"][name], c)
+                record.setdefault("rtl_vs_model", {})[name] = diff
+                print(f"late-events RTL vs model[{name}]: "
+                      + ("identical, event by event and STATUS by STATUS" if not diff else
+                         f"{len(diff)} DIFFERENCES: " + "; ".join(diff[:5])))
+                if diff:
+                    p = p + [f"RTL and model differ: {d}" for d in diff]
+            print(report("late-events model" + (f" (control {a.control})" if a.control else ""),
+                         name, c, p))
             v = c["verdict"] if not p else "FAIL"
-            record["rtl"][name] = dict(c, status_problems=p, verdict=v)
+            record["model"][name] = dict(c, status_problems=p, verdict=v)
             verdicts.append(v)
-        if a.control == "rtl-frame-lag":
-            continue
-        try:
-            mm = run_model(name, control=a.control)
-        except Refused as exc:
-            print(f"late-events model[{name}]: NO VERDICT -- {exc}")
-            record["model"][name] = {"verdict": "NO VERDICT", "why": str(exc), "rows": []}
-            verdicts.append("NO VERDICT")
-            continue
-        c = judge(name, compare(mm))
-        p = status_checks(name, c)
-        if name in record["rtl"] and record["rtl"][name].get("rows"):
-            diff = same_behaviour(record["rtl"][name], c)
-            record.setdefault("rtl_vs_model", {})[name] = diff
-            print(f"late-events RTL vs model[{name}]: "
-                  + ("identical, event by event and STATUS by STATUS" if not diff else
-                     f"{len(diff)} DIFFERENCES: " + "; ".join(diff[:5])))
-            if diff:
-                p = p + [f"RTL and model differ: {d}" for d in diff]
-        print(report("late-events model" + (f" (control {a.control})" if a.control else ""),
-                     name, c, p))
-        v = c["verdict"] if not p else "FAIL"
-        record["model"][name] = dict(c, status_problems=p, verdict=v)
-        verdicts.append(v)
     if "NO VERDICT" in verdicts:
         verdict = "NO VERDICT"
     else:
         verdict = "PASS" if all(v == "PASS" for v in verdicts) else "FAIL"
-    if a.control:
+    if a.control and verdict != "NO VERDICT":
         # caught only for the intended reason: an event the policy and the
-        # model agree to ACCEPT executes in the wrong frame, or never
+        # model agree to ACCEPT executes in the wrong frame, or never. A control
+        # that could not run has no verdict to summarise and stays NO VERDICT:
+        # MISSED is a result, and this is the apparatus refusing (exit_contract)
         side = record["rtl"] if a.control == "rtl-frame-lag" else record["model"]
         wrong_frame = sum(1 for v in side.values() for r in v["rows"]
                           if "status" not in r and not r["ok"] and r["got"] == r["want"]
@@ -570,7 +590,7 @@ def main(argv=None) -> int:
     a.json.parent.mkdir(parents=True, exist_ok=True)
     a.json.write_text(json.dumps(record, indent=1, default=str) + "\n")
     print(f"late-events: {verdict}")
-    return {"PASS": 0, "CAUGHT": 0, "FAIL": 1, "MISSED": 1}.get(verdict, 2)
+    return {"PASS": PASS, "CAUGHT": PASS, "FAIL": FAIL, "MISSED": FAIL}.get(verdict, REFUSED)
 
 
 if __name__ == "__main__":
