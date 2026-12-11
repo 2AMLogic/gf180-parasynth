@@ -11,7 +11,9 @@
     exit 1  FAIL     the gate ANSWERED NO: the capability was measured, and
                      this rig may not be used for this pack
     exit 2  REFUSED  the gate has no answer (unknown rig, host mismatch,
-                     unmeasured capability), or no plugin host is on this box
+                     unmeasured capability), no plugin host is on this box, or
+                     the audio cannot be measured (a NaN or Inf record, or one
+                     too short for the estimator)
 
 WHY THIS FILE EXISTS
 --------------------
@@ -392,7 +394,16 @@ def cmd_run(pack: Pack, out: pathlib.Path | None) -> int:
     except rp.Refused as why:
         print(f"REFUSED  {why}")
         return REFUSED
-    res = measure(pack, audio)
+    except am.InsufficientEvidence as why:
+        # The shipped rig's `render_midi_note` finite-checks and trims its own
+        # record, raising NonFiniteAudio / RenderRefusal HERE, before `measure`.
+        print(f"REFUSED  {pack.name}: the rig would not vouch for its render -- {why}")
+        return REFUSED
+    try:
+        res = measure(pack, audio)
+    except am.InsufficientEvidence as why:
+        print(f"REFUSED  {pack.name}: the rig's audio cannot be measured -- {why}")
+        return REFUSED
     text = json.dumps(res, indent=1, sort_keys=False)
     if out:
         out.parent.mkdir(parents=True, exist_ok=True)
