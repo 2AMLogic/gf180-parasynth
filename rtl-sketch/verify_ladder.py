@@ -256,6 +256,8 @@ def main(argv=None) -> int:
     ap.add_argument("--out-bits", type=int, default=OUT_BITS, choices=(16, 19),
                     help="ladder output width: 19 (Q4.15, the voice's) or 16 (Q1.15, rev 1)")
     a = ap.parse_args(argv)
+    if a.inject is not None and not a.inject.strip():
+        ap.error("--inject names no bug (empty value)")
     log2n = {16: 4, 256: 8}[a.tanh_n]
     rom = {16: "tanh16.hex", 256: "tanh256.hex"}[a.tanh_n]
     print(f"verify_ladder: model LadderFx(24-bit state, 20 fraction, {a.tanh_n}-entry interpolated tanh, "
@@ -268,10 +270,10 @@ def main(argv=None) -> int:
         a.rtl = os.path.join(HERE, "ladder_dp_n.v"); a.tb = os.path.join(HERE, "tb_ladder_n.v")
         if a.legacy_stimulus:                    # THE OLD BENCH, kept as the control that it is blind
             expected = [e for e in expected for _ in range(a.nch)]
-    if a.compare_only:
+    if a.compare_only is not None:
         status = compare(expected, a.compare_only)
     else:
-        defines = [f"INJECT_BUG_LADDER_{a.inject}"] if a.inject else []
+        defines = [f"INJECT_BUG_LADDER_{a.inject}"] if a.inject is not None else []
         if a.legacy_stimulus: defines.append("LEGACY_STIMULUS")
         print(f"verify_ladder: simulating {os.path.relpath(a.rtl, HERE)} "
               f"(TANH_LOG2N={log2n}, {rom}{', ' + defines[0] if defines else ''}"

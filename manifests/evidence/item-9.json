@@ -108,14 +108,14 @@
         "role": "testbench",
         "path": "rtl-sketch/verify_ctl.py",
         "passed": true,
-        "content_hash": "sha256:1707771a21accced7df9d90a301143284990b8077d7ace5055140c9446d7924d"
+        "content_hash": "sha256:465fa279bd0f9013c817e88a3cdd306c18cff0dd023f46a39f01325caae6db37"
       },
       {
         "check": "present",
         "role": "testbench",
         "path": "rtl-sketch/verify_drums.py",
         "passed": true,
-        "content_hash": "sha256:e782a960de35ed90a85cf6a9b6d4534cb5a7e39c2912b5adfc823938d696a39d"
+        "content_hash": "sha256:2fd39ae71aff9b780f66ba2233be235228414a5a216523c801eb0db1098197a6"
       },
       {
         "check": "present",
@@ -129,14 +129,14 @@
         "role": "testbench",
         "path": "rtl-sketch/verify_ladder.py",
         "passed": true,
-        "content_hash": "sha256:1bf055213b37a756b11da0882b107fd9c2cc9d8c49f324c59c7e30971c592814"
+        "content_hash": "sha256:960270ea7da571c02efa817a8f22aaf1344afc6de70d2a60e90fbfe70e0de4d6"
       },
       {
         "check": "present",
         "role": "testbench",
         "path": "rtl-sketch/verify_modal.py",
         "passed": true,
-        "content_hash": "sha256:e3e76991f79b2c025c439c2cf61559061b9a6627a24b1f117695f9647c91c000"
+        "content_hash": "sha256:4dcf3c6d6173387de9eef107a8e9a631a18c60fc113bdb718eeafb068ebae19a"
       },
       {
         "check": "present",
@@ -150,7 +150,7 @@
         "role": "testbench",
         "path": "rtl-sketch/verify_voice.py",
         "passed": true,
-        "content_hash": "sha256:472fdc5c4e1bd44746c748c989fa8975ff902e3f2b871e958f9c98b05e0ff4c8"
+        "content_hash": "sha256:009afedddba800e0935477f5757ef53b976d1370b2d7f13e114bf8b7c9a8d629"
       },
       {
         "check": "present",
