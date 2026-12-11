@@ -123,6 +123,37 @@ def test_probe_refusal_at_calibration_reaches_cli(module, monkeypatch, tmp_path,
             in capsys.readouterr().out.splitlines())
 
 
+def test_unqualified_preset_refusal_reaches_the_saw_drive_cli(monkeypatch, tmp_path, capsys):
+    """#2292: r1_binding() derives through release_manifest.presets(), whose
+    preset qualification raises qualified_domain.Rejected -- a ValueError, so
+    neither the per-drive `except score.Refused` nor main()'s `except
+    refusal.Refused` saw it, and it left the process as a traceback, exit 1.
+    presets() now converts it to its own Refused; this is the real main() with
+    the renders replaced by recorders (the budget test's stubs) -- r1_binding
+    stays real, it is the path to rm.presets()."""
+    import inspect
+    import measure_m5_saw_drive as tool                # puts fpga/release on sys.path
+    import measure_m5_operating_level as ol
+    import qualified_domain as qd
+    real = qd.check_patch
+
+    def check_patch(regs, **kw):
+        # refuse only the derivation's own check: the CLI qualifies the same
+        # presets through this function and refuses the command itself
+        if inspect.stack()[1].function == "presets":
+            raise qd.Rejected("PULSE2X", "an unqualified preset")
+        return real(regs, **kw)
+    monkeypatch.setattr(qd, "check_patch", check_patch)
+    monkeypatch.setattr(ol, "calibrate", lambda engine, drive: 1.0)
+    monkeypatch.setattr(tool, "phrase", lambda *a: {"errors": {}, "events": []})
+    monkeypatch.setattr(tool, "probe", lambda *a: {})
+    out = tmp_path / "result.json"
+    assert tool.main(["--drives", "0.75", "--out", str(out)]) == 2
+    assert capsys.readouterr().out.splitlines() == [
+        "REFUSED: a shipped preset is outside the qualified domain: [PULSE2X] an unqualified preset"]
+    assert not out.exists(), "a refused run must leave no --out report behind"
+
+
 @pytest.mark.parametrize(("option", "reason"), [
     ("--recompare-report", "recomparison requires an m5a-filter-headroom-v1 report"),
     ("--reuse-offline-report", "reuse report schema, reference, or pulse set does not match"),

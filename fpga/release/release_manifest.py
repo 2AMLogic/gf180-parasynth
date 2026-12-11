@@ -265,7 +265,17 @@ def presets() -> dict:
     out = {}
     for p in PRESETS:
         regs = uh.preset_regs(None if p == "default" else p)
-        summary = qd.check_patch(regs, name=p)          # raises: an unqualified preset REFUSES
+        try:
+            summary = qd.check_patch(regs, name=p)      # an unqualified preset REFUSES
+        except qd.Rejected as exc:
+            # qd.Rejected is a ValueError, outside refusal.Refused: no
+            # `except Refused` saw it, and it left release_manifest.py and
+            # tools/measure_m5_saw_drive.py as a traceback, exit 1 -- FAIL's
+            # code for a precondition that was not met (#2292). Convert it
+            # HERE, at the source. A handler written against refusal.Refused
+            # now catches it; r1_candidate/r1_release/r2_release catch only
+            # their OWN Refused, a sibling of it (#1632's class, not this one).
+            raise Refused(f"a shipped preset is outside the qualified domain: {exc}") from None
         image = uh.voice_image_writes(None if p == "default" else p) + \
             uh.voice_mixer_writes(None if p == "default" else p)
         # identity is the BYTES the image sends (image_sha256), not the
