@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import os
 import pathlib
 import subprocess
 
@@ -31,6 +32,19 @@ def git(*args: str, root: pathlib.Path = ROOT) -> str:
                                         stderr=subprocess.DEVNULL)
     except Exception:
         return ""
+
+
+def untracked_paths(root: pathlib.Path = ROOT) -> list[str]:
+    """Untracked, unignored paths under `root`, exactly as named (#2246): `-z`,
+    a NUL split over bytes and `os.fsdecode`. Through `git`'s text pipe a
+    non-UTF-8 name raised, `except Exception` turned that into "" and a tree
+    with untracked files read as clean. Empty when git cannot answer."""
+    try:
+        out = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z", "--others",
+                                       "--exclude-standard"], stderr=subprocess.DEVNULL)
+    except Exception:
+        return []
+    return [os.fsdecode(p) for p in out.split(b"\0") if p]
 
 
 def sha_of(*paths) -> str:
@@ -73,12 +87,11 @@ def worktree_state(root: pathlib.Path = ROOT) -> dict:
     h = hashlib.sha256()
     diff = git("diff", "HEAD", root=root)
     h.update(diff.encode())
-    untracked = [f for f in git("ls-files", "--others", "--exclude-standard",
-                                 root=root).split("\n") if f]
+    untracked = untracked_paths(root)
     for rel in sorted(untracked):
         f = root / rel
         try:
-            h.update(rel.encode())
+            h.update(os.fsencode(rel))
             h.update(hashlib.sha256(f.read_bytes()).digest())
         except OSError:
             h.update(b"?")
