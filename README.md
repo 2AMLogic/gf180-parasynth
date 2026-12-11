@@ -49,14 +49,14 @@ Every case is in [`docs/scorecard/BOARD.md`](docs/scorecard/BOARD.md). **Coverag
 ### Rate, measured from git
 
 <!-- HISTORY:BEGIN -->
-Measured from git, not remembered. **4366 commits over 1954 hours.**
+Measured from git, not remembered. **4368 commits over 2039 hours.**
 
 | | now | per hour |
 |---|---:|---:|
-| tests | 6277 | 3.2 |
-| injected controls | 494 | 0.3 |
+| tests | 6277 | 3.1 |
+| injected controls | 494 | 0.2 |
 | bit-exact verifiers | 9 | — |
-| lines of RTL | 11,003 | 6 |
+| lines of RTL | 11,003 | 5 |
 
 **Cycle time, which is the measure that matters.** 46 merged pull requests, **median 14 minutes** from open to merged, and PR size barely moves it — large changes (>1000 lines) median 16 minutes against 14 for small. That is because the work happens in the agent *before* the PR opens, so the real cost is agent wall-clock: **4–25 minutes** for a brief with one deliverable, **2–3.5 hours** for one containing "and" several times over.
 
