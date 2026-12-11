@@ -2812,3 +2812,48 @@ def test_a_bench_that_exited_nonzero_is_refused_whatever_it_printed(tmp_path, mo
     res = _m5a_run(monkeypatch, tmp_path, _smoke_report, returncode=1)
     assert _board(res) == sb.NO_VERDICT
     assert "did not pass" in res["note"], res["note"]
+
+
+# --- #2274: an empty selector is a refusal, not "no selector" ------------------
+
+def test_an_empty_batch_or_family_is_refused_not_dropped(tmp_path, monkeypatch, capsys):
+    """START RED (#2274). `main()` dispatched `--batch` and `--family` on bare
+    truthiness, so the empty value argparse accepts (`--batch ""`, `--batch=`,
+    `--batch "$UNSET_VAR"`) silently DROPPED the filter: `--list --batch ""`
+    listed every case and `D01A --batch ""` ran D01A. Evidence is which function
+    ran, never the exit code."""
+    listed, ran = [], []
+    monkeypatch.setattr(rc, "cmd_list", lambda sel: listed.append([c["case_id"] for c in sel]) or 0)
+    monkeypatch.setattr(rc, "base_check", lambda allow_stale: {"checked": False, "why": "t"})
+    monkeypatch.setattr(rc, "run_case", lambda c, *a, **k: ran.append(c["case_id"]) or {})
+    monkeypatch.setattr(rc, "verdict_of", lambda c, res: ("no verdict", None, ""))
+    monkeypatch.setattr(rc, "plan_for", lambda cid: "drum")
+    monkeypatch.setattr(rc, "write_result", lambda *a, **k: pytest.fail("a refused selection wrote a record"))
+
+    for argv in (["--list", "--batch", ""], ["--list", "--batch="],
+                 ["--list", "--family", ""], ["--list", "--family="],
+                 ["D01A", "--batch", ""], ["D01A", "--batch="],
+                 ["D01A", "--family", ""], ["D01A", "--family="]):
+        listed.clear()
+        ran.clear()
+        with pytest.raises(SystemExit) as e:
+            rc.main([*argv, "--dry-run", "--results", str(tmp_path)])
+        assert e.value.code == 2, (argv, e.value.code)
+        assert listed == [], f"{argv}: listed every case instead of refusing"
+        assert ran == [], f"{argv}: ran a case instead of refusing"
+        assert argv[1].split("=")[0] in capsys.readouterr().err, argv
+
+    # a real selector still filters, and omitting it still lists every case
+    all_cases = rc.load_cases()
+    assert all(c["batch"] and c["family"] for c in all_cases)
+    listed.clear()
+    assert rc.main(["--list", "--batch", "First 32"]) == 0
+    assert listed[-1] == [c["case_id"] for c in all_cases if c["batch"] == "First 32"]
+    assert rc.main(["--list", "--family", "Drums"]) == 0
+    assert listed[-1] == [c["case_id"] for c in all_cases if c["family"] == "Drums"]
+    assert rc.main(["--list"]) == 0
+    assert listed[-1] == [c["case_id"] for c in all_cases]
+    # and a named case with no selector at all is still what runs
+    ran.clear()
+    rc.main(["D01A", "--dry-run", "--results", str(tmp_path)])
+    assert ran == ["D01A"], ran

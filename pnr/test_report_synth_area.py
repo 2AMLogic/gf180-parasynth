@@ -216,3 +216,42 @@ def test_the_clean_fixture_parameters_are_not_the_injected_ones():
     clean = rsa.FIXTURES["tanh_dp"].params
     for name, injection in rsa.INJECTIONS.items():
         assert any(clean.get(k) != v for k, v in injection.params.items()), name
+
+
+class _ReachedMeasure(Exception):
+    """Raised by the stub below once measure() has recorded what it was handed."""
+
+
+def test_an_empty_top_is_refused_not_replaced_by_the_default_fixture(monkeypatch, tmp_path):
+    """START RED (#2274). `main()` dispatched `--top` on bare truthiness, so the
+    empty module name argparse accepts (`--top ""`, `--top=`, `--top "$MOD"`)
+    was skipped and the DEFAULT fixture `tanh_dp` was synthesized in its place.
+    Evidence is what measure() was handed, never the exit code."""
+    seen = []
+
+    def recording_measure(fixture, injection, outdir, liberty, baseline):
+        seen.append(fixture.top)
+        raise _ReachedMeasure
+
+    monkeypatch.setattr(rsa, "measure", recording_measure)
+    outdir = tmp_path / "o"
+
+    for argv in (["--top", ""], ["--top="]):
+        seen.clear()
+        with pytest.raises(SystemExit) as e:
+            rsa.main([*argv, "--src", "x.v", "--outdir", str(outdir)])
+        assert e.value.code == 2, (argv, e.value.code)
+        assert seen == [], f"{argv}: synthesized {seen or 'the default fixture'} instead of refusing"
+        assert not outdir.exists(), f"{argv}: a refused run created its work directory"
+
+    # a real module name still reaches measure() under that name
+    seen.clear()
+    with pytest.raises(_ReachedMeasure):
+        rsa.main(["--top", "ladder_dp", "--src", "x.v", "--outdir", str(outdir)])
+    assert seen == ["ladder_dp"], seen
+
+    # and with no --top at all the default fixture is still what is measured
+    seen.clear()
+    with pytest.raises(_ReachedMeasure):
+        rsa.main(["--outdir", str(outdir)])
+    assert seen == ["tanh_dp"], seen
