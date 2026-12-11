@@ -170,6 +170,17 @@ def test_the_record_is_this_plan_on_a_clean_tree():
     assert {t["id"] for t in record["traces"]} <= {c["site"] for c in record["scanner"]["candidates"]}
 
 
+def test_base_trace_ids_are_unique_so_the_by_id_read_keeps_every_row():
+    """#2222 (b). `_by_id` keys `base.TRACES` by id and every `ALREADY_TRACED` id
+    is read from it. The base module asserts at import that its 37 ids are
+    distinct (the closing assert of `tools/refusal_candidate_traces.py`), so no
+    row is dropped from that table; this pins the premise where the read is."""
+    ids = [t["id"] for t in spec.base.TRACES]
+    assert len(set(ids)) == len(ids) == 37
+    assert set(spec.ALREADY_TRACED) <= set(ids)
+    assert [t["id"] for t in spec.TRACES[:len(spec.ALREADY_TRACED)]] == list(spec.ALREADY_TRACED)
+
+
 # ---------------------------------------------------------------------------
 # clap_burst_timing_qual.py:132 -- the lead excludes prepare's only arms
 # ---------------------------------------------------------------------------

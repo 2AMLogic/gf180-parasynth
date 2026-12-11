@@ -506,7 +506,8 @@ def measured_set(rec: dict, readings: dict) -> tuple:
       * otherwise reference or shipped REFUSED -> excluded, listing the side;
       * fewer than min_measured_conditions measured, or no held-out TONE /
         DECAY value left -> Refused.
-    Every malformed input (non-dict readings or entries, wrong ids) REFUSES."""
+    Every malformed input (non-dict readings or entries, wrong ids, one
+    condition id declared twice) REFUSES."""
     rr = (rec.get("primary_metric") or {}).get("refused_readings")
     if (not isinstance(rr, dict) or not isinstance(rr.get("min_measured_conditions"), int)
             or isinstance(rr.get("min_measured_conditions"), bool)):
@@ -514,7 +515,18 @@ def measured_set(rec: dict, readings: dict) -> tuple:
     uq = rr.get("unqualified_knobs")
     if not isinstance(uq, list) or not all(_finite(x) for x in uq):
         raise Refused("the record declares no unqualified_knobs list; the aggregate cannot be formed")
-    conds = {c["id"]: c for c in untouched_fischer(rec)}
+    conds = {}
+    for c in untouched_fischer(rec):
+        # keyed by id, so of two conditions carrying one id only the later would
+        # be read and the earlier's knob and axes never looked at (#2222).
+        # `check()` reports duplicate ids, but `min-improvement --readings`
+        # reaches this without `check()`.
+        if c["id"] in conds:
+            n = sum(1 for other in untouched_fischer(rec) if other["id"] == c["id"])
+            raise Refused(f"untouched Fischer condition {c['id']!r} is declared {n} times, and "
+                          "the aggregate keys the conditions by id: of two only the later would be "
+                          "read, so a reading would be applied to a condition it was not taken on")
+        conds[c["id"]] = c
     if not isinstance(readings, dict):
         raise Refused(f"readings must be a JSON object keyed by condition id, got "
                       f"{type(readings).__name__}")

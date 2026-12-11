@@ -30,6 +30,7 @@ import importlib
 import json
 import os
 import pathlib
+import re
 import sys
 
 import pytest
@@ -281,6 +282,76 @@ def test_cli_with_readings_answers_on_the_untouched_median(tmp_path, capsys, rec
     assert code == 0 and '"satisfiable": true' in out, out
     code, out = _cli(tmp_path, _baseline(10.0, 100.0), _untouched_readings(record, 100.0, 20.0), capsys)
     assert code == 2 and '"satisfiable": false' in out, out
+
+
+def _fischer_twice(record, at, tweak=None):
+    """The record with one untouched Fischer condition declared twice: the copy
+    goes before the original (`first`), after it (`second`) or at the end
+    (`last`), optionally `tweak`ed. Returns (record, id)."""
+    bad = copy.deepcopy(record)
+    unt = bad["conditions"]["untouched"]
+    src = next(i for i, c in enumerate(unt)
+               if (c.get("reference") or {}).get("corpus") == "fischer")
+    twin = copy.deepcopy(unt[src])
+    if tweak:
+        tweak(twin)
+    unt.insert({"first": src, "second": src + 1, "last": len(unt)}[at], twin)
+    return bad, unt[src]["id"]
+
+
+@pytest.mark.parametrize("at", ["first", "second", "last"])
+def test_measured_set_refuses_a_condition_id_the_record_declares_twice(record, at):
+    """#2222. `measured_set` keyed the untouched Fischer conditions by id blind, so
+    of two carrying one id only the later was read: its knob and axes decided the
+    exclusions and the holdout, and the reading taken under that id was applied
+    to it. `check()` reports duplicate ids, but `min-improvement --readings`
+    reaches this without `check()`. The refusal names the id and its count."""
+    bad, cid = _fischer_twice(record, at)
+    with pytest.raises(bp.Refused, match=rf"{re.escape(cid)}\b.*\b2\b"):
+        bp.measured_set(bad, _untouched_readings(record, 0, 100.0))
+
+
+def test_control_the_dropped_condition_is_the_one_at_the_unqualified_knob(record):
+    """The consequence, as a control: the committed copy of the first untouched
+    Fischer condition is a MEASURED one (a qualified knob) and its twin sits at
+    DECAY knob 0, where glide_cents is not qualified and a condition is
+    excluded whatever it reads (#602). With the knob-0 twin FIRST the unfixed
+    aggregate read the committed later copy alone and formed the full
+    six-condition measured set, the twin never seen; with it LAST the same
+    record was REFUSED, only five measurable (measured on origin/main,
+    88954f94). A verdict that moved with the ORDER of two conditions bearing
+    one id; now refused either way, naming the id and its count."""
+    def at_knob_zero(c):
+        c["model"]["decay_knob"] = 0
+    for at in ("first", "last"):
+        bad, cid = _fischer_twice(record, at, at_knob_zero)
+        with pytest.raises(bp.Refused, match=rf"{re.escape(cid)}\b.*\b2\b"):
+            bp.measured_set(bad, _untouched_readings(record, 0, 100.0))
+
+
+def test_cli_with_readings_refuses_a_repeated_condition_id(tmp_path, capsys, record):
+    """Through the entry point that reaches `measured_set` with no `check()`:
+    REFUSED (2), naming the id and its count, and no satisfiability claimed."""
+    bad, cid = _fischer_twice(record, "last")
+    rpath = tmp_path / "record.json"
+    rpath.write_text(json.dumps(bad))
+    bpath = tmp_path / "b.json"
+    bpath.write_text(json.dumps(_baseline(10.0, 20.0)))
+    rp = tmp_path / "r.json"
+    rp.write_text(json.dumps(_untouched_readings(record, 20.0, 100.0)))
+    code = bp.main(["min-improvement", "--record", str(rpath), "--baseline", str(bpath),
+                    "--readings", str(rp)])
+    out = capsys.readouterr().out
+    assert code == 2 and "REFUSED" in out, out
+    assert re.search(rf"{re.escape(cid)}\b.*\b2\b", out), out
+    assert '"satisfiable"' not in out
+
+
+def test_committed_conditions_carry_distinct_ids_so_nothing_is_refused(record):
+    """Disjoint control: the committed record's ids are distinct, so the guard
+    refuses nothing on it (the green run `test_committed_record_is_clean` and
+    every satisfiability test above depend on)."""
+    assert len({c["id"] for c in bp.untouched_fischer(record)}) == len(bp.untouched_fischer(record))
 
 
 @pytest.fixture(scope="module")

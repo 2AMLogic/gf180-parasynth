@@ -596,6 +596,22 @@ def test_verdict_refuses_a_malformed_row(tmp_path, capsys, row):
     assert "REFUSED" in capsys.readouterr().out
 
 
+def test_verdicts_tables_are_keyed_once_per_condition_and_per_voice():
+    """#2222 (b). `verdicts` keys the records by condition and each record's rows
+    by voice. Both keys are unique before that build, by two validators that run
+    first: two records of one condition fail "need one ... record per condition"
+    (also pinned through the CLI above, `same-condition-twice`), and two rows of
+    one voice fail `row_problems`. This pins both, in process, as REFUSED with
+    no ending formed -- the rows a blind table would drop are the ones that differ."""
+    dev, con = _offset_pair()
+    status, ends, why = R.verdicts([dev, dev])
+    assert status == "REFUSED" and ends == {} and any("per condition" in w for w in why), why
+    dev["rows"] = [_vrow("CH", "OFFSET", .001), _vrow("CH", "SKIRT", .9)]
+    status, ends, why = R.verdicts([dev, con])
+    assert status == "REFUSED" and ends == {}, (status, ends, why)
+    assert any("duplicate rows for ['CH']" in w for w in why), why
+
+
 def test_a_refused_row_needs_no_finite_mean_frac():
     """A row the apparatus REFUSED (e.g. non-finite samples) carries no magnitude
     that can reach an ending, so its NaN does not refuse the whole record."""
@@ -1111,6 +1127,22 @@ def test_floor_verdict_refuses_or_hedges_records_it_cannot_combine(tmp_path, cap
     out = capsys.readouterr().out
     assert why in out, out
     assert "BIAS CONFIRMED" not in out, out
+
+
+def test_floor_verdicts_tables_are_keyed_once_per_condition_and_per_voice():
+    """#2222 (b). `floor_verdicts` keys the records by condition and each record's
+    rows by voice. Both keys are unique before that build, by two validators that
+    run first: two records of one condition fail "need one ... record per
+    condition" (also pinned through the CLI above, `same-condition-twice`), and
+    two rows of one voice fail `floor_row_problems`. This pins both, in process,
+    as REFUSED with no ending formed."""
+    dev, con = _frec("dev", [_frow("CH")]), _frec("confirm", [_frow("CH")])
+    status, ends, why = R.floor_verdicts([dev, dev])
+    assert status == "REFUSED" and ends == {} and any("per condition" in w for w in why), why
+    dev["rows"] = [_frow("CH"), _frow("CH", diff_sum=0)]
+    status, ends, why = R.floor_verdicts([dev, con])
+    assert status == "REFUSED" and ends == {}, (status, ends, why)
+    assert any("duplicate rows for ['CH']" in w for w in why), why
 
 
 def test_output_floor_rows_out_round_trips_into_floor_verdict(tmp_path, monkeypatch):
