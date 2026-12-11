@@ -33,22 +33,37 @@ callee's own family raised under its name, which `raise_origins` read as no
 refusal: each row is held to the interpreter's verdict on the planted files,
 the same-named class outside the family is the rule-8 control, and each of
 the fix's three parts is reverted in memory to show which control goes red
-without it. One blind spot the fix leaves is pinned as such: a dotted base.
+without it. One blind spot the fix leaves is pinned as such: a dotted base
+through ANOTHER module's family. A dotted base that IS the common base is
+resolved since #2311 -- see that section.
 The #2093 section plants a RELATIVE from-import shadowing the family name or
 a subclass of it, which bound nothing: the callee is RUN as a member of a real
 package so the import resolves, each row is held to the interpreter's verdict,
 and each part of the fix is reverted in memory -- the pre-filter's two new
 terms one at a time, each on a tree only that term holds (#2228). A second
 blind spot is pinned as such: the module's `.Refused` attribute after the
-rebind.
+rebind. The #2311 section plants a family kept under another name through
+the COMMON base
+(`class Rejected(refusal.Refused, ValueError)`, qualified_domain's refusal,
+invisible to every name-keyed reading and an exit-1 traceback at four entry
+points): each row is held to the interpreter, the rule-8 input is a module
+with TWO such families where the handler for one must not cover the other,
+and the cheap imitation -- the origin read as the module -- goes red under
+it. The same section pins the INVERSE term (an `except ValueError` that
+absorbs such a refusal, in Python's handler order) and the BY-NAME filter
+pass (`except Exception as e` + `type(e).__name__`, dead when an earlier
+handler catches the class first), each with its revert.
 """
 from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import importlib.util
+import io
 import json
 import pathlib
+import re
 import sys
 import types
 
@@ -2969,19 +2984,20 @@ def test_a_collision_where_no_candidate_raises_a_refusal_is_not_a_site(tmp_path)
     assert _sites_for(files, idx, "caller_amb_other") == []
 
 
-def test_a_dotted_base_is_not_resolved_and_the_refusal_escapes_unlisted(tmp_path, monkeypatch):
-    """A stated blind spot, pinned. `class Unbindable(refusal.Refused)` has
-    no family NAME for a base, so the class is no family subclass by the
-    rule this fix adds and its raise stays unread: the census holds no row
-    while the interpreter lets the refusal out of the caller. On this tree
-    that is the shape of a family kept under another name (`class
-    Refusal(refusal.Refused, Exception)`), which the census cannot see on
-    the raise or the handler side either; it is filed on its own, not
-    absorbed here."""
-    files, idx = _local_tree(tmp_path, {"subclass_callee": DOTTED_BASE_CALLEE,
+def test_a_dotted_base_through_another_modules_family_is_not_resolved_and_the_refusal_escapes_unlisted(
+        tmp_path, monkeypatch):
+    """A stated blind spot, pinned. `class Unbindable(mod_a.Refused)` has the
+    family of ANOTHER module for a base, dotted: not the common base, no
+    family NAME in this module, so the class is no family subclass by the
+    rule this fix adds and its raise stays unread -- the census holds no row
+    while the interpreter lets the refusal out of the caller. The common
+    base dotted (`class Unbindable(refusal.Refused)`) IS resolved since
+    #2311; this shape, a sibling's family under a dotted base, is #2015's
+    and is filed there, not absorbed here."""
+    files, idx = _local_tree(tmp_path, {"subclass_callee": SIBLING_DOTTED_BASE_CALLEE,
                                         "caller_sub_unguarded": SUBCLASS_CALLER_UNGUARDED})
     info = idx[str(tmp_path / "subclass_callee.py")]
-    assert info.family_subclasses == {}, vars(info)
+    assert (info.family_subclasses, info.root_subclasses) == ({}, {}), vars(info)
     assert _sites_for(files, idx, "caller_sub_unguarded") == []
     assert _subclass_verdict(monkeypatch, tmp_path, "caller_sub_unguarded") == "escaped"
 
@@ -3012,8 +3028,12 @@ def test_with_the_rebinding_reverted_a_shadowed_subclass_name_is_counted_again(t
     under it: a site invented for a raise Python cannot catch as a refusal."""
     mut = _scanner_with(
         "                for nm in bound:\n"
-        "                    self.family_subclasses.pop(nm, None)",
-        "                pass")
+        "                    self.family_subclasses.pop(nm, None)\n"
+        "                    self.root_subclasses.pop(nm, None)\n"
+        "                    self.module_classes.pop(nm, None)",
+        "                for nm in bound:\n"
+        "                    self.root_subclasses.pop(nm, None)\n"
+        "                    self.module_classes.pop(nm, None)")
     files = _local_tree(tmp_path, {"foreign": FOREIGN_CLASS,
                                    "subclass_callee": SHADOWED_SUBCLASS_CALLEE,
                                    "caller_sub_unguarded": SUBCLASS_CALLER_UNGUARDED})[0]
@@ -3619,3 +3639,636 @@ def test_the_relative_term_alone_holds_a_rebound_name_module_in_the_census(tmp_p
     mut = _scanner_with("                           or FAMILY_NAME in self.relative\n", "")
     assert mut.build_index(files)[str(tmp_path / "name_only.py")].has_family is False
     assert _mutant_rows(mut, files) == {}
+
+
+# ---------------------------------------------------------------------------
+# #2311 controls: a family under another name through the COMMON base
+# ---------------------------------------------------------------------------
+# Every reading in this scan was keyed on the class NAME `Refused`, so a
+# module whose refusal is `class Rejected(refusal.Refused, ValueError)` --
+# qualified_domain's, once a bare ValueError -- had no family to the census:
+# `has_family` was False, a `raise Rejected(...)` read as nothing, and a
+# caller's `except qd.Rejected` read as shape `other`. The refusal escaped
+# release_manifest.py, r1_candidate.py and two more entry points as an
+# exit-1 traceback (#2292), and the census held no row for any of them. The
+# class is on the common base now (its ValueError kept, so `except ValueError`
+# consumers still catch it), and the census reads it as a family of its own
+# module's: origin `<stem>.<Name>`, THE CLASS. Each control plants the shape
+# and holds the row to what the interpreter does with the planted files.
+#
+# Rule 8's guard-defeating input is the cheap imitation that reads such a
+# class's origin as its MODULE (what a `Refused`-named family's origin is): a
+# module with two such families would then have one origin for both, and
+# `except <mod>.<one>` would cover the other -- a false covered. The origin
+# must be the class.
+
+# the issue's shape: qualified_domain's class, by another name
+ROOT_SUBCLASS_CALLEE = '''
+import refusal
+
+class Rejected(refusal.Refused, ValueError):   # on the common base; ValueError kept
+    pass
+
+RAISED = []
+
+def load_capture(p):
+    RAISED.append(p)
+    raise Rejected(f"cannot bind {p}")
+'''
+
+# the same class under a name nothing keys on: the rename defeat
+ROOT_SUBCLASS_RENAMED_CALLEE = ROOT_SUBCLASS_CALLEE.replace("Rejected", "Bad")
+
+# two families of one module, SIBLINGS of each other: `Refused` is not a base of `Rejected`
+TWO_ROOTS_CALLEE = '''
+import refusal
+
+class Refused(refusal.Refused):
+    pass
+
+class Rejected(refusal.Refused, ValueError):
+    pass
+
+RAISED = []
+
+def load_capture(p):
+    RAISED.append(p)
+    raise Rejected(f"cannot bind {p}")
+
+def plain(p):
+    RAISED.append(p)
+    raise Refused("plain")
+'''
+
+# a dotted base that is ANOTHER module's family, not the common base
+SIBLING_DOTTED_BASE_CALLEE = '''
+import mod_a
+
+class Unbindable(mod_a.Refused):              # a sibling module's class, dotted
+    pass
+
+RAISED = []
+
+def load_capture(p):
+    RAISED.append(p)
+    raise Unbindable(f"cannot bind {p}")
+'''
+
+ROOT_CALLER_EXACT_DOTTED = '''
+import subclass_callee
+
+def go(p):
+    try:
+        return subclass_callee.load_capture(p)
+    except subclass_callee.Rejected as e:    # the class, by its own name
+        return f"REFUSED {e}"
+'''
+
+ROOT_CALLER_EXACT_BARE = '''
+import subclass_callee
+from subclass_callee import Rejected
+
+def go(p):
+    try:
+        return subclass_callee.load_capture(p)
+    except Rejected as e:                    # borrowed by from-import: the same class
+        return f"REFUSED {e}"
+'''
+
+ROOT_CALLER_OTHER_FAMILY = '''
+import subclass_callee
+
+def go(p):
+    try:
+        return subclass_callee.load_capture(p)
+    except subclass_callee.Refused as e:     # the module's OTHER family: a sibling of Rejected
+        return f"REFUSED {e}"
+'''
+
+ROOT_CALLER_EXACT_PLAIN = '''
+import subclass_callee
+
+def go(p):
+    try:
+        return subclass_callee.plain(p)
+    except subclass_callee.Refused as e:     # the Refused-named family: covered as ever
+        return f"REFUSED {e}"
+'''
+
+
+def _handler_reached(monkeypatch, tmp_path: pathlib.Path, caller: str,
+                     fn: str | None = "go") -> str:
+    """Which handler the INTERPRETER reached in a planted caller of
+    `subclass_callee`: the string its handler returned, `escaped` when the
+    refusal left it, `left-as-<class>` for anything else. `fn=None` runs the
+    module as `__main__` and reads its exit status: the fixtures exit 2 from
+    a handler and would exit 1 from a traceback."""
+    import refusal                            # noqa: E402  (tools/ is on sys.path above)
+    for stem in ("mod_a", "mod_b", "relay", "foreign", "subclass_callee"):
+        if (tmp_path / f"{stem}.py").exists():
+            _import(monkeypatch, tmp_path / f"{stem}.py")
+    callee = sys.modules["subclass_callee"]
+    path = tmp_path / f"{caller}.py"
+    if fn is None:
+        monkeypatch.setattr(sys, "dont_write_bytecode", True)
+        spec = importlib.util.spec_from_file_location("__main__", path)
+        mod = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, "__main__", mod)
+        try:
+            spec.loader.exec_module(mod)
+        except SystemExit as e:
+            verdict = f"exit-{e.code}"
+        except refusal.Refused:
+            verdict = "escaped"
+        else:
+            verdict = "no-exit"
+    else:
+        mod = _import(monkeypatch, path)
+        try:
+            got = getattr(mod, fn)("x")
+            verdict = "caught" if got is None else got
+        except refusal.Refused:
+            verdict = "escaped"
+        except Exception as e:               # noqa: BLE001  reported, never swallowed
+            verdict = f"left-as-{type(e).__name__}"
+    return verdict if callee.RAISED else "not-run"
+
+
+@pytest.mark.parametrize("callee", [ROOT_SUBCLASS_CALLEE, ROOT_SUBCLASS_RENAMED_CALLEE],
+                         ids=["named-Rejected", "named-Bad"])
+def test_a_class_on_the_common_base_under_another_name_is_a_family_of_its_own_module(
+        tmp_path, monkeypatch, callee):
+    """Red first on the shipped scanner until #2311: `has_family` was False
+    for the module, so this unguarded caller was ABSENT from the census while
+    the interpreter let the refusal out. The name is parametrised because the
+    old reading keyed on it: a class called `Bad` is read exactly like one
+    called `Rejected`. The origin is the class, and the module-level assertion
+    keeps the control honest about which fix passes it."""
+    name = "Rejected" if callee is ROOT_SUBCLASS_CALLEE else "Bad"
+    files, idx = _local_tree(tmp_path, {"subclass_callee": callee,
+                                        "caller_root_unguarded": SUBCLASS_CALLER_UNGUARDED})
+    info = idx[str(tmp_path / "subclass_callee.py")]
+    assert (info.has_family, info.root_subclasses, dict(info.family_subclasses)) == (
+        True, {name: f"subclass_callee.{name}"}, {name: frozenset({f"subclass_callee.{name}"})}), vars(info)
+    assert rss.raise_origins(info, "load_capture") == {f"subclass_callee.{name}"}
+    assert _handler_reached(monkeypatch, tmp_path, "caller_root_unguarded") == "escaped"
+    got = _sites_for(files, idx, "caller_root_unguarded")
+    assert len(got) == 1, got
+    assert (got[0]["origins"], got[0]["classification"], got[0]["guard"],
+            got[0]["uncovered"]) == ([f"subclass_callee.{name}"], "candidate-escape", "none",
+                                     [f"subclass_callee.{name}"]), got[0]
+
+
+@pytest.mark.parametrize("caller,fn,python,row", [
+    pytest.param(SUBCLASS_CALLER_UNGUARDED, "go", "escaped",
+                 ("candidate-escape", "none", ["subclass_callee.Rejected"]), id="unguarded"),
+    pytest.param(SUBCLASS_CALLER_BASE, "go", "caught",
+                 ("covered(base)", "base", []), id="base-guard"),
+    pytest.param(ROOT_CALLER_EXACT_DOTTED, "go", "REFUSED cannot bind x",
+                 ("covered(exact)", "exact", []), id="the-class-dotted"),
+    pytest.param(ROOT_CALLER_EXACT_BARE, "go", "REFUSED cannot bind x",
+                 ("covered(exact)", "exact", []), id="the-class-borrowed"),
+    pytest.param(SUBCLASS_CALLER_CLI_BASE, None, "exit-2",
+                 ("covered(cli-base)", "none", []), id="cli-base-boundary"),
+])
+def test_the_census_row_of_a_root_subclass_raise_follows_the_interpreter(
+        tmp_path, monkeypatch, caller, fn, python, row):
+    """Read as a family of its own module, the class is covered by the base
+    and by ITS OWN name -- dotted or borrowed -- and escapes under no guard.
+    Each row is what the interpreter did with the planted files, so a
+    resolution to some other origin (the base module's, say) cannot pass:
+    `except subclass_callee.Rejected` is `exact` here and would leave that
+    origin uncovered."""
+    files, idx = _local_tree(tmp_path, {"subclass_callee": ROOT_SUBCLASS_CALLEE,
+                                        "caller_root": caller})
+    assert _handler_reached(monkeypatch, tmp_path, "caller_root", fn) == python, caller
+    got = _sites_for(files, idx, "caller_root")
+    assert len(got) == 1, got
+    assert (got[0]["origins"], got[0]["classification"], got[0]["guard"],
+            got[0]["uncovered"]) == (["subclass_callee.Rejected"], *row), got[0]
+
+
+def test_a_handler_for_the_modules_other_family_does_not_cover_a_root_subclass(tmp_path, monkeypatch):
+    """Rule 8: the input that defeats a fix reading the origin as the MODULE.
+    The callee has `Refused(refusal.Refused)` AND `Rejected(refusal.Refused,
+    ValueError)` -- siblings, neither a base of the other -- and the caller
+    guards `except subclass_callee.Refused`. The interpreter lets Rejected
+    out; a census with one origin per module would read it covered(exact).
+    The Refused-named family beside it keeps its row, covered as ever."""
+    files, idx = _local_tree(tmp_path, {"subclass_callee": TWO_ROOTS_CALLEE,
+                                        "caller_root_other": ROOT_CALLER_OTHER_FAMILY,
+                                        "caller_root_plain": ROOT_CALLER_EXACT_PLAIN})
+    assert _handler_reached(monkeypatch, tmp_path, "caller_root_other") == "escaped"
+    other = _sites_for(files, idx, "caller_root_other")
+    assert len(other) == 1 and (other[0]["origins"], other[0]["classification"],
+                                other[0]["guard"], other[0]["uncovered"]) == (
+        ["subclass_callee.Rejected"], "candidate-escape", "exact",
+        ["subclass_callee.Rejected"]), other[0]
+    assert _handler_reached(monkeypatch, tmp_path, "caller_root_plain") == "REFUSED plain"
+    plain = _sites_for(files, idx, "caller_root_plain")
+    assert len(plain) == 1 and (plain[0]["origins"], plain[0]["classification"]) == (
+        ["subclass_callee"], "covered(exact)"), plain[0]
+
+
+def test_with_the_common_base_unread_the_root_subclass_site_is_absent_again(tmp_path):
+    """Mutant 1 of 3: `_family_through` back to reading a family NAME alone,
+    the pre-#2311 reader. The issue's own measurement, re-derived: the module
+    reads family-less, the raise reads as nothing, and the unguarded caller
+    is gone from the census -- the red-first control red under it."""
+    mut = _scanner_with(
+        "        if txt == f\"{BASE_STEM}.{FAMILY_NAME}\":\n"
+        "            return {BASE_STEM}          # the common base itself, dotted (#2311)\n",
+        "")
+    files = _local_tree(tmp_path, {"subclass_callee": ROOT_SUBCLASS_CALLEE,
+                                   "caller_root_unguarded": SUBCLASS_CALLER_UNGUARDED})[0]
+    idx = mut.build_index(files)
+    assert idx[str(tmp_path / "subclass_callee.py")].has_family is False
+    assert [s for s in mut.scan(files, idx) if "caller_root_unguarded.py" in s["site"]] == []
+
+
+def test_with_the_handler_side_unread_an_exact_root_subclass_guard_is_a_false_escape(tmp_path):
+    """Mutant 2 of 3: the handler side alone reverted -- `except <mod>.<Name>`
+    back to shape `other`. The raise is read, so the site is present, but a
+    guard the interpreter reaches reads `candidate-escape`: fixing one side
+    without the other turns an absence into a false escape (#2011's warning)."""
+    mut = _scanner_with(
+        "            elif (root := _root_origin(by_stem, stem, txt.split(\".\", 1)[1])):\n",
+        "            elif False:\n"
+        "                root = None\n")
+    files = _local_tree(tmp_path, {"subclass_callee": ROOT_SUBCLASS_CALLEE,
+                                   "caller_root_exact": ROOT_CALLER_EXACT_DOTTED})[0]
+    idx = mut.build_index(files)
+    got = [s for s in mut.scan(files, idx) if "caller_root_exact.py" in s["site"]]
+    assert [(s["classification"], s["uncovered"]) for s in got] == [
+        ("candidate-escape", ["subclass_callee.Rejected"])], got
+    shipped = rss.build_index(files)
+    assert [(s["classification"], s["uncovered"]) for s in rss.scan(files, shipped)
+            if "caller_root_exact.py" in s["site"]] == [("covered(exact)", [])]
+
+
+def test_with_the_origin_read_as_the_module_the_rule_8_control_goes_red(tmp_path):
+    """Mutant 3 of 3: the fix as its own cheap imitation -- a root subclass's
+    origin is its MODULE, as a `Refused`-named family's is. The two-family
+    control is red under it: `except subclass_callee.Refused` reads
+    covered(exact) while the interpreter lets Rejected out."""
+    mut = _scanner_with(
+        "                    fams = (fams - {BASE_STEM}) | {origin}\n",
+        "                    fams = (fams - {BASE_STEM}) | {self.path.stem}\n")
+    files = _local_tree(tmp_path, {"subclass_callee": TWO_ROOTS_CALLEE,
+                                   "caller_root_other": ROOT_CALLER_OTHER_FAMILY})[0]
+    idx = mut.build_index(files)
+    got = [s for s in mut.scan(files, idx) if "caller_root_other.py" in s["site"]]
+    assert [(s["origins"], s["classification"]) for s in got] == [
+        (["subclass_callee"], "covered(exact)")], got
+
+
+# ---------------------------------------------------------------------------
+# #2311 controls: the INVERSE term -- a refusal absorbed by a builtin-base handler
+# ---------------------------------------------------------------------------
+# A refusal that kept a builtin base is caught by any `except <builtin>` around
+# it, in Python's order, and rendered as whatever that handler renders: the
+# #2292 class in its other direction. Before this term such a site read
+# `candidate-escape` -- "no guard" -- when a guard did catch it, by the wrong
+# class; or `covered(base)` when the refusal handler sat AFTER the absorbing
+# one and was never reached. Both are wrong in the direction that matters, so
+# each row here is held to the handler the interpreter actually reached.
+
+ABSORB_CALLER_LOCAL = '''
+import subclass_callee
+
+def go(p):
+    try:
+        return subclass_callee.load_capture(p)
+    except ValueError as e:                  # catches the refusal -- as a ValueError
+        return f"bad input {e}"
+'''
+
+ABSORB_CALLER_CLI = '''
+import sys
+import subclass_callee
+
+def go(p):
+    return subclass_callee.load_capture(p)   # unguarded here
+
+def main():
+    try:
+        return go("x")
+    except (ValueError, OSError) as e:       # the boundary absorbs it
+        print(f"bad input {e}")
+        return 2
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+ABSORB_CALLER_REFUSAL_FIRST = '''
+import refusal
+import subclass_callee
+
+def go(p):
+    try:
+        return subclass_callee.load_capture(p)
+    except refusal.Refused as e:             # written FIRST: the refusal handler wins
+        return f"REFUSED {e}"
+    except ValueError as e:
+        return f"bad input {e}"
+'''
+
+ABSORB_CALLER_BUILTIN_FIRST = '''
+import refusal
+import subclass_callee
+
+def go(p):
+    try:
+        return subclass_callee.load_capture(p)
+    except ValueError as e:                  # written FIRST: absorbs it; the guard below is dead
+        return f"bad input {e}"
+    except refusal.Refused as e:
+        return f"REFUSED {e}"
+'''
+
+ABSORB_CALLER_OTHER_BUILTIN = '''
+import subclass_callee
+
+def go(p):
+    try:
+        return subclass_callee.load_capture(p)
+    except KeyError as e:                    # a builtin the class does NOT derive from
+        return f"bad input {e}"
+'''
+
+
+@pytest.mark.parametrize("callee,caller,fn,python,classification", [
+    pytest.param(ROOT_SUBCLASS_CALLEE, ABSORB_CALLER_LOCAL, "go", "bad input cannot bind x",
+                 "absorbed(ValueError)", id="around-the-call"),
+    pytest.param(ROOT_SUBCLASS_CALLEE, ABSORB_CALLER_CLI, None, "exit-2",
+                 "absorbed(cli-ValueError)", id="at-the-cli-boundary"),
+    pytest.param(ROOT_SUBCLASS_CALLEE, ABSORB_CALLER_BUILTIN_FIRST, "go", "bad input cannot bind x",
+                 "absorbed(ValueError)", id="builtin-handler-written-first"),
+    pytest.param(ROOT_SUBCLASS_RENAMED_CALLEE, ABSORB_CALLER_LOCAL, "go", "bad input cannot bind x",
+                 "absorbed(ValueError)", id="named-Bad"),
+])
+def test_a_builtin_base_handler_that_catches_the_refusal_is_reported_as_absorbing_it(
+        tmp_path, monkeypatch, callee, caller, fn, python, classification):
+    """Red first on the scanner without the term: the first three read
+    `candidate-escape` (the third, `covered(base)`, by presence credit over a
+    handler Python never reaches) while the interpreter caught the refusal as
+    a ValueError. The row names the base and where: around the call, or at
+    the boundary. The class name is parametrised: the term reads the class's
+    BASES, never its name."""
+    files, idx = _local_tree(tmp_path, {"subclass_callee": callee, "caller_absorb": caller})
+    assert _handler_reached(monkeypatch, tmp_path, "caller_absorb", fn) == python, caller
+    got = _sites_for(files, idx, "caller_absorb")
+    assert len(got) == 1, got
+    assert (got[0]["classification"], got[0]["uncovered"]) == (
+        classification, [got[0]["origins"][0]]), got[0]
+
+
+@pytest.mark.parametrize("callee,caller,python,classification", [
+    pytest.param(ROOT_SUBCLASS_CALLEE, ABSORB_CALLER_REFUSAL_FIRST, "REFUSED cannot bind x",
+                 "covered(base)", id="refusal-handler-written-first"),
+    pytest.param(ROOT_SUBCLASS_CALLEE, ABSORB_CALLER_OTHER_BUILTIN, "escaped",
+                 "candidate-escape", id="a-builtin-the-class-does-not-derive-from"),
+    pytest.param(SUBCLASS_CALLEE, ABSORB_CALLER_LOCAL, "escaped",
+                 "candidate-escape", id="a-refusal-that-kept-no-builtin-base"),
+])
+def test_nothing_else_is_absorbed(tmp_path, monkeypatch, callee, caller, python, classification):
+    """Rule 8, three ways. A refusal handler written before the absorbing one
+    is reached first: covered, as ever. A builtin the class does not derive
+    from catches nothing: an escape. A refusal on the common base alone
+    (`class Refused(refusal.Refused, Exception)`) has no absorbable base: an
+    `except ValueError` around it is `other`, and the site stays an escape --
+    the term reads the class's bases, so it cannot be satisfied by any
+    handler that merely spells a builtin."""
+    files, idx = _local_tree(tmp_path, {"subclass_callee": callee, "caller_absorb": caller})
+    assert _handler_reached(monkeypatch, tmp_path, "caller_absorb") == python, caller
+    got = _sites_for(files, idx, "caller_absorb")
+    assert len(got) == 1 and got[0]["classification"] == classification, got
+
+
+def test_with_the_absorb_term_reverted_the_absorbed_sites_read_as_escapes_or_covered(tmp_path):
+    """Mutant: `absorbable_bases` back to nothing -- no class has a builtin
+    base to be caught by. The call-site and boundary controls read
+    `candidate-escape` and the handler-order one reads `covered(base)`, the
+    two wrong answers the term exists to replace."""
+    mut = _scanner_with(
+        "    stem, _, name = origin.partition(\".\")\n"
+        "    mods = by_stem.get(stem, [])\n",
+        "    return frozenset()\n"
+        "    stem, _, name = origin.partition(\".\")\n"
+        "    mods = by_stem.get(stem, [])\n")
+    for caller, was in ((ABSORB_CALLER_LOCAL, "candidate-escape"), (ABSORB_CALLER_CLI, "candidate-escape"),
+                        (ABSORB_CALLER_BUILTIN_FIRST, "covered(base)")):
+        files = _local_tree(tmp_path, {"subclass_callee": ROOT_SUBCLASS_CALLEE,
+                                       "caller_absorb": caller})[0]
+        idx = mut.build_index(files)
+        got = [s for s in mut.scan(files, idx) if "caller_absorb.py" in s["site"]]
+        assert [(s["classification"]) for s in got] == [was], (caller, got)
+
+
+# ---------------------------------------------------------------------------
+# #2311 controls: the BY-NAME filter -- `except Exception as e` + type(e).__name__
+# ---------------------------------------------------------------------------
+# fpga/play_song.py caught qualified_domain.Rejected by NAME: `except Exception
+# as exc: if type(exc).__name__ != "Rejected": raise`. The branch was DEAD --
+# Rejected is a ValueError, so the `except (ValueError, OSError)` above it
+# caught it first -- and the dedicated message it printed never printed. The
+# pass lists every such filter with what an earlier handler of the same try
+# does to the class; a name the module cannot bind is reported as unresolved,
+# never guessed: two unrelated classes called `Rejected` are in this tree, a
+# verdict and a refusal (tools/refusal_exit_census.py records how that name
+# was wrong before it was right).
+
+QD_STUB = '''
+import refusal
+
+class Rejected(refusal.Refused, ValueError):
+    pass
+
+def check_note(note, regs):
+    raise Rejected("not in the release")
+'''
+
+NAME_FILTER_DEAD = '''
+import sys
+import refusal
+import qualified_domain as qd
+
+def go(p):
+    return qd.check_note(p, {})
+
+def main():
+    try:
+        go(60)
+    except (ValueError, OSError) as exc:     # catches qd.Rejected first: it is a ValueError
+        print(f"REFUSED -- {exc}")
+        return 2
+    except Exception as exc:                 # qualified_domain.Rejected -- by NAME, and dead
+        if type(exc).__name__ != "Rejected":
+            raise
+        print("REFUSED -- outside the qualified release domain")
+        return 2
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+NAME_FILTER_LIVE = '''
+import sys
+import refusal
+import qualified_domain as qd
+
+def go(p):
+    return qd.check_note(p, {})
+
+def main():
+    try:
+        go(60)
+    except Exception as exc:                 # by NAME, and this one is what catches it
+        if type(exc).__name__ != "Rejected":
+            raise
+        print("REFUSED -- outside the qualified release domain")
+        return 2
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+NAME_FILTER_UNRESOLVED = NAME_FILTER_LIVE.replace('"Rejected"', '"NoSuchClass"')
+
+
+def _name_filters(tmp_path, caller: str) -> list[dict]:
+    files = _local_tree(tmp_path, {"qualified_domain": QD_STUB, "caller_filter": caller})[0]
+    idx = rss.build_index(files)
+    scope = [tmp_path / "caller_filter.py"]
+    return rss.name_filter_census(scope, idx, rss.stem_map(idx), rss.scan(scope, idx))
+
+
+def _qd_verdict(monkeypatch, tmp_path: pathlib.Path) -> str:
+    """What the INTERPRETER prints and exits for a planted by-name-filter
+    caller of the qualified_domain stub, run as `__main__`."""
+    _import(monkeypatch, tmp_path / "qualified_domain.py")
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    spec = importlib.util.spec_from_file_location("__main__", tmp_path / "caller_filter.py")
+    mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "__main__", mod)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        try:
+            spec.loader.exec_module(mod)
+        except SystemExit as e:
+            return f"exit-{e.code} {out.getvalue().strip()}"
+    return f"no-exit {out.getvalue().strip()}"
+
+
+def test_a_by_name_filter_behind_a_handler_that_already_catches_the_class_is_dead(tmp_path, monkeypatch):
+    """The play_song shape, red first on the scanner without the pass (no
+    row at all). The interpreter reaches the `(ValueError, OSError)` handler
+    and prints the generic message; the by-name branch never runs. The name
+    `Rejected` is a bare string in the filter: it is bound to the one class
+    the module's own sites raise under that name."""
+    rows = _name_filters(tmp_path, NAME_FILTER_DEAD)
+    assert [(r["filter"], r["status"]) for r in rows] == [("Rejected", "dead")], rows
+    assert "caller_filter.py:" in rows[0]["site"], rows[0]
+    assert _qd_verdict(monkeypatch, tmp_path) == "exit-2 REFUSED -- not in the release"
+
+
+def test_a_by_name_filter_that_is_what_catches_the_class_is_live(tmp_path, monkeypatch):
+    """No earlier handler: the filter is reached, and the interpreter prints
+    the dedicated message through it. Reported live -- the class form,
+    `except refusal.Refused`, is what the common base is for."""
+    rows = _name_filters(tmp_path, NAME_FILTER_LIVE)
+    assert [(r["filter"], r["status"]) for r in rows] == [("Rejected", "live")], rows
+    assert _qd_verdict(monkeypatch, tmp_path) == (
+        "exit-2 REFUSED -- outside the qualified release domain")
+
+
+def test_a_by_name_filter_on_a_name_the_module_cannot_bind_is_unresolved(tmp_path):
+    """Rule 8: a filter is reported for the NAME it spells, never for a class
+    somebody guessed. Nothing here raises, imports or defines `NoSuchClass`,
+    so the row says so; the status `dead` is a claim about a class and is
+    not made without one."""
+    rows = _name_filters(tmp_path, NAME_FILTER_UNRESOLVED)
+    assert [(r["filter"], r["status"]) for r in rows] == [("NoSuchClass", "unresolved")], rows
+
+
+def test_with_the_earlier_handler_unread_the_dead_filter_reads_live(tmp_path):
+    """Mutant: the builtin-base check gone from `_filter_status`. The dead
+    control is red under it -- the pass would tell a reader the filter is
+    what catches the class while the interpreter never reaches it."""
+    mut = _scanner_with(
+        "        if builtins & _handler_builtins(h):\n"
+        "            return \"dead\"                      # one of its bases, named\n",
+        "")
+    files = _local_tree(tmp_path, {"qualified_domain": QD_STUB,
+                                   "caller_filter": NAME_FILTER_DEAD})[0]
+    idx = mut.build_index(files)
+    scope = [tmp_path / "caller_filter.py"]
+    got = mut.name_filter_census(scope, idx, mut.stem_map(idx), mut.scan(scope, idx))
+    assert [(r["filter"], r["status"]) for r in got] == [("Rejected", "live")], got
+
+
+# ---------------------------------------------------------------------------
+# #2311 on the real tree: invariants, never the current classification
+# ---------------------------------------------------------------------------
+# A pin on "midi_session.py:347 is an escape" would go red on the repair that
+# guards it, and a gate that reds on other people's work gets trained away.
+# What holds whatever the guards say: every call into qualified_domain's
+# raising defs is a row, with the class as its origin; and every by-name
+# filter in the scanned files is a row.
+
+RAISING_QD = ("check_patch", "check_note", "check_inc", "check_stream")
+
+
+def test_every_qualified_domain_call_is_a_row_with_the_class_as_its_origin():
+    files = rss.tracked_files()
+    scope = [f for f in files if any(str(f.relative_to(rss.ROOT)).startswith(r + "/")
+                                     for r in rss.SCAN_ROOTS)]
+    idx = rss.build_index(files)
+    sites = rss.scan(scope, idx)
+    qd = [s for s in sites if s["callee"].startswith("qualified_domain.")]
+    assert qd, "the tree holds calls into qualified_domain's raising defs"
+    assert all(s["origins"] == ["qualified_domain.Rejected"] for s in qd), qd
+    # an independent count, by AST: every `qd.<raising def>(...)` in the scope
+    calls = 0
+    for f in scope:
+        info = idx.get(str(f))
+        if info is None:
+            continue
+        calls += sum(1 for n in ast.walk(info.tree)
+                     if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                     and isinstance(n.func.value, ast.Name) and n.func.value.id == "qd"
+                     and n.func.attr in RAISING_QD)
+    assert len(qd) == calls, (len(qd), calls)
+
+
+def test_every_by_name_filter_in_the_scanned_files_is_a_row():
+    files = rss.tracked_files()
+    scope = [f for f in files if any(str(f.relative_to(rss.ROOT)).startswith(r + "/")
+                                     for r in rss.SCAN_ROOTS)]
+    idx = rss.build_index(files)
+    sites = rss.scan(scope, idx)
+    rows = rss.name_filter_census(scope, idx, rss.stem_map(idx), sites)
+    # the independent count, by text and indentation (no AST, no class read):
+    # each `except Exception as <name>:` line, and whether the block under it
+    # compares `type(<name>).__name__` with a string. A name merely printed in
+    # the block (`f"{type(e).__name__}: {e}"`, 31 handlers in this tree) is
+    # not a filter and is not counted.
+    spelled = []
+    for f in scope:
+        lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+        for i, line in enumerate(lines):
+            m = re.match(r"^(\s*)except\s+(?:Exception|BaseException)\s+as\s+(\w+)\s*:", line)
+            if not m:
+                continue
+            indent, name = len(m.group(1)), m.group(2)
+            body = []
+            for later in lines[i + 1:]:
+                if later.strip() and (len(later) - len(later.lstrip())) <= indent:
+                    break
+                body.append(later)
+            if any(re.search(rf"type\({re.escape(name)}\)\.__name__\s*(==|!=|\bin\b|\bnot\s+in\b)",
+                             l) for l in body):
+                spelled.append(f"{f.relative_to(rss.ROOT)}:{i + 1}")
+    assert sorted(r["site"] for r in rows) == sorted(spelled), (rows, spelled)
+    assert all(r["status"] in ("dead", "live", "unresolved") for r in rows), rows

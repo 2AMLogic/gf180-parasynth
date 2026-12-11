@@ -58,6 +58,22 @@ def test_a_note_outside_the_qualified_range_is_refused_not_repitched():
         assert rc == 0, (argv, err)
 
 
+def test_an_out_of_domain_note_prints_the_dedicated_refusal_by_class():
+    """#2311: the `except Exception` branch that filtered on the NAME
+    "Rejected" was dead -- qd.Rejected is a ValueError, so the handler
+    above it caught it first and this message never printed. Rejected is on
+    refusal.Refused now and the base handler comes first, by class."""
+    import sys
+    sys.path.insert(0, str(ps.ROOT) + "/fpga/release")
+    sys.path.insert(0, str(ps.ROOT) + "/tools")
+    import qualified_domain as qd
+    import refusal
+    assert issubclass(qd.Rejected, refusal.Refused)
+    rc, _out, err = run(["--notes", "G9:1", "--dry-run"])
+    assert rc == 2, err
+    assert "play_song: REFUSED -- outside the qualified release domain: " in err, err
+
+
 def test_every_song_is_deliverable():
     for name in ps.SONGS:
         rc, out, err = run(["--song", name, "--dry-run"])

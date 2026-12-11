@@ -58,7 +58,7 @@
   "pulse2x_admitted_on": [
    "r2"
   ],
-  "qualified_domain_sha256": "cbd9d6eb6fb7c35d2f7cd58a1e32c5f4d092da69ce52b32e843ddbd1b0a21580"
+  "qualified_domain_sha256": "9d6d0eb808f57d69a4415b1041d56502d70ac6c19bebf701de0f80c0826b74ab"
  },
  "evidence": {
   "summary": "fpga/reports/r2/summary.json",
