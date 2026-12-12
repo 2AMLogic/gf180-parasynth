@@ -57,7 +57,7 @@ def run(vivado, dcp, xdc_text, d: Path, apply: str = "") -> dict:
            "report": rpt.read_text() if rpt.exists() else None,
            "check_report": xb.check_report(rpt.read_text(), xdc_text) if rpt.exists() else None,
            "exceptions": exc.read_text() if exc.exists() else None}
-    out["check_route"] = (xb.check_route(rpt.read_text(), exc.read_text(), xb.XDC.read_text())
+    out["check_route"] = (xb.check_route(rpt.read_text(), exc.read_text(), xdc_text)
                           if rpt.exists() and exc.exists() else None)
     return out
 
