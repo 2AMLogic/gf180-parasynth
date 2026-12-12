@@ -112,7 +112,26 @@ WHAT THIS SCAN RESOLVES that the #1160 one-off dotted-call grep could not:
     that term keeps. The subclass term reaches `class Sub(Refused)` followed
     by `import x as Refused` -- no relative import there -- where the module
     was skipped whole: `[]` -> `[covered(exact), candidate-escape]`. The
-    escape is right; the `covered(exact)` is the residual named below;
+    escape is right; the `covered(exact)` it also read before #2220 was the
+    residual, closed by the `.Refused` bullet below;
+  * an import that rebinds the module's `.Refused` leaves that attribute
+    UNKNOWN, not the local class (#2220): after `from . import Refused`,
+    `import x as Refused` or `from foreign import Other as Refused`, an
+    `except <mod>.Refused` at a caller is no family guard -- it reads
+    `other` -- so a subclass derived from the local class BEFORE the rebind
+    reads `candidate-escape` where it read `covered(exact)` while the
+    interpreter let the refusal out. `origin_of` carries UNKNOWN through a
+    re-export and keeps it apart from None, which says the module is not
+    indexed and is the one case where a handler falls back to its stem. The
+    last of those imports unbinds the family NAME at module level as well,
+    so a later `raise Refused(...)` is no origin of this module's -- it was
+    read as the stale local class;
+  * a statement at module level binds the module's names whatever block it
+    is written in (#2220): an import inside an `if`/`else` body or a `try`
+    bound nothing in either walk, so a call made through it resolved to no
+    stem and left the census. `tools/probes/tpd592_drift_report.py`'s
+    `if __package__:` pair is one such on this tree, of four files. It reads
+    as a top-level statement does, in source order;
 
 WHAT IT CANNOT TELL YOU, and why the per-site list is an inventory, not a
 verdict. A dotted call is not necessarily a raising call on the CLI's input
@@ -135,21 +154,28 @@ is decided by tracing the caller with a known-answer input, as #1160 and
     (#2015). Each leaves the raise unread;
   * what a RELATIVE from-import binds is not resolved (#2093). The import
     unbinds the names it mentions, so a raise of a family name or subclass
-    it shadowed is UNREAD -- no row -- rather than resolved to the lender;
-    and `refused_origin` is untouched by it, so after `from . import
-    Refused` the module's `.Refused` still reads as its local class to a
-    handler: an `except <mod>.Refused` covers, in the census, a subclass
-    derived from the local class that the attribute no longer names. The
-    same after `import x as Refused` (#2228), where the attribute is the
-    imported module and the interpreter cannot evaluate the handler at all;
+    it shadowed is UNREAD -- no row -- rather than resolved to the lender,
+    and the `.Refused` it rebinds reads UNKNOWN (#2220) -- a row to triage
+    at every caller, where the lender's own class might have covered it.
+    (Before #2220 `refused_origin` was untouched by the import, so after
+    `from . import Refused` the module's `.Refused` still read as its local
+    class to a handler: an `except <mod>.Refused` covered, in the census, a
+    subclass derived from the local class that the attribute no longer
+    named. The same held after `import x as Refused` (#2228), where the
+    attribute is the imported module and the interpreter cannot evaluate
+    the handler at all.);
   * bindings are per scope, not per statement: within a module or within a
     function the LAST import of a name in SOURCE order wins for that whole
     scope, so a call written above a later rebinding of its head is read
     through the later binding; a local VARIABLE shadowing an import can
-    misattribute;
+    misattribute; and a name imported in both branches of a module-level
+    `if` is read through the later branch, whichever one ran;
   * not modelled at all: `global`/`nonlocal` rebinding of an imported name,
     an import in a class body, and a name used in a decorator (evaluated in
-    the enclosing scope) -- each contrived or a runtime error;
+    the enclosing scope) -- each contrived or a runtime error; and a
+    `Refused` rebound by an ASSIGNMENT to anything but `x.Refused`, or by a
+    def of that name, which leaves the entry it had standing as an import
+    once did (#2220's closing search: none on this tree);
   * handlers are found around the CALL SITE, plus ONE level above: the
     module's CLI boundary -- `main()`, the `__main__` dispatch, and (from
     #1641) a module-level function the DISPATCH calls by bare name, the
@@ -210,8 +236,16 @@ scope the binding that won was the walk's breadth-first order where this
 list claimed last-import-wins. All three are closed. What #1577 left open
 on purpose is the one ACCEPTED census entry named under handlers above. A
 relative from-import bound nothing and left the family name or subclass it
-shadowed standing; closed (#2093), with the two limits above left in the
-list where they sit.
+shadowed standing; closed (#2093). Its closing search found four more of
+the same shape -- an import rebinds a name and a family entry for it keeps
+standing: the `.Refused` such an import leaves reading as the local class,
+an ABSOLUTE from-import of another name onto the family name, an import
+inside a module-level block, and a module with no family of its own that
+raises the base by its dotted name. The first three are closed (#2220);
+what each still cannot tell you sits in the list above. The fourth was
+filed before that search as #1667, whose fix removes this pre-filter
+rather than widening it -- a module with no family of its own that raises
+`refusal.Refused` by name is skipped whole until then.
 
 NOT A GATE. Totals are reported, never pinned: the exit-status census
 (`tools/refusal_exit_census.py`) learned that a totals pin reds on every
@@ -240,6 +274,18 @@ BASE_STEM = "refusal"                   # the module defining the common base cl
 # scope's name, not the enclosing function's (nor the module's)
 SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
+# What the module's `.Refused` is once an import rebound the name to something
+# this scan cannot name: `from . import Refused`, `import x as Refused`, `from
+# foreign import Other as Refused`. NOT None -- None says the module is not
+# indexed, the one case where a handler falls back to its stem (#2220)
+class _Unknown:
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "UNKNOWN"
+
+
+UNKNOWN = _Unknown()
 
 
 # ---------------------------------------------------------------------------
@@ -311,7 +357,7 @@ class ModInfo:
         self.from_imports: dict[str, tuple[str, str]] = {}  # local name -> (stem, original name)
         self.relative: set[str] = set()                   # names a relative from-import bound: no stem
         self.funcs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
-        self.refused_origin: str | None = None   # stem whose class our Refused is
+        self.refused_origin: str | _Unknown | None = None   # stem whose class our Refused is; UNKNOWN once an import rebound the name
         self.refused_names: dict[str, str] = {}  # family name -> stem it last resolved to
         # module-level class -> the lender stems of the family it subclasses
         self.family_subclasses: dict[str, frozenset[str]] = {}
@@ -405,23 +451,47 @@ class ModInfo:
             cur = self.parents.get(cur)
         return cur
 
+    def _at_module_level(self) -> list[ast.stmt]:
+        """The statements that bind the MODULE's names, in source order: those
+        of `tree.body` and those written in the blocks of a compound one at
+        module level -- an `if`/`elif`/`else` body, a `try` and its handlers,
+        a `with`, a `for`, a `while` -- which bind the module's names as a
+        top-level statement does, as an import inside a function binds that
+        function's whatever block it sits in (#1573, #2220). Not a def's or a
+        class's body: a scope of its own."""
+        out: list[ast.stmt] = []
+        todo: list[ast.AST] = list(self.tree.body)
+        while todo:
+            n = todo.pop()
+            if isinstance(n, (ast.Import, ast.ImportFrom, ast.ClassDef, ast.Assign)):
+                out.append(n)
+            if isinstance(n, SCOPE_NODES):
+                continue                  # the def's or the class's own names
+            todo.extend(ast.iter_child_nodes(n))
+        return sorted(out, key=lambda n: (n.lineno, n.col_offset))
+
     def _read_bindings(self) -> None:
-        for node in self.tree.body:
+        for node in ast.walk(self.tree):
+            for ch in ast.iter_child_nodes(node):
+                self.parents[ch] = node
+            if isinstance(node, FUNCTION_NODES):
+                self.funcs.setdefault(node.name, node)
+        for node in self._at_module_level():
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 bound = _bind(node, self.imports, self.from_imports, self.relative)
-                # the name is an import's now, whatever class it named before
+                # the name is an import's now, whatever class it named before: a
+                # subclass's name, a borrowed family name -- by a plain import,
+                # a RELATIVE one (#2093) or an ABSOLUTE one of ANOTHER name onto
+                # it (#2220): `from foreign import Other as Refused` is no
+                # family of this module's from here on
                 for nm in bound:
                     self.family_subclasses.pop(nm, None)
-                if isinstance(node, ast.Import):
-                    for a in node.names:
-                        self.refused_names.pop(a.asname or a.name.split(".")[0], None)
-                if isinstance(node, ast.ImportFrom) and node.level >= 1:
-                    # a RELATIVE from-import rebinds a family name too (#2093):
-                    # to a module this scan cannot name, so the name is no
-                    # family of this module's from here on -- never the stale
-                    # class, which read as a raise of this module's own
-                    for nm in bound:
-                        self.refused_names.pop(nm, None)
+                    self.refused_names.pop(nm, None)
+                if FAMILY_NAME in bound:
+                    # and `<mod>.Refused` is whatever the import bound -- no
+                    # class of any stem this scan can name, unless the borrowed
+                    # family below says otherwise (#2220)
+                    self.refused_origin = UNKNOWN
                 if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
                     stem = node.module.split(".")[0]
                     for a in node.names:
@@ -460,11 +530,6 @@ class ModInfo:
                         src = self.resolve_head(h) or h
                         self.refused_origin = src
                         self.refused_names[FAMILY_NAME] = src
-        for node in ast.walk(self.tree):
-            for ch in ast.iter_child_nodes(node):
-                self.parents[ch] = node
-            if isinstance(node, FUNCTION_NODES):
-                self.funcs.setdefault(node.name, node)
         scoped: dict[ast.AST, list[ast.stmt]] = {}
         for node in ast.walk(self.tree):
             # an import written inside a function binds that function's name,
@@ -519,15 +584,18 @@ def stem_map(idx: dict[str, ModInfo]) -> dict[str, list[ModInfo]]:
 
 
 def origin_of(by_stem: dict[str, list[ModInfo]], stem: str,
-              seen: frozenset = frozenset()) -> str | None:
+              seen: frozenset = frozenset()) -> str | _Unknown | None:
     """Resolve a module's family to the stem that DEFINES the class. A stem
     carried by zero or several indexed modules resolves to None: which class
-    `play.Refused` is is not decidable from the AST alone."""
+    `play.Refused` is is not decidable from the AST alone. UNKNOWN -- the
+    module's `.Refused`, rebound by an import (#2220) -- is carried through a
+    re-export as itself, apart from None: a handler falls back to its stem
+    for None and reads no family guard for UNKNOWN."""
     mods = by_stem.get(stem)
     if not mods or len(mods) != 1 or stem in seen:
         return None
     ro = mods[0].refused_origin
-    if ro == stem or ro is None:
+    if ro is UNKNOWN or ro == stem or ro is None:
         return ro
     return origin_of(by_stem, ro, seen | {stem})
 
@@ -539,9 +607,12 @@ def raise_origins(mod: ModInfo, fname: str,
     under its own name (#1956). Given `by_stem`, a re-exported class resolves
     to the module that DEFINES it, as `handler_origins` resolves the guard
     side: both sides must name one class by one origin or a re-export reads
-    as two."""
-    def defining(stem: str) -> str:
-        return (origin_of(by_stem, stem) if by_stem is not None else None) or stem
+    as two. A raise is UNREAD -- no origin -- when the class it names is no
+    class this scan can name: the lender's own `.Refused` was rebound by an
+    import (#2220)."""
+    def defining(stem: str) -> str | None:
+        o = origin_of(by_stem, stem) if by_stem is not None else None
+        return None if o is UNKNOWN else (o or stem)
 
     f = mod.funcs.get(fname)
     if f is None:
@@ -556,15 +627,23 @@ def raise_origins(mod: ModInfo, fname: str,
             fam = mod.family_name_at(txt, node)
             subs = mod.family_subclasses_at(txt, node) if fam is None else ()
             if fam is not None:
-                out.add(defining(fam))
+                if (d := defining(fam)) is not None:
+                    out.add(d)
             elif subs:
                 # a class DEFINED in this module is the definer of what
                 # derives from it, whatever its family name is bound to by now
-                out.update(s if s == mod.path.stem else defining(s) for s in subs)
+                for s in subs:
+                    if s == mod.path.stem:
+                        out.add(s)
+                    elif (d := defining(s)) is not None:
+                        out.add(d)
             elif "." in txt:
                 head = txt.split(".")[0]
                 stem = mod.resolve_head(head, node) or head
-                out.add(defining(stem) if txt.endswith(f".{FAMILY_NAME}") else stem)
+                if not txt.endswith(f".{FAMILY_NAME}"):
+                    out.add(stem)
+                elif (d := defining(stem)) is not None:
+                    out.add(d)
     return out
 
 
@@ -608,7 +687,14 @@ def handler_origins(mod: ModInfo, by_stem: dict[str, list[ModInfo]],
             head = txt.split(".")[0]
             stem = mod.resolve_head(head, handler) or head
             if txt.endswith(f".{FAMILY_NAME}"):
-                o = origin_of(by_stem, stem) or stem
+                o = origin_of(by_stem, stem)
+                if o is UNKNOWN:
+                    # `<mod>.Refused` is no class this scan can name: an import
+                    # rebound it (#2220). Not the stem: that is the fallback
+                    # for a module that is not indexed
+                    shapes.add("other")
+                    continue
+                o = o or stem
                 origins.add(o)
                 # `import refusal as rf; except rf.Refused` is the base too
                 shapes.add("base" if o == BASE_STEM else "exact")
@@ -620,6 +706,11 @@ def handler_origins(mod: ModInfo, by_stem: dict[str, list[ModInfo]],
                 shapes.add("other")
             else:
                 o = origin_of(by_stem, fam)
+                if o is UNKNOWN:
+                    # the lender's `.Refused` was rebound by an import (#2220):
+                    # this name is no family class of any stem
+                    shapes.add("other")
+                    continue
                 if o:
                     origins.add(o)
                 if (o or fam) == BASE_STEM:
