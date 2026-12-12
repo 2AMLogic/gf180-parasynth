@@ -12,9 +12,10 @@ processes that each hold 150 MB reads about 300, not about 150.
 
     python -m pytest tools/test_mem_peak.py -q
 
-Two of these bounds were wall-clock counts until #2139 and each now says
-whether it is a ratio or a calibration. `tools/mem_peak_load_probe.py` runs
-this file beside a CPU hog and prints what the two of them observed.
+Two of these bounds were wall-clock counts until #2139 and a third until
+#2196; each now says whether it is a ratio or a calibration.
+`tools/mem_peak_load_probe.py` runs this file beside a CPU hog and prints
+what they observed.
 """
 from __future__ import annotations
 import json
@@ -184,12 +185,54 @@ def test_samples_scale_with_the_child_lifetime_and_do_not_spin():
     for half a second and failed with 7 under `pytest tools/ -n 8` on a
     4-vCPU runner (docs/ci-tools-xdist-measurement-2026-11-28.md): a
     wall-clock bound calibrated on an idle host, which is the defect class
-    that document records."""
+    that document records.
+
+    Which bound is which (issue #2196):
+
+      - `w_s >= 0.6` is a CALIBRATION on the short child's own `sleep(0.6)`,
+        which load can only lengthen. It is here for the ratio under it: a
+        wall of 0.0 s makes that ratio `n_s >= 0`, true of every count
+        including 0, so a child that died at once would pass a test about
+        sampling. A short child's lifetime is not something the host can
+        take away, only add to.
+      - `n_s >= 0.2 * (w_s / 0.05)` is a RATIO between two numbers of the
+        short run's own record, the samples drawn against the periods its
+        wall implies. It says the sampler's period stayed within 5x of its
+        interval, which holds in whatever load stretches count and wall
+        together. It is the record test's fifth, for the same reason, and it
+        replaces `n_s >= 3`: 0.6 s is 12 periods, so the literal was this
+        ratio at 0.25 on a quiet host, and a lazy one under every longer
+        wall, 0.15 at 1.0 s, which is the direction in which load starves
+        a sampler. Measured with `tools/mem_peak_load_probe.py`: 0.43..0.75
+        in 39 runs beside a hog, pinned to one core (the 0.43 at its two-hog
+        cap: 6 samples in a 0.7 s wall), and 0.83..0.92 in 10 unpinned runs;
+        none was red. A sampler that stops after one sample reads 0.08, so
+        0.2 is under half the lowest seen and over twice the one-shot.
+      - `n_l >= 2 * n_s` is a RATIO between the two runs, set by the two
+        lifetimes (0.6 s and 1.8 s) and not by the host.
+      - `n_l <= 1.25 * (w_l / 0.05)` is the same ratio as the short run's
+        with the inequality turned: more than a quarter again its periods is
+        a busy loop.
+      - what satisfies the ratio while violating its intent: a sampler that
+        drew its fifth at the start and then stalled, and a count written as
+        `wall / interval` rather than counted. Both need a stalling sampler
+        built into `tools/mem_peak.py`'s loop, so they are stated here
+        rather than pinned. The starved form IS pinned
+        (`test_control_a_starved_sampler_goes_red_on_the_short_run_ratio`),
+        and so is the dying child
+        (`test_control_a_short_child_that_dies_at_once_is_red_not_vacuous`).
+    """
     short = wrap(sys.executable, "-c", "import time; time.sleep(0.6)", interval="0.05")
     long = wrap(sys.executable, "-c", "import time; time.sleep(1.8)", interval="0.05")
-    n_s, _ = samples_and_wall(short.stderr)
+    n_s, w_s = samples_and_wall(short.stderr)
     n_l, w_l = samples_and_wall(long.stderr)
-    assert n_s >= 3, (n_s, short.stderr)                 # some sampling happened
+    print(f"[obs] scenario=scale interval=0.05 samples={n_s} wall={w_s} "
+          f"peak={peak_mb(short.stderr)}")
+    assert w_s >= 0.6, (f"the short child lived {w_s} s of its own sleep(0.6): "
+                        "on a wall that short the sample ratio is vacuous")
+    periods = w_s / 0.05
+    assert n_s >= 0.2 * periods, (
+        f"samples {n_s} is under a fifth of the {periods:.0f} periods in the short run's wall")
     assert n_l >= 2 * n_s, (n_s, n_l, long.stderr)       # and it tracks the lifetime
     assert n_l <= 1.25 * (w_l / 0.05), (n_l, long.stderr)  # but is not a busy loop
 
@@ -289,3 +332,37 @@ def test_control_a_grandchild_that_never_says_touched_is_refused():
     r = wrap(sys.executable, "-c", tree_parent(silent, wait_s=1.0), interval="0.02")
     assert r.returncode == 70, (r.returncode, r.stderr[-500:])
     assert "REFUSED" in r.stderr
+
+
+def test_control_a_starved_sampler_goes_red_on_the_short_run_ratio(tmp_path, monkeypatch):
+    """The short-run ratio's adversary (issue #2196): a sampler whose period
+    is far larger than the child. `p.wait(timeout=interval)` becomes
+    `p.wait(timeout=50 * interval)` in a copy of the wrapper, 2.5 s against
+    children of 0.6 s and 1.8 s, so each is sampled once at t=0 and the WALL
+    is unchanged: only the count collapses, to a single sample against the
+    twelve-odd periods the short run's own wall implies."""
+    src = pathlib.Path(WRAPPER).read_text()
+    assert src.count("p.wait(timeout=interval)") == 1, "the wrapper's loop moved; follow it"
+    stub = tmp_path / "mem_peak_starved.py"
+    stub.write_text(src.replace("p.wait(timeout=interval)", "p.wait(timeout=50 * interval)"))
+    monkeypatch.setitem(globals(), "WRAPPER", str(stub))
+    with pytest.raises(AssertionError,
+                       match=r"samples 1 is under a fifth of the \d+ periods in the short run's wall"):
+        test_samples_scale_with_the_child_lifetime_and_do_not_spin()
+
+
+def test_control_a_short_child_that_dies_at_once_is_red_not_vacuous(monkeypatch):
+    """The vacuous pass a ratio against the wall would admit (issue #2196): a
+    short child that exits at once gives a wall of 0.0 s, and `n_s >= 0` is
+    true for every count, 0 included. The calibration on the child's own
+    `sleep(0.6)` is the bound that must go red, by its own message."""
+    real = wrap
+
+    def dying(*cmd: str, interval: str | None = None, out: str | None = None):
+        cmd = tuple("pass" if c.endswith("time.sleep(0.6)") else c for c in cmd)
+        return real(*cmd, interval=interval, out=out)
+
+    monkeypatch.setitem(globals(), "wrap", dying)
+    with pytest.raises(AssertionError,
+                       match=r"the short child lived \S+ s of its own sleep\(0\.6\)"):
+        test_samples_scale_with_the_child_lifetime_and_do_not_spin()

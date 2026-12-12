@@ -22,6 +22,7 @@ probe_start_hogs = probe.start_hogs    # the real one, for the test that replace
 
 TREE = "test_the_peak_is_the_sum_across_a_tree_not_its_largest_process"
 RECORD = "test_the_json_record_carries_the_number_and_the_sample_count"
+SCALE = "test_samples_scale_with_the_child_lifetime_and_do_not_spin"
 
 #: The shape of `pytest -n 2 -q -rPf`: a section header names the test whose
 #: captured stdout follows, the controls included, a failed test's included.
@@ -137,9 +138,9 @@ def test_missing_xdist_refuses_by_name_not_as_pytest_exit_4(monkeypatch):
 @pytest.mark.skipif(probe.importlib.util.find_spec("xdist") is None,
                     reason="REFUSED precondition: the real run uses `-n 2`, needs pytest-xdist "
                            "(absent from the `tools` CI job by declared scope)")
-def test_one_real_run_beside_one_real_hog_harvests_both_observations(tmp_path, monkeypatch):
+def test_one_real_run_beside_one_real_hog_harvests_all_three_observations(tmp_path, monkeypatch):
     monkeypatch.setattr(probe, "BASTEMP", tmp_path / "pytest-tmp")
     r = probe.probe(hogs=1, pin=None, runs=1, timeout=300.0)["runs"][0]
     assert r["exit"] in (0, 1) and r["errored"] == 0, r
     if r["exit"] == 0:
-        assert set(r["obs"]) == {TREE, RECORD} and r["passed"] >= 2, r
+        assert set(r["obs"]) == {TREE, RECORD, SCALE} and r["passed"] >= 3, r
