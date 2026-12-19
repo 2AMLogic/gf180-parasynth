@@ -80,7 +80,7 @@
         "role": "hygiene",
         "path": ".github/workflows/trials.yml",
         "passed": true,
-        "content_hash": "sha256:fba8a2e3c6680b4e916c8e015f8589555cdf2b7ad8032eacf9f39d4a074b403c"
+        "content_hash": "sha256:cbdd543840be472faea5e9a75a92a1c4c02acaf74aec99e330c30b85b9db2a17"
       },
       {
         "check": "present",
