@@ -355,6 +355,9 @@ def test_start_red_every_dimension_refuses_or_condemns_the_null_core(stage):
     elif stage == "movement":
         r = cc.stage_movement(["null"])["null"]
         assert r["refused"] == len(r["sweeps"]) > 0, r
+        # and nothing in that row may read as a measurement: the inner-loop
+        # cost was never taken, so it is None and not "did not move" (#2166)
+        assert r["inner_loop_cost_moves"] is None, r
     elif stage == "cleanliness":
         # NOTE THE ASYMMETRY, IT IS THE POINT. `decays_to_silence` is a
         # sub-axis on which SILENCE SCORES BEST -- the null core "passes" it
@@ -473,6 +476,128 @@ def test_control_a_coarse_control_quantum_turns_the_movement_axis_red():
 
 
 # =============================================================================
+# 3b. the movement row's inner-loop cost: an absent measurement is None
+# =============================================================================
+def _seam_movement_candidates(monkeypatch, *, refuse=None, moving_tanh=None,
+                              held_tanh=None):
+    """Make every candidate `stage_movement` builds report one injected defect.
+
+    `refuse="all"`: every moving render raises `Refused`; `refuse="first"`:
+    only the first one, so one sweep is refused and the other scored.
+    `moving_tanh` / `held_tanh` replace the tanh count the moving / the held
+    render REPORTS. Nothing about the rendered signal changes, so the stage's
+    silence check still looks at a real candidate and only the field under
+    test is wrong."""
+    import compare_ladder_candidates as cc
+    calls = []
+
+    class Seamed:
+        def __init__(self, name, **kw):
+            self.inner = lc.Candidate(name, **kw)
+            self.last_cost = None
+
+        def render_modulated(self, x, cut, res, **kw):
+            calls.append(1)
+            if refuse == "all" or (refuse == "first" and len(calls) == 1):
+                raise lc.Refused("injected: the moving render refused")
+            y = self.inner.render_modulated(x, cut, res, **kw)
+            self.last_cost = dict(self.inner.last_cost, tanh=moving_tanh) \
+                if moving_tanh is not None else self.inner.last_cost
+            return y
+
+        def render(self, x, cut, res, drive=None):
+            y = self.inner.render(x, cut, res, drive)
+            self.last_cost = dict(self.inner.last_cost, tanh=held_tanh) \
+                if held_tanh is not None else self.inner.last_cost
+            return y
+
+    monkeypatch.setattr(cc, "_cand", Seamed)
+
+
+def test_movement_inner_loop_cost_is_none_when_every_sweep_refuses_as_silent():
+    """`good` is empty because the null core renders silence, and `any()` over
+    an empty population is False: an absent measurement that read exactly
+    like a measured "the inner loop's cost did not move"."""
+    import compare_ladder_candidates as cc
+    r = cc.stage_movement(["null"])["null"]
+    assert r["refused"] == len(r["sweeps"]) == 2, r
+    assert r["inner_loop_cost_moves"] is None, r
+
+
+def test_movement_inner_loop_cost_is_none_when_every_render_refuses(monkeypatch):
+    """The second route to an empty `good`: `Refused` from the candidate, on
+    every sweep."""
+    import compare_ladder_candidates as cc
+    _seam_movement_candidates(monkeypatch, refuse="all")
+    r = cc.stage_movement(["shipped"])["shipped"]
+    assert r["refused"] == len(r["sweeps"]) == 2, r
+    assert all("injected" in s["refused"] for s in r["sweeps"]), r
+    assert r["inner_loop_cost_moves"] is None, r
+
+
+def test_movement_inner_loop_cost_is_none_when_no_sweep_was_run(monkeypatch):
+    """The third route, and the one a consumer reading only `refused` cannot
+    see: no sweeps at all leaves `refused == 0` with nothing scored."""
+    import compare_ladder_candidates as cc
+    monkeypatch.setattr(cc, "MOVE_SWEEPS", ())
+    r = cc.stage_movement(["shipped"])["shipped"]
+    assert r["sweeps"] == [] and r["refused"] == 0, r
+    assert math.isnan(r["worst_residual_db"]), r
+    assert r["inner_loop_cost_moves"] is None, r
+
+
+@pytest.mark.parametrize("field", ["moving_tanh", "held_tanh"])
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")], ids=["nan", "inf"])
+def test_movement_inner_loop_cost_is_none_when_a_tanh_count_is_not_finite(
+        monkeypatch, field, bad):
+    """A non-finite count is the same absence by another route. `abs(nan - x)
+    > 1e-9` is False (#134), so a NaN read as "did not move" and an infinity
+    read as "moved"; neither is a measurement of the loop's cost."""
+    import compare_ladder_candidates as cc
+    _seam_movement_candidates(monkeypatch, **{field: bad})
+    r = cc.stage_movement(["shipped"])["shipped"]
+    assert r["refused"] == 0 and len(r["sweeps"]) == 2, r
+    assert any(not math.isfinite(s[field]) for s in r["sweeps"]), r
+    assert r["inner_loop_cost_moves"] is None, r
+
+
+@pytest.mark.parametrize("moving_tanh, expected", [(None, False), (6.0, True)],
+                         ids=["unchanged", "moves"])
+def test_movement_inner_loop_cost_is_judged_over_the_sweeps_that_scored(
+        monkeypatch, moving_tanh, expected):
+    """Partial refusal is NOT an absent measurement. The verdict is taken over
+    the sweeps that scored and the refusal is reported beside it in `refused`
+    -- the reading `worst_residual_db` one line above already gets."""
+    import compare_ladder_candidates as cc
+    _seam_movement_candidates(monkeypatch, refuse="first", moving_tanh=moving_tanh)
+    r = cc.stage_movement(["shipped"])["shipped"]
+    assert r["refused"] == 1 and len(r["sweeps"]) == 2, r
+    assert "refused" in r["sweeps"][0] and "residual_db" in r["sweeps"][1], r
+    assert r["inner_loop_cost_moves"] is expected, r
+
+
+def test_movement_inner_loop_cost_is_a_measured_false_for_the_shipped_filter():
+    """The healthy run, unchanged: every sweep scored, and the inner loop
+    executes the same number of `tanh` under moving and under held controls."""
+    import compare_ladder_candidates as cc
+    r = cc.stage_movement(["shipped"])["shipped"]
+    assert r["refused"] == 0 and len(r["sweeps"]) == 2, r
+    assert all(s["moving_tanh"] == s["held_tanh"] for s in r["sweeps"]), r
+    assert r["inner_loop_cost_moves"] is False, r
+
+
+def test_movement_inner_loop_cost_is_true_when_the_moving_render_costs_more(
+        monkeypatch):
+    """So that the `False` above is a measurement and not a constant."""
+    import compare_ladder_candidates as cc
+    _seam_movement_candidates(monkeypatch, moving_tanh=6.0)
+    r = cc.stage_movement(["shipped"])["shipped"]
+    assert r["refused"] == 0, r
+    assert all(s["moving_tanh"] != s["held_tanh"] for s in r["sweeps"]), r
+    assert r["inner_loop_cost_moves"] is True, r
+
+
+# =============================================================================
 # 4. preconditions: REFUSED is a first-class outcome
 # =============================================================================
 def test_the_harness_refuses_dr_0006_compensation_on_a_foreign_loop():
@@ -523,6 +648,24 @@ def test_a_divide_by_zero_in_a_solver_refuses_rather_than_crashes():
 # =============================================================================
 DIMENSIONS = ("bass", "drive", "movement", "resonance", "cleanliness", "cost")
 SCORED = ("linear",) + DIMENSIONS
+_COMMITTED_REPORT = os.path.join(HERE, "..", "docs", "ladder-rungs-2-4-results.json")
+
+
+def _assert_movement_scored(mov, n):
+    """The movement row a shippable candidate is judged on, read as a
+    MEASUREMENT and not as a row that happens to hold a boolean.
+
+    `inner_loop_cost_moves is False` on its own is satisfied by an entry in
+    which every sweep refused (#2166): the stage rendered "nothing was scored"
+    as `False`, so the assertion passed for the opposite reason to the one it
+    was written to check. The row already carries what tells the cases apart,
+    and this reads all of it before the boolean."""
+    assert mov["sweeps"], (n, mov)
+    assert mov["refused"] == 0, (n, mov)
+    worst = mov["worst_residual_db"]
+    assert isinstance(worst, (int, float)) and not isinstance(worst, bool), (n, mov)
+    assert math.isfinite(worst), (n, mov)
+    assert mov["inner_loop_cost_moves"] is False, (n, mov)
 
 
 def test_the_committed_report_scores_every_candidate_on_every_dimension():
@@ -536,7 +679,7 @@ def test_the_committed_report_scores_every_candidate_on_every_dimension():
     What it catches is the report drifting out from under the document -- a
     candidate added to `CORES` and never scored, a dimension quietly dropped,
     a score that went `None` because its estimator started refusing."""
-    path = os.path.join(HERE, "..", "docs", "ladder-rungs-2-4-results.json")
+    path = _COMMITTED_REPORT
     assert os.path.exists(path), (
         f"{path} is missing; regenerate with\n"
         "  python3 tools/compare_ladder_candidates.py "
@@ -564,9 +707,10 @@ def test_the_committed_report_scores_every_candidate_on_every_dimension():
         for key in ("tanh", "divide", "multiply"):
             assert isinstance(c["cost"][key], (int, float)), (n, key)
         assert c["cost"]["max_divider_latency_that_fits"] is not None, n
-        # coefficient-update cost under MOVING controls, per issue #46
+        # coefficient-update cost under MOVING controls, per issue #46, on a
+        # movement row that actually scored something
         assert rep["movement"][n]["coefficient_update_mults_per_sample"] == 3, n
-        assert rep["movement"][n]["inner_loop_cost_moves"] is False, n
+        _assert_movement_scored(rep["movement"][n], n)
 
     # the controls ran in the same report as the result they guard
     red = rep["controls"]["start_red"]
@@ -581,3 +725,43 @@ def test_the_committed_report_scores_every_candidate_on_every_dimension():
 
     # the verdict is derived from the numbers, not written into the file
     assert rep["verdict"]["retain"] is (not rep["verdict"]["winners"])
+
+
+@pytest.mark.parametrize("defeat", [
+    {"refused": 1},                         # one sweep refused
+    {"refused": 2},                         # every sweep refused
+    {"sweeps": [], "refused": 0},           # no sweep was ever run
+    {"worst_residual_db": float("nan")},    # the JSON `NaN` an empty `good` emits
+    {"worst_residual_db": None},            # the JSON `null`
+    {"worst_residual_db": True},            # a bool is not a number
+    {"inner_loop_cost_moves": None},        # scored nothing, and said so
+], ids=["partial-refusal", "all-refused", "no-sweeps", "nan-worst", "null-worst",
+        "bool-worst", "none-verdict"])
+def test_control_the_movement_check_rejects_a_row_that_scored_nothing(defeat):
+    """Rule 8, asked of `_assert_movement_scored` at write time: what row
+    satisfies `inner_loop_cost_moves is False` while scoring nothing? Each row
+    here is the committed report's own `shipped` movement row with ONE field
+    defeated, and each must be refused by the check."""
+    with open(_COMMITTED_REPORT) as fh:
+        good = json.load(fh)["movement"]["shipped"]
+    _assert_movement_scored(good, "shipped")          # known to be able to pass
+
+    bad = dict(good, **defeat)
+    if "inner_loop_cost_moves" not in defeat:
+        # the defeat is real: the one assertion this check replaces, which
+        # read the boolean and nothing else, is satisfied by this very row
+        assert bad["inner_loop_cost_moves"] is False
+    with pytest.raises(AssertionError):
+        _assert_movement_scored(bad, "shipped")
+
+
+def test_control_the_movement_check_rejects_the_null_row_the_committed_report_holds():
+    """Not a constructed adversary. The committed report already holds an
+    all-refused movement row -- `controls.start_red.movement`, both sweeps
+    `silent` -- and it must not pass the check every shippable candidate
+    passes, whichever way the producer renders its unmeasured fields."""
+    with open(_COMMITTED_REPORT) as fh:
+        red = json.load(fh)["controls"]["start_red"]["movement"]
+    assert red["refused"] == len(red["sweeps"]) > 0, red
+    with pytest.raises(AssertionError):
+        _assert_movement_scored(red, "null")
