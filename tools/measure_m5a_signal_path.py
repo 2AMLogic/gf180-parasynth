@@ -163,7 +163,7 @@ def main(argv=None) -> int:
         return 2
     try:
         report = measure(args.cutoff, args.drive, blep=not args.disable_polyblep)
-    except refusal.Refused as exc:
+    except (refusal.Refused, am.InsufficientEvidence) as exc:
         print(f"REFUSED: {exc}")
         return REFUSED
     out.parent.mkdir(parents=True, exist_ok=True)

@@ -145,7 +145,7 @@ def main(argv=None):
         return 2
     try:
         report = measure(args.shapes)
-    except refusal.Refused as exc:
+    except (refusal.Refused, am.InsufficientEvidence) as exc:
         print(f"REFUSED: {exc}")
         return REFUSED
     write_json(path, report)
