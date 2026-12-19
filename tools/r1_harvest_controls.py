@@ -48,6 +48,10 @@ MUTANTS = {
     "MISSING_NOT_INVALID": (
         '"receipt_valid": False, "missing": True,', '"receipt_valid": None, "missing": True,',
         "test_a_partially_missing_trial_is_an_explicit_missing_row_and_fails_the_run"),
+    "REPEATED_ID_VALID": (
+        '            row["receipt_valid"], row["problems"] = False, problems',
+        '            row["problems"] = problems',
+        "test_a_control_id_listed_twice_is_carried_invalid_with_nothing_summarised"),
 }
 
 
