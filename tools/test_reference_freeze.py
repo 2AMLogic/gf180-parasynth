@@ -17,6 +17,7 @@ The first test is the gate itself: the committed tree passes.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -62,14 +63,19 @@ def test_the_committed_tree_passes_its_own_freeze():
 
 
 def test_the_freeze_manifest_covers_the_declared_scope():
+    """Every tracked file in a frozen directory is a manifest subject.  The
+    list is read NUL-delimited (#2244): `str.split()` tore a frozen
+    `a b.wav` into two subjects and failed below on a fragment that is not
+    a file.  It is listed here separately from `tracked_entries` and stays
+    that way: a manifest generated from a list that dropped a file is still
+    one this reader finds uncovered."""
     lines = MANIFEST.read_text().splitlines()
     subjects = {line.split("  ", 2)[2] for line in lines}
     kinds = {line.split("  ", 2)[0] for line in lines}
     for d in rs.SUITE_RECORDS[rs.SUITE_V3_FROZEN]:
-        tracked = subprocess.run(["git", "ls-files", d], cwd=ROOT,
-                                 capture_output=True, text=True,
-                                 check=True).stdout.split()
-        for path in tracked:
+        raw = subprocess.run(["git", "ls-files", "-z", d], cwd=ROOT,
+                             capture_output=True, check=True).stdout
+        for path in (os.fsdecode(p) for p in raw.split(b"\0") if p):
             assert path in subjects, f"{path} is frozen scope but not covered"
     for doc in cf.FREEZE_DOCS:
         assert doc in subjects

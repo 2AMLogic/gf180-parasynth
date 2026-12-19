@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -116,7 +117,14 @@ def _frozen_paths() -> tuple:
     from the working tree, so a file ADDED after R2 neither enters the hash nor
     goes red. Mirrors build_arty.sources()/roms(): the wrapper, the SRCS of
     rtl-sketch/verify_synth_top.py (as frozen), the UART bridge; every *.hex
-    beside the RTL plus the ones a frozen source's parameter names."""
+    beside the RTL plus the ones a frozen source's parameter names.
+
+    The listing is NUL-delimited (#2244): without `-z`, git prints a path
+    with a space as it is and C-quotes one with a quote, a tab or a newline,
+    and `str.split()` tore `rtl-sketch/a b.hex` into a fragment the `.hex`
+    filter dropped and a bare `b.hex` -- a ROM path at the repository root
+    that rtl() would then refuse to read, naming a file that does not exist,
+    while the real ROM sat outside the set."""
     import ast
     import posixpath
     import re
@@ -125,11 +133,11 @@ def _frozen_paths() -> tuple:
                  and any(isinstance(t, ast.Name) and t.id == "SRCS" for t in n.targets))
     srcs = ["fpga/rtl/arty_a7_top.v"] + [f"rtl-sketch/{n}" for n in names] + \
            ["rtl-sketch/uart_bridge.v"]
-    ls = subprocess.run(["git", "-C", str(ROOT), "ls-tree", "--name-only", _frozen_at(),
-                         "rtl-sketch/"], capture_output=True, text=True)
+    ls = subprocess.run(["git", "-C", str(ROOT), "ls-tree", "--name-only", "-z", _frozen_at(),
+                         "rtl-sketch/"], capture_output=True)
     if ls.returncode:
         raise Refused(f"cannot list rtl-sketch/ at {_frozen_at()[:12]}")
-    roms = {f for f in ls.stdout.split() if f.endswith(".hex")}
+    roms = {os.fsdecode(f) for f in ls.stdout.split(b"\0") if f.endswith(b".hex")}
     for rel in srcs:
         for name in re.findall(r'parameter \w+\s*=\s*"([^"]+\.hex)"', _frozen_blob(rel).decode()):
             roms.add(posixpath.normpath(f"rtl-sketch/{name}"))

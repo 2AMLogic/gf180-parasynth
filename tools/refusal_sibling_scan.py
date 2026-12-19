@@ -278,6 +278,7 @@ import argparse
 import ast
 import itertools
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -305,9 +306,18 @@ COMP_NODES = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 # module index: every tracked production .py, by importable stem
 # ---------------------------------------------------------------------------
 def tracked_files() -> list[pathlib.Path]:
-    out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "*.py"],
-                         capture_output=True, text=True, check=True)
-    return [ROOT / p for p in out.stdout.split()
+    """Every tracked `.py` outside the test files, the population
+    `build_index` reads. NUL-delimited (#2244): without `-z`, git prints a
+    path with a space as it is and C-quotes one with a quote, a tab or a
+    newline, and `str.split()` returned `tools/probes/a` and `b.py` for
+    `tools/probes/a b.py` -- the file absent from the census and two names
+    nothing on disk holds in its place.  A reader that is wrong only on a
+    name the tree does not hold today passes every test written against the
+    tree; `tools/test_git_path_lists_split.py` builds one."""
+    raw = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "*.py"],
+                         capture_output=True, check=True).stdout
+    names = [os.fsdecode(p) for p in raw.split(b"\0") if p]
+    return [ROOT / p for p in names
             if "/test_" not in p and not p.startswith("test_")]
 
 

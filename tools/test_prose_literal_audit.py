@@ -245,7 +245,7 @@ def test_a_truncated_probe_tree_is_refused(tmp_path, monkeypatch):
         (tmp_path / name).write_text("pass\n")
     monkeypatch.setattr(audit_mod, "ROOT", tmp_path)
     monkeypatch.setattr(subprocess, "run",
-                        lambda *a, **k: type("R", (), {"stdout": "a.py b.py"})())
+                        lambda *a, **k: type("R", (), {"stdout": b"a.py\0b.py\0"})())
     with pytest.raises(audit_mod.Refused, match="under the"):
         audit_mod.probe_files()
 

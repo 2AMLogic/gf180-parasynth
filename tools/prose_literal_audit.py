@@ -127,6 +127,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import os
 import pathlib
 import re
 import subprocess
@@ -150,16 +151,26 @@ class Refused(refusal.Refused, Exception):
 
 
 def probe_files() -> list[str]:
-    """Every tracked `.py` under tools/probes, as repo-relative paths.
-    REFUSES if git cannot answer or the tree is too small to be the whole
-    probe directory."""
+    """Every tracked `.py` under tools/probes, as repo-relative paths, by
+    their real names.  REFUSES if git cannot answer or the tree is too small
+    to be the whole probe directory.
+
+    NUL-delimited (#2244): without `-z`, git prints a path with a space as
+    it is and C-quotes one with a quote, a tab or a newline, and
+    `str.split()` tore `tools/probes/a b.py` into a fragment the `.py`
+    filter dropped and a bare `b.py` -- which `audit_files` then refused to
+    parse, naming a file that does not exist while the real one went
+    uncounted.  The MIN_PROBE_FILES floor cannot see it: one file became
+    one.  A reader that is wrong only on a name the tree does not hold
+    today passes every test written against the tree;
+    `tools/test_git_path_lists_split.py` builds one."""
     try:
-        out = subprocess.run(
-            ["git", "ls-files", "--", PROBES_GLOB],
-            cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        raw = subprocess.run(
+            ["git", "ls-files", "-z", "--", PROBES_GLOB],
+            cwd=ROOT, capture_output=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError) as exc:
         raise Refused(f"git ls-files could not run in {ROOT}: {exc}") from exc
-    files = sorted({f for f in out.split() if f.endswith(".py")})
+    files = sorted({f for f in map(os.fsdecode, raw.split(b"\0")) if f.endswith(".py")})
     if len(files) < MIN_PROBE_FILES:
         raise Refused(
             f"git ls-files found {len(files)} probe files, under the "
