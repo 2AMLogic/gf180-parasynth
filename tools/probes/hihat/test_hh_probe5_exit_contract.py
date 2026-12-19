@@ -30,11 +30,19 @@ tracer reads its rows from -- still classed both `rc.prepare` sites
 `main()` or in the `__main__` dispatch. The handler now sits in that block, and
 the last control pins the census to the behaviour.
 
-THE SIX THAT PASS ON THE UNFIXED TREE do so by design; they are what the fix
-must not move: the unreadable-WAV exit-1 control, the class-relation pin, the
-two fixture self-checks, and the two `__main__`-block controls for behaviour
-the fix leaves alone (a returning `main` exits with its own status; a
-`ValueError` propagates).
+THE SIX THAT PASSED ON THE UNFIXED TREE did so by design; they are what the
+fix must not move: the execution-error exit-1 control, the class-relation pin,
+the two fixture self-checks, and the two `__main__`-block controls for
+behaviour the fix leaves alone (a returning `main` exits with its own status;
+a `ValueError` propagates).
+
+CHANGED SINCE, BY #1861: the execution-error control was an unreadable WAV,
+which then left `scorecard_record` as scipy's own ValueError. #1861 made that
+reader refuse it (`reference recording <path>: unreadable WAV (...)`, the
+module's own `Refused`; `tools/test_standalone_wav_refusal.py` pins the
+reader), and through this boundary a refusal is exit 2. So the unreadable WAV
+is a REFUSAL control now, and the execution error is injected instead: the
+same read, at the same call, failing with a class no reader catches.
 
 THE KNOWN ANSWERS, independent of anything this repository models:
 
@@ -44,9 +52,13 @@ THE KNOWN ANSWERS, independent of anything this repository models:
                         is asserted on the fixture before the probe sees it.
   missing corpus        a `--refs` directory that does not exist is the probe's
                         own local refusal, raised before any render.
-  unreadable WAV        a file scipy cannot read raises ValueError at the same
-                        call boundary: an EXECUTION ERROR, which must stay exit
-                        1 -- widening the handler to `refusal.Refused` must not
+  unreadable WAV        a file scipy cannot read is refused by the reader in
+                        `scorecard_record` (#1861), by name and path: the
+                        probe's own local refusal, raised after the sweep.
+  a failing read        the same `wavfile.read` call raising RuntimeError, which
+                        is neither OSError nor ValueError and so no reader's
+                        refusal: an EXECUTION ERROR, which must stay exit 1 --
+                        widening the handler to `refusal.Refused` must not
                         relabel it (tools/refusal.py's "inverse defect").
 
 WHAT THE PROBE OWES, and what these controls assert: every refusal, local or
@@ -58,7 +70,9 @@ through unchanged.
 HOW THE CONTROLS STAY SMALL. The refusal site is AFTER the surrogate sweep (77 s
 on the full grid). The subprocess controls run the real CLI with
 `--quick --seconds 0.05` -- one shipped-setting render per arm, 50 ms each --
-so nothing between `if __name__` and `run_case.prepare` is stubbed; the four
+so nothing between `if __name__` and `run_case.prepare` is stubbed (the one
+exception is the failing-read control, which replaces `wavfile.read` for the
+development reference alone and says so); the four
 2.0-3.6 s renders the preconditions and the control arm pin are what remain
 (27-41 s per control on a host at load 13). The absent-corpus control refuses
 before any render. The in-process controls execute the shipped `__main__` block
@@ -128,7 +142,25 @@ def _corpus(tmp_path: pathlib.Path, dev: np.ndarray | bytes) -> pathlib.Path:
     return d
 
 
-def _probe(refs: pathlib.Path, outdir: pathlib.Path) -> subprocess.CompletedProcess:
+#: the execution-error seam: `scipy.io.wavfile.read` raises RuntimeError for
+#: the development reference and is the real reader for every other path. The
+#: probe is then run through its real `__main__` (`run_path` leaves the script
+#: at argv[0], as a direct invocation does).
+READ_FAULT = "injected: the read failed in a way no reader refuses"
+_FAILING_READ = (
+    "import runpy\n"
+    "from scipy.io import wavfile\n"
+    "_real = wavfile.read\n"
+    "def _read(path, *a, **k):\n"
+    "    if str(path).endswith({rel!r}):\n"
+    "        raise RuntimeError({fault!r})\n"
+    "    return _real(path, *a, **k)\n"
+    "wavfile.read = _read\n"
+    "runpy.run_path({script!r}, run_name='__main__')\n")
+
+
+def _probe(refs: pathlib.Path, outdir: pathlib.Path,
+           seam: str | None = None) -> subprocess.CompletedProcess:
     """The real interpreter, the real CLI, the real `run_case.prepare`. The
     refusal site sits AFTER the surrogate sweep (77 s on the full grid), so
     the sweep is cut to `--quick --seconds 0.05`: one shipped-setting render
@@ -142,8 +174,9 @@ def _probe(refs: pathlib.Path, outdir: pathlib.Path) -> subprocess.CompletedProc
     env = {k: v for k, v in os.environ.items() if k not in drop}
     env[_rc_env.REFS_ENV] = str(refs)
     env[_rc_env.REFS_ALIAS_ENV] = str(refs)
+    how = [str(HERE / "hh_probe5.py")] if seam is None else ["-c", seam]
     return subprocess.run(
-        [sys.executable, str(HERE / "hh_probe5.py"), "--refs", str(refs),
+        [sys.executable, *how, "--refs", str(refs),
          "--out", str(outdir), "--quick", "--seconds", "0.05"],
         capture_output=True, text=True, timeout=600, env=env, cwd=str(ROOT))
 
@@ -214,13 +247,39 @@ def test_absent_corpus_exits_refused_2_with_the_local_reason(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# an unreadable reference is the reader's refusal since #1861: exit 2, by name
+# ---------------------------------------------------------------------------
+def test_unreadable_reference_exits_refused_2_naming_the_file(tmp_path):
+    """Text where a WAV belongs. `scorecard_record` refuses it (#1861) with
+    the module's own class, and the boundary owes every refusal exit 2 with
+    its reason printed once: not scipy's ValueError as a traceback, which is
+    what this input was before the reader had a guard."""
+    outdir = tmp_path / "out"
+    p = _probe(_corpus(tmp_path, b"this is not a WAV file at all, just text"), outdir)
+    assert p.returncode == exit_contract.REFUSED, (p.returncode, p.stdout[-200:], p.stderr[-800:])
+    assert re.search(r"^REFUSED {2}reference recording \S*cy8/CY5025\.WAV: unreadable WAV \(",
+                     p.stdout, re.M), p.stdout[-800:]
+    assert len(re.findall(r"REFUSED", p.stdout)) == 1, p.stdout[-800:]
+    assert "Traceback" not in p.stderr and "Traceback" not in p.stdout, p.stderr[-800:]
+    assert "THE DECISION" not in p.stdout, "a refused run must not reach a verdict"
+    assert not (outdir / "hh5.json").exists(), "a refused run must not write a result"
+
+
+# ---------------------------------------------------------------------------
 # an unrelated error at the same boundary stays an execution error (exit 1)
 # ---------------------------------------------------------------------------
-def test_unreadable_reference_is_an_execution_error_not_a_refusal(tmp_path):
-    p = _probe(_corpus(tmp_path, b"this is not a WAV file at all, just text"), tmp_path / "out")
+def test_a_failing_read_is_an_execution_error_not_a_refusal(tmp_path):
+    """The same call the refusal above comes from, failing with a class that
+    is no refusal and that the reader's `except (OSError, ValueError)` does
+    not turn into one. It must leave as a traceback and exit 1: a boundary
+    widened past `refusal.Refused` would print it as REFUSED."""
+    seam = _FAILING_READ.format(rel=hh_probe5.DEV["rel"], fault=READ_FAULT,
+                                script=str(HERE / "hh_probe5.py"))
+    p = _probe(_corpus(tmp_path, _lead_in_pcm()), tmp_path / "out", seam)
     assert p.returncode == exit_contract.FAIL, (p.returncode, p.stdout[-200:], p.stderr[-800:])
-    assert "Traceback" in p.stderr, p.stderr[-800:]
-    assert "REFUSED" not in p.stdout, "a scipy ValueError must not be relabelled a refusal"
+    assert "Traceback" in p.stderr and "scorecard_record" in p.stderr, p.stderr[-800:]
+    assert p.stderr.rstrip().endswith(f"RuntimeError: {READ_FAULT}"), p.stderr[-800:]
+    assert "REFUSED" not in p.stdout, "an execution error must not be relabelled a refusal"
 
 
 # ---------------------------------------------------------------------------

@@ -72,9 +72,9 @@ MUTANTS = [
        "        if isinstance(cur, ast.Try):\n")]),
     ("ANY-TRY-IN-THE-SITES-DEF",
      "every try written in the site's own def guards the site, wherever it starts",
-     [("            covered, shapes = set(), []\n"
+     [("            credit: list[ast.ExceptHandler] = []\n"
        "            for tr in (enclosing_try_parents(mod.tree, node) if runs_here else []):\n",
-       "            covered, shapes = set(), []\n"
+       "            credit: list[ast.ExceptHandler] = []\n"
        "            for tr in (t for t in ast.walk(mod.caller_of(node))\n"
        "                       if isinstance(t, ast.Try)):\n")]),
     ("LOCAL-TRY-WITHOUT-BODY",
