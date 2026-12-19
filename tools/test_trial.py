@@ -760,6 +760,68 @@ def test_compare_same_inputs_agree_and_a_moved_number_disagrees(repo):
     assert any("metrics" in d for d in trial.compare(a, moved))
 
 
+def _receipt(children, controls=()):
+    """The least receipt `compare()` reads: the trial identity, the two
+    fingerprints, the verdict and the child/control entries."""
+    return {"trial": {"id": "T", "criterion_version": "v1", "mode": "m", "candidate": None},
+            "identities": {"dag_fingerprint": {"covers_sha256": {}}, "checkers_sha256": {}},
+            "verdict": trial.PASS, "children": list(children), "controls": list(controls)}
+
+
+def _entry(cid, worst=1.0):
+    return {"id": cid, "verdict": trial.PASS, "caught": None, "coverage": {},
+            "metrics": {"worst_sample_slack": worst}}
+
+
+@pytest.mark.parametrize("twice", [
+    lambda: _receipt([_entry("c1"), _entry("c1")]),                    # among the children
+    lambda: _receipt([], [_entry("c1"), _entry("c1")]),                # among the controls
+    lambda: _receipt([_entry("c1"), _entry("c1"), _entry("c1")]),      # three of one id
+], ids=["children", "controls", "thrice"])
+def test_compare_refuses_a_receipt_that_lists_one_id_more_than_once(twice):
+    """#2222. `compare()` keyed the second receipt's children and controls by id
+    blind, so of two entries carrying one id only the later was compared and
+    the other never mentioned. `check_receipt` rejects such a receipt whenever
+    the recorded registry's ids are distinct, but `compare()` is called
+    directly too (the test above), so it refuses here, naming the id and its
+    count. Either receipt, either list."""
+    one = _receipt([_entry("c1")])
+    n = len(twice()["children"] + twice()["controls"])
+    for a, b in ((one, twice()), (twice(), one)):
+        with pytest.raises(trial.ReceiptError, match=rf"'c1'.*\b{n}\b"):
+            trial.compare(a, b)
+
+
+def test_control_the_dropped_entry_is_the_one_whose_number_moved():
+    """The consequence, as a control: the second receipt holds c1 twice and the
+    entry a lookup by id DROPS is the one whose number moved. The unfixed
+    compare() read the later, agreeing entry and called the receipts AGREE
+    (measured on origin/main, 88954f94: compare() == [])."""
+    a = _receipt([_entry("c1", 1.0)])
+    b = _receipt([_entry("c1", 13.0), _entry("c1", 1.0)])
+    with pytest.raises(trial.ReceiptError, match="'c1'"):
+        trial.compare(a, b)
+
+
+def test_compare_ids_that_are_one_key_by_pythons_rules_are_a_repeat():
+    """`True` and `1` are distinct ids to a reader and ONE dict key to Python
+    (verification-rules rule 8): refused by the same count."""
+    with pytest.raises(trial.ReceiptError, match=r"\b2\b"):
+        trial.compare(_receipt([]), _receipt([_entry(True), _entry(1)]))
+
+
+def test_compare_keeps_every_entry_when_the_ids_are_distinct():
+    """Disjoint control: a child and a control sharing no id are each compared,
+    identical receipts still AGREE, and a receipt with no entry at all is not
+    refused (an empty table repeats nothing)."""
+    assert trial.compare(_receipt([]), _receipt([])) == []
+    a = _receipt([_entry("c1"), _entry("c2")], [_entry("k1")])
+    assert trial.compare(a, copy.deepcopy(a)) == []
+    moved = copy.deepcopy(a)
+    moved["controls"][0]["metrics"]["worst_sample_slack"] = 13.0
+    assert any("k1.metrics" in d for d in trial.compare(a, moved))
+
+
 # ---- the registry itself ----------------------------------------------------
 @pytest.mark.parametrize("args", [("list",), ("run", "T-PLAY-DIGITAL")])
 @pytest.mark.parametrize(

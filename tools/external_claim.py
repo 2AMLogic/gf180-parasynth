@@ -8,8 +8,10 @@ readback are asserted, never assumed: plugin defaults are chosen for demos.
 
 Records live in docs/external-tool-claims.json. Exit 0 ok, 1 fail, 2 refused.
 
-REFUSED (2) means the file cannot be judged: unreadable, or a claim record
-without the fields that say what kind of claim it is (polarity, environment).
+REFUSED (2) means the file cannot be judged: unreadable, a claim record
+without the fields that say what kind of claim it is (polarity, environment),
+or two claim records sharing an id (a host_per_plugin entry names its backing
+claim by id, so of two only the later would be read as the backing).
 FAIL (1) means a judgeable record does not meet the rules.
 
 An empty claims list is OK, deliberately: no claim recorded is no claim made.
@@ -94,6 +96,25 @@ class Unverified(ValueError):
     """A host_per_plugin entry was asked for as fact but is not backed."""
 
 
+def _claims_by_id(claims) -> tuple[dict, list[str]]:
+    """({id: claim}, problems): the claims keyed by id, for `check_host_table`.
+
+    Two claims sharing an id is a problem (#2222): every host_per_plugin entry
+    names its backing claim by id, so of two records only the later would be
+    read as the backing and the other never looked at. Each problem names the
+    id and its count. A claim with no id is keyed under None like any other."""
+    by_id, problems = {}, []
+    for c in claims:
+        cid = c.get("id")
+        if cid in by_id:
+            n = sum(1 for other in claims if other.get("id") == cid)
+            problems.append(f"claim id {cid!r} is recorded {n} times, and host_per_plugin "
+                            "names a claim by id: only the later would be read as its backing")
+            continue
+        by_id[cid] = c
+    return by_id, problems
+
+
 def check_host_table(table: dict, claims_by_id: dict) -> list[str]:
     """Problems with host_per_plugin: each entry unverified, or backed."""
     problems = []
@@ -128,13 +149,18 @@ def host_result(plugin: str, host: str, path: Path = DATA) -> str:
     """The observed result for plugin under host, only if verified.
 
     Raises Unverified for an unverified or unbacked entry: an observation
-    without its environment tuple is not a fact a consumer may act on.
+    without its environment tuple is not a fact a consumer may act on. Also
+    when two claims share an id (#2222): the entry's backing is then not one
+    record, so it is not a fact either.
     """
     data = json.loads(path.read_text())
     entry = data.get("host_per_plugin", {}).get(plugin, {}).get(host)
     if not isinstance(entry, dict):
         raise Unverified(f"{plugin} under {host}: no entry")
-    claims_by_id = {c.get("id"): c for c in data.get("claims", []) if isinstance(c, dict)}
+    claims_by_id, repeated = _claims_by_id(
+        [c for c in data.get("claims", []) if isinstance(c, dict)])
+    if repeated:
+        raise Unverified(f"{plugin} under {host}: {repeated[0]}")
     if entry.get("status") != "verified" or check_host_table(
             {plugin: {host: entry}}, claims_by_id):
         raise Unverified(f"{plugin} under {host}: {entry.get('observed')!r} is unverified")
@@ -159,12 +185,16 @@ def main(path: Path = DATA) -> int:
             print(f"REFUSED {cid}: record has no polarity or no environment; "
                   "cannot tell what is being claimed")
         return 2
+    by_id, repeated = _claims_by_id(claims)
+    for p in repeated:
+        print(f"REFUSED: {p}")
+    if repeated:
+        return 2
     bad = 0
     for c in claims:
         for p in check_claim(c):
             print(f"FAIL {c.get('id', '?')}: {p}")
             bad += 1
-    by_id = {c.get("id"): c for c in claims}
     for p in check_host_table(data.get("host_per_plugin", {}), by_id):
         print(f"FAIL {p}")
         bad += 1

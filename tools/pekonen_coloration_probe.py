@@ -93,12 +93,29 @@ def quantisation_error_db(p, k, f0):
     return stage_db(pq, k, f0) - stage_db(p, k, f0)
 
 
+def _saw_by_note(rows, device):
+    """The saw rows of one device, keyed by note. A note held in two of those
+    rows REFUSES (#2222): the probe reads a pitch's row by note, so of two only
+    the later would be compared -- and the pitch count `load_reference` gates
+    on would move with it, silently. The refusal names the note and its count."""
+    sel = [r for r in rows if r["device"] == device and r["wave"] == "saw"]
+    by = {}
+    for r in sel:
+        if r["note"] in by:
+            n = sum(1 for other in sel if other["note"] == r["note"])
+            raise Refused(f"the reference results hold note {r['note']!r} in {n} {device} saw "
+                          "rows, and the probe reads a pitch's row by note: only the later "
+                          "would be compared")
+        by[r["note"]] = r
+    return by
+
+
 def load_reference(path=RESULTS):
     if not os.path.exists(path):
         raise Refused(f"{path} missing: no reference evidence to compare against")
     rows = json.load(open(path))["osc"]
-    mini = {r["note"]: r for r in rows if r["device"] == "miniv3" and r["wave"] == "saw"}
-    ours = {r["note"]: r for r in rows if r["device"] == "ours" and r["wave"] == "saw"}
+    mini = _saw_by_note(rows, "miniv3")
+    ours = _saw_by_note(rows, "ours")
     if len(mini) < 5 or len(ours) < 5:
         raise Refused("fewer than 5 pitches of Mini V3 / ours saw in the record")
     return mini, ours

@@ -1,5 +1,6 @@
 import copy
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -101,6 +102,73 @@ def test_host_table_unbacked_fact_fails_and_consumer_refuses(tmp_path):
     p = _write(tmp_path, {"claims": [neg()], "host_per_plugin": table})
     assert ec.main(p) == 0
     assert ec.host_result("Model D", "dawdreamer 0.9.0", p) == "silent"
+
+
+def _positive(cid="p"):
+    return dict(id=cid, polarity="positive", environment=ENV)
+
+
+_MODEL_D = {"Model D": {"dawdreamer 0.9.0": {"observed": "silent", "status": "verified",
+                                           "claim": "x"}}}
+
+
+@pytest.mark.parametrize("n", [2, 3])
+def test_main_refuses_claims_that_share_an_id(tmp_path, capsys, n):
+    """#2222. `main` keyed the claims by id blind, so of n records named alike the
+    later alone backed every host_per_plugin entry citing that id and the rest
+    were never looked at. REFUSED (2), naming the id and its count, before any
+    claim is judged."""
+    claims = [_positive("x") for _ in range(n)]
+    claims[1] = neg()                                  # a different record under the same id
+    assert ec.main(_write(tmp_path, {"claims": claims})) == 2
+    out = capsys.readouterr().out
+    assert "REFUSED" in out and "'x'" in out and re.search(rf"\b{n}\b", out), out
+    assert "OK" not in out and "FAIL" not in out
+
+
+def test_host_result_refuses_a_table_backed_by_an_id_two_claims_carry(tmp_path):
+    """The consequence, as a control: the record a lookup by id DROPS is the one
+    that fails a rule. The unfixed host_result() read the later, passing record
+    and returned the observation as fact (measured on origin/main, 88954f94:
+    returned 'silent'); `main` saw it only because it judges every claim alone."""
+    broken = neg(); del broken["second_route"]         # id "x", and fails rule 2
+    p = _write(tmp_path, {"claims": [broken, _positive("x")], "host_per_plugin": _MODEL_D})
+    with pytest.raises(ec.Unverified, match=r"'x'.*\b2\b"):
+        ec.host_result("Model D", "dawdreamer 0.9.0", p)
+    assert ec.main(p) == 2                             # and the file is not judged either
+
+
+def test_two_claims_without_an_id_are_a_repeated_none_key(tmp_path, capsys):
+    """`c.get("id")` keys every id-less claim under None, and an entry citing no
+    claim looks that key up: two of them repeat it exactly as two claims named
+    alike do."""
+    a, b = neg(), _positive()
+    del a["id"]; del b["id"]
+    table = copy.deepcopy(_MODEL_D)
+    table["Model D"]["dawdreamer 0.9.0"]["claim"] = None
+    p = _write(tmp_path, {"claims": [a, b], "host_per_plugin": table})
+    assert ec.main(p) == 2
+    out = capsys.readouterr().out
+    assert "REFUSED" in out and "None" in out and re.search(r"\b2\b", out), out
+    with pytest.raises(ec.Unverified, match=r"\b2\b"):
+        ec.host_result("Model D", "dawdreamer 0.9.0", p)
+
+
+def test_ids_that_are_one_key_by_pythons_rules_are_a_repeat(tmp_path, capsys):
+    """`True` and `1` are distinct ids to a reader and ONE dict key to Python
+    (verification-rules rule 8): refused by the same count."""
+    p = _write(tmp_path, {"claims": [_positive(True), _positive(1)]})
+    assert ec.main(p) == 2
+    out = capsys.readouterr().out
+    assert "REFUSED" in out and re.search(r"\b2\b", out), out
+
+
+def test_committed_file_is_judged_over_distinct_claim_ids(tmp_path, capsys):
+    """Disjoint control: three claims under distinct ids are judged, not refused."""
+    claims = [_positive(f"c{i}") for i in range(3)]
+    assert ec.main(_write(tmp_path, {"claims": claims})) == 0
+    out = capsys.readouterr().out
+    assert "OK (3 claims)" in out and "REFUSED" not in out
 
 
 def test_committed_host_table_is_not_consumable_as_fact():

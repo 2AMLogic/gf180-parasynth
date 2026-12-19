@@ -1341,9 +1341,33 @@ def fingerprint_drift(rec: dict, root: pathlib.Path = ROOT) -> list[str]:
     return drift
 
 
+class ReceiptError(ValueError):
+    """A receipt `compare()` cannot read as given: a structural defect in the
+    receipt, not a verdict on what it records -- `RegistryError`'s shape, for
+    the receipt (#2222). The CLI prints it as REJECTED and exits 2."""
+
+
+def _repeated_ids(rec: dict) -> list[str]:
+    """'population:' problems for every id listed more than once among a
+    receipt's children and controls (#2222). `compare()` reads a child by id,
+    so of two entries carrying one id only the later would be compared and the
+    other never mentioned; each problem names the id and its count."""
+    ids = [c.get("id") for c in rec.get("children", []) + rec.get("controls", [])]
+    return [f"population: child {i!r} is listed {ids.count(i)} times among the receipt's "
+            "children and controls, and compare() reads a child by id: only the later "
+            "would be compared"
+            for i in sorted({i for i in ids if ids.count(i) > 1}, key=str)]
+
+
 def compare(a: dict, b: dict) -> list[str]:
     """Same controlled inputs -> same verdicts and same numbers. Machine, time
-    and elapsed seconds are allowed to differ; nothing else is."""
+    and elapsed seconds are allowed to differ; nothing else is.
+
+    Raises ReceiptError when either receipt lists a child or control id more
+    than once: there is then no one entry to compare against."""
+    repeated = _repeated_ids(a) + _repeated_ids(b)
+    if repeated:
+        raise ReceiptError("; ".join(repeated))
     diffs = []
     for k in ("id", "criterion_version", "mode", "candidate"):
         if a["trial"][k] != b["trial"][k]:
@@ -1463,7 +1487,13 @@ def main(argv=None) -> int:
         for p in pa + pb:
             print(f"REJECTED: {p}")
         return 2
-    diffs = compare(ra, rb)
+    try:
+        diffs = compare(ra, rb)
+    except ReceiptError as exc:
+        # reached only when the recorded registry itself repeats an id, so
+        # `membership_problems` could not see the repeat in the receipt
+        print(f"REJECTED: {exc}")
+        return 2
     for d in diffs:
         print(f"DIFFER: {d}")
     print("AGREE" if not diffs else f"DISAGREE ({len(diffs)})")
