@@ -520,6 +520,155 @@ def test_cli_control_subcommand(clean, clean_baseline, tmp_path, capsys):
     assert "MOVED" in out and "BLIND" in out and "NOT CAUGHT" not in out
 
 
+# ---- "could not run" leaves as REFUSED said and exit 2 -- never as FAIL's
+# exit code, never as a traceback (#2163). #2152 guarded main()'s inputs; these
+# two paths sat past that guard.
+def holed_junit(clean, tmp_path: pathlib.Path) -> pathlib.Path:
+    """The clean run's junit with ONE real testcase removed: a run in which
+    one collected test never ran."""
+    key = cu.junit_key("pkg/test_alpha.py::test_param[two words]")
+    xml = clean["junit"].read_text()
+    one = re.sub(r'<testcase classname="%s" name="%s"[^>]*?(/>|>.*?</testcase>)'
+                 % (re.escape(key[0]), re.escape(key[1])), "", xml, count=1)
+    assert one != xml, "the regex did not find the victim's testcase"
+    hole = tmp_path / "hole.xml"
+    hole.write_text(one)
+    return hole
+
+
+def control_argv(run: dict, tmp_path: pathlib.Path, junit=None,
+                 log: str | None = None) -> list[str]:
+    """``control`` on a real run: its collection, its junit (or the one given)
+    and, with ``log``, a log file holding that text."""
+    expected = tmp_path / "collect.txt"
+    expected.write_text(run["collect_text"])
+    argv = ["control", "--expected", str(expected), "--junit", str(junit or run["junit"])]
+    if log is not None:
+        (tmp_path / "log.txt").write_text(log)
+        argv += ["--pytest-log", str(tmp_path / "log.txt")]
+    return argv
+
+
+def test_control_exit_separates_a_refused_clean_run_from_an_uncaught_control(clean, clean_baseline):
+    """0: the clean comparison passed and every defect was caught. 2: the
+    clean comparison could not be made, so nothing was injected into a run
+    known to be good. 1: it could, and a control was not caught. With no
+    clean row at all nothing has been shown to pass, which is 1 -- it was 0,
+    ``all()`` over an empty matrix."""
+    good = cu.control(clean["collect_text"], cases_of(clean), clean["log"],
+                      baseline_cases=cases_of(clean_baseline), baseline_log=clean_baseline["log"])
+    assert good[0].name == "clean" and cu.control_exit(good) == 0
+    refused = [cu.Control("clean", cu.REFUSED, ["summary"], "no summary line")] + good[1:]
+    assert cu.control_exit(refused) == 2
+    failed = [cu.Control("clean", cu.FAIL, ["missing"])] + good[1:]
+    assert cu.control_exit(failed) == 1
+    uncaught = good[:1] + [cu.Control("junit-edited", cu.PASS, [])] + good[2:]
+    assert cu.control_exit(uncaught) == 1
+    assert cu.control_exit(good[1:]) == 1 and cu.control_exit([]) == 1
+
+
+def test_control_whose_clean_comparison_is_refused_exits_2(clean, tmp_path, capsys):
+    """The issue's row 1: --pytest-log with no summary line and no baseline.
+    check() refuses the clean comparison; nothing raises, so #2152's guard
+    never fired, and control_exit() returned 1 -- the code for a control that
+    ran and was not caught. The matrix is as it was; the reason is now said."""
+    argv = control_argv(clean, tmp_path, log="this log has no summary line\n")
+    assert cu.main(argv) == 2
+    out = capsys.readouterr().out
+    assert re.search(r"^clean\s+(?:-\s+)+REFUSED NOT CAUGHT$", out, re.M), out
+    assert out.rstrip().endswith(
+        "REFUSED [summary]: the log has no '<n> passed ... in <t>s' summary line: "
+        "the junit cannot be bound to this log"), out
+
+
+def test_control_still_exits_1_when_the_clean_comparison_really_fails(clean, tmp_path, capsys):
+    """The control for the row above, and the hosted n8-r1 record's outcome
+    (docs/ci-tools-xdist-measurement-2026-11-28.md): one real testcase
+    missing from the junit is a clean comparison that FAILS. It ran and it
+    was not PASS, so the exit code stays 1 and the matrix says FAIL."""
+    hole = holed_junit(clean, tmp_path)
+    assert cu.main(control_argv(clean, tmp_path, junit=hole)) == 1
+    out = capsys.readouterr().out
+    assert re.search(r"^clean\s+(?:-\s+)+FAIL NOT CAUGHT$", out, re.M), out
+    assert "REFUSED [" not in out, out          # rows refuse by design; the clean row does not
+
+
+def test_a_json_path_that_cannot_be_written_is_refused_after_the_report(clean, tmp_path, capsys):
+    """The issue's row 2: --json naming a directory. The report had been
+    printed and then Path.write_text raised IsADirectoryError -- a traceback
+    and exit 1 under a verdict that read PASS. The record was asked for and
+    not produced, so the exit is REFUSED whichever verdict the report above
+    it carries."""
+    expected, log = tmp_path / "collect.txt", tmp_path / "pytest.log"
+    expected.write_text(clean["collect_text"])
+    log.write_text(clean["log"])
+    base = ["--expected", str(expected), "--junit", str(clean["junit"]), "--pytest-log", str(log)]
+    out_dir = tmp_path / "a-directory"
+    out_dir.mkdir()
+    assert cu.main(base + ["--json", str(out_dir)]) == 2
+    out = capsys.readouterr().out
+    assert out.startswith("PASS: 13 expected, 13 ran, 0 missing, 0 extra, 0 duplicate"), out
+    assert f"REFUSED [output]: cannot write {out_dir}: " in out, out
+
+    absent = tmp_path / "no" / "such" / "r.json"
+    assert cu.main(base + ["--json", str(absent)]) == 2
+    out = capsys.readouterr().out
+    assert f"REFUSED [output]: cannot write {absent}: No such file or directory" in out, out
+    assert not absent.exists()
+
+    not_a_dir = expected / "r.json"              # a file where a directory is needed
+    assert cu.main(base + ["--json", str(not_a_dir)]) == 2
+    assert f"REFUSED [output]: cannot write {not_a_dir}: " in capsys.readouterr().out
+
+    hole = holed_junit(clean, tmp_path)
+    assert cu.main(["--expected", str(expected), "--junit", str(hole), "--pytest-log", str(log),
+                    "--json", str(out_dir)]) == 2
+    out = capsys.readouterr().out
+    assert out.startswith("FAIL: 13 expected, 12 ran, 1 missing, 0 extra, 0 duplicate"), out
+    assert f"REFUSED [output]: cannot write {out_dir}: " in out, out
+
+
+def test_the_shipped_cli_control_exits_2_when_the_clean_comparison_is_refused(clean, tmp_path):
+    """What a shell sees for row 1. The tests above drive main(); this drives
+    ``python tools/check_collection_union.py`` and reads the exit status and
+    stderr, which is where a traceback would be."""
+    r = subprocess.run(
+        [sys.executable, str(pathlib.Path(cu.__file__)),
+         *control_argv(clean, tmp_path, log="this log has no summary line\n")],
+        capture_output=True, text=True)
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "Traceback" not in r.stderr, r.stderr
+    assert "REFUSED NOT CAUGHT" in r.stdout and "REFUSED [summary]:" in r.stdout, r.stdout
+
+
+def test_the_shipped_cli_control_still_exits_1_on_a_real_omitted_test(clean, tmp_path):
+    hole = holed_junit(clean, tmp_path)
+    r = subprocess.run(
+        [sys.executable, str(pathlib.Path(cu.__file__)),
+         *control_argv(clean, tmp_path, junit=hole)],
+        capture_output=True, text=True)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "Traceback" not in r.stderr and "REFUSED [" not in r.stdout, r.stdout + r.stderr
+    assert re.search(r"^clean\s+(?:-\s+)+FAIL NOT CAUGHT$", r.stdout, re.M), r.stdout
+
+
+def test_the_shipped_cli_exits_2_without_a_traceback_when_json_cannot_be_written(clean, tmp_path):
+    """What a shell sees for row 2."""
+    expected, log = tmp_path / "collect.txt", tmp_path / "pytest.log"
+    expected.write_text(clean["collect_text"])
+    log.write_text(clean["log"])
+    out_dir = tmp_path / "a-directory"
+    out_dir.mkdir()
+    r = subprocess.run(
+        [sys.executable, str(pathlib.Path(cu.__file__)), "--expected", str(expected),
+         "--junit", str(clean["junit"]), "--pytest-log", str(log), "--json", str(out_dir)],
+        capture_output=True, text=True)
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "Traceback" not in r.stderr, r.stderr
+    assert r.stdout.startswith("PASS: 13 expected, 13 ran"), r.stdout
+    assert f"REFUSED [output]: cannot write {out_dir}: " in r.stdout, r.stdout
+
+
 def test_cli_refuses_unknown_inputs(clean, tmp_path):
     assert cu.main([]) == 2
     assert cu.main(["--junit", str(clean["junit"])]) == 2          # no expected side
