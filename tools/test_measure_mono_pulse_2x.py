@@ -224,13 +224,15 @@ def test_estimator_refusal_is_an_assertion_error_the_refused_handler_cannot_see(
 
 def test_silent_oscillator_stage_refuses_through_the_dispatch_not_a_traceback(tmp_path):
     """The census site, reached: a stage vector the estimator cannot measure
-    leaves as `REFUSED: <the estimator's reason>` with the module's REFUSED
-    code, no traceback, and no report file."""
+    leaves as `REFUSED: <stage context>: <the estimator's reason>` with the
+    module's REFUSED code, no traceback, and no report file. The context
+    prefix is mono_m5a_score's (`<context> harmonic_signature refused: ...`)."""
     out = tmp_path / "stage-tap"
     p = _run(_handoff(OSC_TAP_SILENT, "--case", "M5A", "--out", str(out)), tmp_path)
     text = p.stdout + p.stderr
     assert p.returncode == experiment.REFUSED, (p.returncode, text[-600:])
-    assert "REFUSED: harmonic_signature: silent" in p.stdout, text[-600:]
+    assert ("REFUSED: oscillator stage harmonic_signature refused: "
+            "harmonic_signature: silent") in p.stdout, text[-600:]
     assert "Traceback" not in text and "InsufficientEvidence" not in text, text[-600:]
     assert not (out / "M5A.json").exists()
     assert p.stdout.splitlines()[-1].startswith("REFUSED"), "nothing may follow the refusal"
