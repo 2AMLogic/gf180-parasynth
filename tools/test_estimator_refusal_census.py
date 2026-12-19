@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -781,16 +782,21 @@ def test_a_library_with_the_call_and_no_handler_at_all_is_not_the_shape(planted)
 # the real tree, frozen: the escape and #1763's table, on the bytes that had them
 # ---------------------------------------------------------------------------
 
-def _tree_at(rev: str, dest: pathlib.Path) -> pathlib.Path:
+def _tree_at(rev: str, dest: pathlib.Path, root: pathlib.Path = ROOT) -> pathlib.Path:
     """Every tracked `.py` at `rev`, read out of git into `dest` -- all of
-    them, the way the walk's `git ls-files *.py` listed them."""
-    ls = subprocess.run(["git", "-C", str(ROOT), "ls-tree", "-r", "--name-only", rev],
-                        capture_output=True, text=True)
+    them, the way the walk's `git ls-files *.py` listed them. NUL-delimited
+    (#1999): a name with a quote, a tab or a newline is C-quoted without
+    `-z` and then ends in `"`, not `.py`, so it was never asked for. A
+    newline is still past the `--batch` line protocol below; neither pinned
+    tree (`03148399`, `e26d7f29`) holds a `.py` so named."""
+    ls = subprocess.run(["git", "-C", str(root), "ls-tree", "-r", "-z", "--name-only", rev],
+                        capture_output=True)
     if ls.returncode != 0:
-        pytest.skip(f"git ls-tree {rev[:8]} is unavailable in this clone: {ls.stderr.strip()[:80]}")
-    names = [n for n in ls.stdout.splitlines() if n.endswith(".py")]
-    batch = subprocess.run(["git", "-C", str(ROOT), "cat-file", "--batch"],
-                           input="".join(f"{rev}:{n}\n" for n in names).encode(),
+        why = ls.stderr.decode(errors="replace").strip()[:80]
+        pytest.skip(f"git ls-tree {rev[:8]} is unavailable in this clone: {why}")
+    names = [os.fsdecode(n) for n in ls.stdout.split(b"\0") if n.endswith(b".py")]
+    ask = "".join(f"{rev}:{n}\n" for n in names).encode(errors="surrogateescape")
+    batch = subprocess.run(["git", "-C", str(root), "cat-file", "--batch"], input=ask,
                            capture_output=True, check=True).stdout
     pos = 0
     for n in names:
@@ -1083,6 +1089,71 @@ def test_a_file_that_does_not_parse_refuses(tmp_path):
 def test_an_unknown_rules_value_is_refused(tmp_path):
     with pytest.raises(erc.PreconditionRefused, match="rules"):
         erc.Census(list(_plant(tmp_path).values()), rules="everything")
+
+
+# ---------------------------------------------------------------------------
+# the file set: every tracked .py, by its real name (#1999)
+# ---------------------------------------------------------------------------
+
+def _git_repo(path: pathlib.Path, *names: str, commit: bool = False) -> str:
+    """A throwaway repository at `path` holding one tracked `.py` per name,
+    so the readers meet these names from git itself, not from a mock of it.
+    Returns the commit's rev with `commit`, else ""."""
+    def git(*a: str) -> bytes:
+        return subprocess.run(["git", "-C", str(path), *a], capture_output=True,
+                              check=True).stdout
+    git("init", "-q", "-b", "main")
+    for k, v in (("user.email", "control@example.com"), ("user.name", "control"),
+                 ("commit.gpgsign", "false")):
+        git("config", k, v)
+    for n in names:
+        (path / n).write_text("x = 1\n")
+    git("add", "-f", "--", *names)
+    if not commit:
+        return ""
+    git("commit", "-q", "-m", "t")
+    return git("rev-parse", "HEAD").decode().strip()
+
+
+def test_control_a_tracked_py_with_a_space_in_its_name_is_censused_not_dropped(
+        tmp_path, monkeypatch):
+    """THE control (#1999, "starts red"). `git ls-files` prints `a b.py` as
+    it is, and `str.split()` tore it into `a` and `b.py`, each failing
+    `exists()`: a file absent from the census with no message, which looks
+    exactly like a file in which it found nothing. A newline in a name is
+    C-quoted without `-z` and was lost the same way. The reader returns
+    every tracked `.py` by its real name."""
+    _git_repo(tmp_path, "a b.py", "c\nd.py", "plain.py")
+    monkeypatch.setattr(erc, "ROOT", tmp_path)
+    got = sorted(p.name for p in erc.tracked_files())
+    assert got == ["a b.py", "c\nd.py", "plain.py"], got
+
+
+def test_a_tracked_py_missing_from_the_working_tree_refuses_rather_than_being_dropped(
+        tmp_path, monkeypatch):
+    """The other way the reader dropped a file without a word: a tracked
+    `.py` not on disk (`rm` without `git rm`, a sparse checkout) failed the
+    same `exists()` filter. The census cannot see that file, so it refuses
+    and exits 2 rather than report a smaller tree as the whole of it."""
+    _git_repo(tmp_path, "gone.py", "kept.py")
+    (tmp_path / "gone.py").unlink()
+    monkeypatch.setattr(erc, "ROOT", tmp_path)
+    with pytest.raises(erc.PreconditionRefused, match="gone.py"):
+        erc.tracked_files()
+
+
+def test_control_the_frozen_tree_reader_keeps_a_py_whose_name_git_quotes(tmp_path):
+    """`_tree_at` read `ls-tree` line by line: a space survives that, but a
+    quote, a tab or a newline does not -- without `-z` git C-quotes such a
+    path, the quoted form ends in `"` not `.py`, and the file was never
+    asked for. Neither pinned tree holds such a name, so nothing else in
+    this file would see the reader regress."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    rev = _git_repo(repo, 'c"d.py', "plain.py", commit=True)
+    tree = _tree_at(rev, tmp_path / "tree", root=repo)
+    assert sorted(p.name for p in tree.rglob("*.py")) == ['c"d.py', "plain.py"]
+    assert (tree / 'c"d.py').read_text() == "x = 1\n"
 
 
 # ---------------------------------------------------------------------------

@@ -175,6 +175,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -218,10 +219,23 @@ def _rel(path: pathlib.Path) -> str:
 
 
 def tracked_files() -> list[pathlib.Path]:
-    """Every tracked `.py`, test files included: the #1763 walk's own scope."""
-    out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "*.py"],
-                         capture_output=True, text=True, check=True)
-    return [ROOT / p for p in out.stdout.split() if (ROOT / p).exists()]
+    """Every tracked `.py`, test files included: the #1763 walk's own scope.
+    NUL-delimited (#1999): without `-z`, git prints a path with a space as
+    it is and C-quotes one with a quote, a tab or a newline, and
+    `str.split()` tore either into fragments that each failed `exists()` --
+    a file dropped from the census with no message, which looks exactly
+    like a file in which it found nothing. A tracked `.py` that is not on
+    disk is dropped by nothing: that is a tree this census cannot read
+    whole, and it refuses."""
+    out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "*.py"],
+                         capture_output=True, check=True)
+    files = [ROOT / os.fsdecode(p) for p in out.stdout.split(b"\0") if p]
+    missing = [p for p in files if not p.exists()]
+    if missing:
+        raise PreconditionRefused(
+            f"{len(missing)} tracked .py file(s) are not on disk: "
+            + ", ".join(_rel(p) for p in missing[:5]))
+    return files
 
 
 def is_test_file(path: pathlib.Path) -> bool:
