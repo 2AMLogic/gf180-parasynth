@@ -50,7 +50,7 @@ def main():
     dirs = sorted(ART.glob("xdist-*"), key=lambda d: xt.read_run_dir(d).key)
     jobs = {}
     for j in JOBS:
-        jobs.update(xt.read_jobs(j))
+        jobs = xt.read_jobs(j, into=jobs)
     table = xt.build_table(dirs, jobs)
     (OUT / "table.md").write_text(table.render() + "\n\n" + table.render_summary() + "\n")
     print(table.render_summary())
