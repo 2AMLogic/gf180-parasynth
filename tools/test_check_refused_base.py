@@ -8,6 +8,8 @@ from __future__ import annotations
 import pathlib
 import sys
 
+import pytest
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import check_refused_base as cb                # noqa: E402
 
@@ -159,3 +161,44 @@ def test_the_committed_tree_is_clean():
     # record), so enforcing mode exits 0 -- an unsatisfiable gate is worse
     # than no gate.
     assert cb.main([]) == 0
+
+
+# ---- empty-input guard (#2204) ---------------------------------------------
+
+def test_nonconforming_with_no_files_to_walk_refuses_exit_3(capsys):
+    with pytest.raises(SystemExit) as e:
+        cb.nonconforming([], cb.repo_root())
+    assert e.value.code == 3
+    out = capsys.readouterr()
+    assert out.err.startswith("REFUSED:")
+    assert out.out == ""
+
+
+def test_main_with_no_tracked_py_files_refuses_exit_3(monkeypatch, capsys):
+    # what an empty `git ls-files "*.py"` produces (no index, a sparse or
+    # partial checkout): a green gate over zero files is not a clean tree
+    monkeypatch.setattr(cb, "_collect", lambda root, paths: [])
+    assert cb.main([]) == 3
+    out = capsys.readouterr()
+    assert out.err.startswith("REFUSED:")
+    assert out.out == ""                        # no "0 of 0" line
+
+
+def test_paths_passed_with_no_arguments_refuses_rather_than_falling_back(capsys):
+    # `--paths` with zero arguments parses to `a.paths == []`; `if paths:`
+    # read that as "not given" and walked the whole tree instead
+    assert cb.main(["--paths"]) == 3
+    out = capsys.readouterr()
+    assert out.err.startswith("REFUSED:")
+    assert out.out == ""
+
+
+def test_one_file_clears_the_empty_guard(tmp_path, capsys):
+    # rule 8: the input that defeats `not files` is one file. Pinned so the
+    # residual is explicit (a positive floor is out of scope, #2204) and so an
+    # over-eager guard cannot land silently: one file defining no `Refused`
+    # is a real 0-of-0 result, not a refusal.
+    p = _write(tmp_path, "fix_plain.py", "x = 1\n")
+    assert cb.nonconforming([p], cb.repo_root()) == ([], 0, [])
+    assert cb.main(["--paths", str(p)]) == 0
+    assert "0 of 0 definition(s)" in capsys.readouterr().out

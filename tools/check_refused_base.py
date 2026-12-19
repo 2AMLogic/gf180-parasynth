@@ -34,8 +34,10 @@ Exit codes (this repository's convention; 2 = could not run, no evidence):
   1  at least one NON-CONFORMING definition (re-base it on refusal.Refused,
      preserving its secondary bases; do not catch Exception instead)
   2  git could not run
-  3  REFUSED -- a tracked (or given) `*.py` file failed to parse; a partial
-     parse can never masquerade as a clean result
+  3  REFUSED -- no file to walk (an empty `git ls-files "*.py"`: no index, a
+      sparse or partial checkout; or `--paths` given with no argument), or a
+      tracked (or given) `*.py` file failed to parse; an empty or partial
+      walk can never masquerade as a clean result
 """
 from __future__ import annotations
 
@@ -228,7 +230,13 @@ def nonconforming(files: list[Path], root: Path) -> tuple[list[tuple[str, int, s
     exempt keys) for every `class Refused`/`Refusal` that does not resolve,
     transitively, to `refusal.Refused`; exempt keys are the dataclass-record
     carve-outs (never raised, never caught -- see _dataclass_record). Raises
-    SystemExit(3) on a parse failure rather than reporting a partial result."""
+    SystemExit(3) rather than reporting a result when there is no file to
+    walk or a file fails to parse: "0 of 0" over an empty `git ls-files` is
+    a green gate over zero files (#2204), and a partial parse is no cleaner."""
+    if not files:
+        print("REFUSED: no *.py file to walk (empty `git ls-files` or `--paths`); "
+              "an empty scan is not a clean result", file=sys.stderr)
+        raise SystemExit(3)
     ix = Index(files, root)
     if ix.parse_errors:
         for path, msg in ix.parse_errors:
@@ -279,7 +287,9 @@ def repo_root() -> Path:
 
 
 def _collect(root: Path, paths: list[str] | None) -> list[Path]:
-    if paths:
+    # `--paths` with no argument arrives as []: that is an explicit empty
+    # set to refuse on, not "not given" to fall back to ls-files for (#2204)
+    if paths is not None:
         return [Path(p) for p in paths]
     listed = git("ls-files", "*.py", cwd=root).splitlines()
     return [root / p for p in listed]
