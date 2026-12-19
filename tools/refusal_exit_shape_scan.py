@@ -249,13 +249,13 @@ def _eval(test, env: _Env):
             return None
         return all(vals) if isinstance(test.op, ast.And) else any(vals)
     if isinstance(test, ast.Compare) and len(test.ops) == 1 and len(test.comparators) == 1 \
-            and isinstance(test.ops[0], (ast.Equal, ast.NotEqual, ast.Is, ast.IsNot)):
+            and isinstance(test.ops[0], (ast.Eq, ast.NotEq, ast.Is, ast.IsNot)):
         left = _int_of(test.left, env)
         right = _int_of(test.comparators[0], env)
         if left is None or right is None:
             return None
         same = left == right
-        return same if isinstance(test.ops[0], (ast.Equal, ast.Is)) else (not same)
+        return same if isinstance(test.ops[0], (ast.Eq, ast.Is)) else (not same)
     return None
 
 
@@ -761,6 +761,19 @@ EXPECTED += [
            "the extremes index is out of range"),
     _entry("tools/probes/dc_t20_gate_qualification.py", "main", "print-exit", 6, "#1841",
            "six of the gate's own controls each set `ok = False`; `return 0 if ok else 1` eight lines on"),
+]
+
+# --- found by this scan's FIRST complete run, origin/main @ edb777a5 (2026-11-29).
+# It had crashed on the real tree since #1865 (#2315), so no run could list a
+# site newer than its trace tree 03148399.  Four SystemExit-carrying-a-string
+# sites in two tools that post-date that tree, each driven for real and
+# exiting 1 with its REFUSED label (#2326 owns all four).  NOT TRACED beyond
+# that drive; remove each entry when its repair lands.
+EXPECTED += [
+    _entry("tools/nan_guard_audit.py", "py_sources", "systemexit-str", 2, "#2326",
+           "`ref` is not a revision in the repository; `git archive` could not produce the tree"),
+    _entry("tools/probes/hihat/hh_probe.py", "out_dir", "systemexit-str", 2, "#2326",
+           "build/hihat-probes cannot be created, or exists and is not writable"),
 ]
 
 
