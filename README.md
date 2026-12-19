@@ -34,14 +34,16 @@ The T1 evidence-tier verdict for this block, graded by `klt signoff --manifest` 
 ### The board
 
 <!-- BOARD:BEGIN -->
-**19 of 100 acceptance cases have a valid measurement.** 9 pass · 10 fail · 7 no verdict · 74 not run.
+**10 of 100 acceptance cases have a valid measurement.** 6 pass · 4 fail · 16 no verdict · 74 not run.
+
+**9 of these records are refused:** their commit is not on origin/main, so nobody can re-derive them; they carry no verdict -- neither a pass nor a fail.
 
 | | cases | valid | pass | fail | no verdict | not run |
 |---|---:|---:|---:|---:|---:|---:|
-| Drums | 32 | 11 | 3 | 8 | 6 | 15 |
+| Drums | 32 | 3 | 1 | 2 | 14 | 15 |
 | Mono | 32 | 2 | 0 | 2 | 1 | 29 |
 | Filters | 24 | 3 | 3 | 0 | 0 | 21 |
-| Ensemble | 12 | 3 | 3 | 0 | 0 | 9 |
+| Ensemble | 12 | 2 | 2 | 0 | 1 | 9 |
 
 Every case is in [`docs/scorecard/BOARD.md`](docs/scorecard/BOARD.md). **Coverage is reported separately from agreement on purpose** — a case without a verdict is missing verification, not evidence the instrument is wrong, and it must not be able to flatter a percentage.
 <!-- BOARD:END -->
@@ -49,12 +51,12 @@ Every case is in [`docs/scorecard/BOARD.md`](docs/scorecard/BOARD.md). **Coverag
 ### Rate, measured from git
 
 <!-- HISTORY:BEGIN -->
-Measured from git, not remembered. **4372 commits over 2157 hours.**
+Measured from git, not remembered. **4808 commits over 2224 hours.**
 
 | | now | per hour |
 |---|---:|---:|
-| tests | 6277 | 2.9 |
-| injected controls | 494 | 0.2 |
+| tests | 7259 | 3.3 |
+| injected controls | 498 | 0.2 |
 | bit-exact verifiers | 9 | — |
 | lines of RTL | 11,003 | 5 |
 
