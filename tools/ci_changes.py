@@ -137,10 +137,14 @@ def changed_paths(event: str, ref: str, base: str = "origin/main",
         since = mb.stdout.strip()
     else:
         return None, f"event {event!r} always runs everything"
-    d = git("diff", "--name-only", "--no-renames", since, "HEAD", cwd=cwd)
+    # `-z`, split over BYTES: without `-z` git C-quotes a name with a quote,
+    # a newline, a CR or a non-ASCII byte, and text mode rewrites CR and
+    # refuses a non-UTF-8 byte. Empty fields are dropped, as before.
+    d = subprocess.run(["git", "diff", "--name-only", "-z", "--no-renames", since, "HEAD"],
+                       cwd=cwd, capture_output=True)
     if d.returncode != 0:
-        return None, f"git diff {since} HEAD failed: {d.stderr.strip()}"
-    return [p for p in d.stdout.splitlines() if p], f"diff {since}..HEAD"
+        return None, f"git diff {since} HEAD failed: {os.fsdecode(d.stderr).strip()}"
+    return [os.fsdecode(p) for p in d.stdout.split(b"\0") if p], f"diff {since}..HEAD"
 
 
 def main(argv: list[str] | None = None) -> int:

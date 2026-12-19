@@ -6,6 +6,7 @@ injected, and required to come back `full`.
 """
 from __future__ import annotations
 
+import os
 import pathlib
 import subprocess
 import sys
@@ -181,6 +182,69 @@ def test_a_rename_out_of_code_reports_the_code_path(repo):
 def test_main_and_other_events_run_everything(repo, event, ref):
     paths, _ = cc.changed_paths(event, ref, base="main", cwd=repo)
     assert paths is None
+
+
+def test_an_empty_diff_is_an_empty_list_not_one_empty_path(repo):
+    """The NUL split of empty output yields one empty field; it must be
+    dropped, and an empty list still runs everything."""
+    _git(repo, "checkout", "-q", "-b", "unchanged")
+    paths, why = cc.changed_paths("push", "refs/heads/unchanged", base="main", cwd=repo)
+    assert paths == [] and why.startswith("diff "), (paths, why)
+    assert scope(paths) == cc.FULL
+
+
+# =============================================================================
+# The path list itself, read NUL-delimited (issue #2253). Without `-z`, git
+# C-quotes a name holding a quote, a tab, a newline, a CR or any non-ASCII
+# byte, and `.splitlines()` on text mode kept that string as a path -- one
+# nothing on disk holds. Latent today: no tracked name holds such a byte. A
+# space survives a line reader, so `a b.py` is the near-miss that passed
+# before and must keep passing. CR and `\xff` defeat `-z` + `text=True`
+# (universal newlines rewrites CR to LF; the strict decode raises on `\xff`),
+# so a repair that keeps `text=True` cannot read green here.
+# =============================================================================
+#: Every name git C-quotes without `-z`, the two a line reader survives, and
+#: the two that defeat a text-mode NUL split. Compared AS BYTES throughout.
+ODD_NAMES = [b"plain.py", b"a b.py", b'c"d.py', b"e\nf.py", b"a\rb.py",
+             "caf\u00e9.py".encode(), b"a\xffb.py"]
+
+
+def _odd_repo(path):
+    """A repository at `path` whose tracked names ARE the inputs: every
+    ODD_NAMES committed on main, then every one changed again on `feature`,
+    so `git diff --name-only <merge-base> HEAD` lists exactly them. Asserts
+    the filesystem held every name before any reader runs -- a filesystem that
+    cannot hold one would make the control vacuous, not green."""
+    path.mkdir()
+    _git(path, "init", "-q", "-b", "main")
+    _git(path, "config", "core.quotePath", "true")
+
+    def commit(data, msg):
+        for rel in ODD_NAMES:
+            with open(os.path.join(os.fsencode(path), rel), "wb") as f:
+                f.write(data)
+        _git(path, "add", "-A")
+        _git(path, "commit", "-q", "-m", msg)
+
+    commit(b"x = 1\n", "base")
+    _git(path, "checkout", "-q", "-b", "feature")
+    commit(b"x = 2\n", "odd names")
+    on_disk = {n for n in os.listdir(os.fsencode(path)) if n != b".git"}
+    assert on_disk == set(ODD_NAMES), "the filesystem did not hold the odd names"
+    return path
+
+
+def test_changed_paths_returns_every_quoted_name_once_whole(tmp_path):
+    """THE control (issue #2253). Unfixed, `git diff --name-only` +
+    `.splitlines()` handed back five C-quoted strings for the seven files --
+    `"a\\rb.py"`, `"a\\377b.py"`, `"c\\"d.py"`, `"caf\\303\\251.py"`,
+    `"e\\nf.py"` -- paths nothing on disk holds, each classified `full` by
+    default rather than by being read. The list is compared AS BYTES against
+    the fixture, which `_odd_repo` has already checked is what the disk holds."""
+    repo = _odd_repo(tmp_path / "odd")
+    paths, why = cc.changed_paths("push", "refs/heads/feature", base="main", cwd=repo)
+    assert isinstance(paths, list) and why.startswith("diff "), (paths, why)
+    assert sorted(os.fsencode(p) for p in paths) == sorted(ODD_NAMES), paths
 
 
 def test_main_writes_the_scope_output(tmp_path):
