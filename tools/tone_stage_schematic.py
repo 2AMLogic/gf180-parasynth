@@ -1461,6 +1461,10 @@ def main(argv=None) -> int:
                          "SN_PDF_SHA256 and re-render the crops the component "
                          "values were read off")
     a = ap.parse_args(argv)
+    if a.emit is not None and not a.emit.strip():
+        print("REFUSED: --emit needs a non-empty path (omit the value to "
+              f"use {ARTIFACT})", file=sys.stderr)
+        return 3
 
     if a.verify_source:
         try:

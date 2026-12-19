@@ -453,6 +453,42 @@ def test_the_emitted_record_round_trips_and_pins_its_sources(evidence, tmp_path)
     assert blob["alpha_k1"] == ts.ALPHA_K1
 
 
+def test_control_a_blank_emit_is_refused_before_any_work(monkeypatch, capsys):
+    """START RED (#2281). `main()` dispatched `--emit` on bare truthiness, so
+    the blank path argparse accepts (`--emit ""`, `--emit=`, `--emit " "`)
+    never reached `emit()` and fell through to the DEFAULT `check()` on the
+    committed artifact -- exit 0, nothing written, no refusal. Evidence is
+    which function ran, never the exit code: on a machine without the
+    artifact the swallowed path also exits 3. The whitespace-only values are
+    the input that would defeat a `== ""` guard. The last two runs exist to
+    show the recorders above can record: bare `--emit` (no value) still
+    writes const = ARTIFACT, and omitting --emit still runs check()."""
+    ran = []
+    monkeypatch.setattr(ts.w9, "from_artifact",
+                        lambda path: ran.append("from_artifact") or ({}, {}, b""))
+    monkeypatch.setattr(ts, "check",
+                        lambda data: ran.append("check") or (True, []))
+    monkeypatch.setattr(ts, "emit",
+                        lambda data, path=None, **kw: ran.append(("emit", path)))
+
+    for argv in (["--emit", ""], ["--emit="], ["--emit", " "], ["--emit", "\t\n"]):
+        ran.clear()
+        capsys.readouterr()
+        rc = ts.main(argv)
+        assert ran == [], f"{argv}: {ran} ran before any refusal"
+        assert rc == 3, (argv, rc)
+        err = capsys.readouterr().err
+        assert "REFUSED: --emit" in err, (argv, err)
+        assert str(ts.ARTIFACT) in err, (argv, err)
+
+    ran.clear()
+    assert ts.main(["--emit"]) == 0
+    assert ran == ["from_artifact", ("emit", str(ts.ARTIFACT))], ran
+    ran.clear()
+    assert ts.main([]) == 0
+    assert ran == ["from_artifact", "check"], ran
+
+
 # ---------------------------------------------------------------------------
 # Component sensitivity, and the tolerance term the bound still does NOT carry
 # (#425). The table is published because no tolerance class is citable; these
