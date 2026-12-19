@@ -63,7 +63,10 @@ What was folded, and what was deliberately not:
   crashing. Neither probe completes today, and that is the block's doing: its
   CY output reaches its one-LSB floor 1.876 T20 after the -25 dB point where
   `MIN_TAIL_T20` needs 2.0, so no render length lets `schroeder_t20` answer
-  (`test_hh_probe3_runs.py` measures this).
+  (`test_hh_probe3_runs.py` measures this). `hh_probe3.py`'s `__main__` block
+  also catches `audio_measure.InsufficientEvidence` and exits REFUSED (2)
+  instead of an exit-1 traceback (#1914; controls in
+  `test_hh_probe3_refused.py`).
 - `hh_probe.py`'s renderer, filter derivations and `fast_band_energy` are
   hi-hat/cymbal apparatus, not validation methodology, and stay here.
 - `hh_probe5.py` (added after #104 was filed) keeps its own `Refused`
