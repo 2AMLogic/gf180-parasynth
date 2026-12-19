@@ -1179,9 +1179,11 @@ def test_subclass_pass_skips_leaves_and_finds_a_class_buried_under_every_nesting
 def test_control_removing_refusal_from_the_set_reinstates_the_undercount(scanned_tree,
                                                                         monkeypatch):
     """Rule 5: the tree before #2162, fed back in -- `"Refusal"` out of the
-    set.  Exactly eight handlers vanish, four under exit 2 and four under
+    set.  Exactly nine handlers vanish, five under exit 2 and four under
     exit 3, and nothing appears.  The exit-3 four are the pnr/shuttle/
-    handlers the module docstring cites for `return REFUSED` resolution."""
+    handlers the module docstring cites for `return REFUSED` resolution.
+    Eight until 2026-12-19 (#2375): a second `except (Refusal, ...)` handler
+    in tools/xdist_run_table.py's main arrived with the merged backlog."""
     files, trees, contract, full = scanned_tree
     monkeypatch.setattr(census_mod, "REFUSAL_CLASSES", census_mod.REFUSAL_CLASSES - {"Refusal"})
     without = census_mod.handler_census(files, contract, trees)
@@ -1189,7 +1191,7 @@ def test_control_removing_refusal_from_the_set_reinstates_the_undercount(scanned
     old_sites = {(c, site) for c, sites in without.items() for site in sites}
     assert not old_sites - full_sites, "taking a name out can only take sites out"
     gone = collections.Counter(c for c, _ in full_sites - old_sites)
-    assert gone == {2: 4, 3: 4}, gone
+    assert gone == {2: 5, 3: 4}, gone
 
 
 def test_invariant_removing_tolerance_uncited_from_the_set_loses_no_handler_yet(

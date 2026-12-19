@@ -45,7 +45,7 @@
         "role": "hygiene",
         "path": ".github/workflows/moog-acceptance.yml",
         "passed": true,
-        "content_hash": "sha256:86b272a0378adad604757de58d27fad6b5b64ebf678e505e09ac375aea2f6172"
+        "content_hash": "sha256:5b85c31fa76c3d63dfe9c9a94d61c6808a31a13f4cbe568211d88c09de4bba59"
       },
       {
         "check": "present",
@@ -66,7 +66,7 @@
         "role": "hygiene",
         "path": ".github/workflows/rungs.yml",
         "passed": true,
-        "content_hash": "sha256:012b75dd389c4c2fe32d84ab47d7b8b7b944ffc7872298df6874bec1475a9be8"
+        "content_hash": "sha256:fc6fb172ea6460be7ea9676325fb123db375dd34908dda75b3c0231ce7463697"
       },
       {
         "check": "present",
@@ -80,7 +80,7 @@
         "role": "hygiene",
         "path": ".github/workflows/trials.yml",
         "passed": true,
-        "content_hash": "sha256:d8b8f19ecdad9e73f7a0afedc1352687ac6b6927a9dd4bd397d0071c2d898499"
+        "content_hash": "sha256:fba8a2e3c6680b4e916c8e015f8589555cdf2b7ad8032eacf9f39d4a074b403c"
       },
       {
         "check": "present",

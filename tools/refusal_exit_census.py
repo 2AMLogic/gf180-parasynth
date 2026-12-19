@@ -216,6 +216,13 @@ REFUSAL_CLASSES = frozenset({
     "MidiPortRefused", "ControlRefused", "StaleBase",
     "Infeasible", "CalibrationError",
     "Refusal", "ToleranceUncited",
+    # Listed 2026-12-19 (#2375), after the subclass pass reported them on the
+    # tree the backlog-cut merges produced.  Each is a refusal by meaning, per
+    # its own docstring: cymbal_low_tail.TooShort (the record is shorter than
+    # the window, nothing was fitted), f1_level_capture.Unbindable (no
+    # comparison ran; its handler prints REFUSED) and holdout.Unverifiable
+    # (nothing was established; its handler records REFUSED).
+    "TooShort", "Unbindable", "Unverifiable",
 })
 
 # WRONG BEFORE IT WAS RIGHT, recorded because the first table this tool printed
