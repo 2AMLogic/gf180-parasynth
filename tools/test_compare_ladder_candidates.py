@@ -20,9 +20,14 @@ defect, and all a stub can show honestly, because the second needs every
 stage to return a real report. So the second half is covered twice.
 `test_the_real_command_refuses_before_measuring` drives the command with no
 stubs and was red with exit 1 and the `KeyError: 'shipped'` traceback from
-`_verdict`; `test_the_verdict_needs_the_shipped_baseline` pins it where it
-lives. The command runs under a deadline because a tool that starts
-measuring instead of refusing must be reported as exactly that.
+`_verdict`; `test_the_verdict_needs_the_shipped_baseline` pins the premise
+where it lives. Since #2036 that premise no longer shows as a KeyError:
+`_verdict` WITHHOLDS when the baseline was not run (`retain` None, which
+`main` reports as REFUSED at exit 2). There is still no verdict without
+`shipped`, so the guard still refuses up front what would otherwise be
+refused after minutes of measurement. The command runs under a deadline
+because a tool that starts measuring instead of refusing must be reported as
+exactly that.
 
 GREEN ON BOTH TREES, BY DESIGN, and not counted as controls: the invariance
 pins. The accepted lists reach the apparatus check, and the first stage
@@ -171,16 +176,33 @@ def test_the_real_command_refuses_before_measuring():
     assert r.stdout == "", r.stdout
 
 
-# --- the premise the guard rests on: green on both trees ---------------------
+# --- the premise the guard rests on -------------------------------------------
 
 
 def test_the_verdict_needs_the_shipped_baseline():
-    """Why `shipped` is required: `_verdict` reads it before it looks at any
-    other candidate. Should this stop holding -- `_verdict` learning to do
-    without a baseline -- the guard in `compare()` is no longer justified and
-    must be revisited with it, not left refusing on a stale reason."""
-    with pytest.raises(KeyError, match="shipped"):
-        cc._verdict({"candidates": {"null": {}}}, ["null"])
+    """Why `shipped` is required: `_verdict` draws no verdict without it. A
+    candidate measured on every input it reads, and no baseline beside it, is
+    WITHHELD -- `retain` None, no winner, the one gap naming `shipped` as not
+    run (#2036; before that it was `KeyError: 'shipped'`, #1975) -- and `main`
+    turns a withheld verdict into REFUSED at exit 2. So the guard in
+    `compare()` refuses early what would be refused anyway, after the
+    measurement. Should this stop holding -- `_verdict` learning to rule
+    without a baseline -- the guard is no longer justified and must be
+    revisited with it, not left refusing on a stale reason."""
+    measured = dict(
+        matches=dict(worst_cents=1.0, worst_peak_db=0.1, worst_pass_db=0.01),
+        bigger=dict(sings_everywhere=True),
+        cost=dict(fits={d: True for d in cc.DIV_CLOCKS},
+                  max_divider_latency_that_fits=cc.DIV_CLOCKS[-1]))
+    v = cc._verdict(dict(candidates={"null": measured}, linear={}, resonance={}),
+                    ["null"])
+    assert v["retain"] is None and v["winners"] == [], v
+    assert v["not_compared"] == ["null"], v
+    # the ONLY reason is the missing baseline: nothing of the candidate's own
+    # is unmeasured, so it is the absence of `shipped` that withholds
+    assert [(g["candidate"], g["inputs"]) for g in v["withheld"]] == [(None, [])], v
+    assert "shipped (the baseline) was not run" in v["withheld"][0]["say"], v
+    assert "RETAIN" not in v["text"], v["text"]
 
 
 # --- invariance pins: green on both trees, by design -------------------------

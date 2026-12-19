@@ -60,11 +60,23 @@ WHAT THE RUNS FOUND, all on the real estimators:
       class so that state is REFUSED (2) rather than FAIL (1), which is what
       an evidence refusal is wherever it arises (#1751, #1763).
 
+      Since #1972 the scorer translates the estimator's refusal itself:
+      `mono_m5a_score._harmonic_signature` re-raises it as the module's own
+      `Refused`, naming the stage, so `_stage_diagnostics` no longer raises
+      `InsufficientEvidence` and this CLI prints `REFUSED: <stage> stage
+      harmonic_signature refused: harmonic_signature: silent`. The handler
+      still names the estimator's class for a raise that reaches it
+      un-translated, which the `measure` seam row pins.
+
 WHAT THE TOOL OWES, and what these rows assert:
 
   Refused from `measure`          exit 2, the reason by name, no report
-  InsufficientEvidence, any path  exit 2, `REFUSED: harmonic_signature:
-                                  silent`, no traceback, no report
+  InsufficientEvidence at the     exit 2, `REFUSED: harmonic_signature:
+  `measure` seam                  silent`, no traceback, no report
+  a silent stage window           exit 2, `REFUSED: <stage> stage
+                                  harmonic_signature refused:
+                                  harmonic_signature: silent` (the scorer's
+                                  own Refused, #1972), no traceback, no report
   plain AssertionError            exit 1 with its message in the traceback:
                                   a programming error is not a refusal
   a silent voice                 exit 2 from the pitch gate, zero harmonic
@@ -72,7 +84,8 @@ WHAT THE TOOL OWES, and what these rows assert:
   the production voices           every stage window the un-gated call
                                   reads holds evidence, for all three
                                   factories the tool renders with; the same
-                                  call on a zeroed stage slice raises
+                                  call on a zeroed stage slice raises the
+                                  scorer's Refused, naming the stage
 
 WRONG-THEN-RIGHT (2, both in the apparatus):
 
@@ -139,6 +152,12 @@ VOICE_SILENT = (
     "    _pcm = vf.render_mono_fx([(0.0, 84, 0.3, {})], 0.3, tool._voice_factory(_mode)())\n"
     f"    assert not np.any(_pcm), {SEAM_FAILED + ': the voice still renders'!r}\n"
     "del _pcm\n") % (MODES,)
+
+
+def _stage_refusal(stage: str) -> str:
+    """What `mono_m5a_score._harmonic_signature` says when the estimator
+    refuses a stage window (#1972): the stage, then the estimator's reason."""
+    return f"{stage} stage harmonic_signature refused: harmonic_signature: silent"
 
 
 def _measure_raises(exception: str) -> str:
@@ -294,7 +313,7 @@ def test_a_valid_output_with_a_silent_stage_window_exits_refused(stage):
     report = ROOT / "build" / f"i1902-silent-{stage}.json"
     proc = _run(_handoff(_silent_stage(stage), str(report.relative_to(ROOT))), report)
     assert f"SEAM took: silent {stage} window" in proc.stdout, proc.stdout
-    _assert_refused(proc, "harmonic_signature: silent", report)
+    _assert_refused(proc, _stage_refusal(stage), report)
 
 
 def test_a_silent_voice_through_the_real_main_exits_refused_from_the_pitch_gate():
@@ -333,5 +352,7 @@ def test_the_same_call_on_a_silent_stage_slice_raises(stage):
     silent = {"oscillator": trace["osc"][0], "mixer": trace["mixed"], "ladder": trace["ladder"]}[stage]
     silent[start:stop] = 0
     assert not np.any(silent[start:stop]), f"{SEAM_FAILED}: {stage} window still holds samples"
-    with pytest.raises(am.InsufficientEvidence, match="harmonic_signature: silent"):
+    with pytest.raises(m5a.Refused) as caught:
         m5a._stage_diagnostics(trace, pcm, start, stop, f0)
+    assert str(caught.value) == _stage_refusal(stage)
+    assert isinstance(caught.value.__cause__, am.InsufficientEvidence)

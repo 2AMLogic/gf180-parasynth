@@ -1529,14 +1529,14 @@ AGGREGATE_VERDICTS: dict[tuple, tuple] = {
     ('tools/fold_read_profile.py', 'min', 'aggregate', 'min(shares)'):
         _v(UNDETERMINED,
            ("computed in process: `share` is `read_at_s / wall_s` of a timed run, 0.0 when "
-            "`wall_s` is not positive (L457). Whether a timer can hand back a NaN was not "
+            "`wall_s` is not positive (L461). Whether a timer can hand back a NaN was not "
             "analysed; the reported `share_min`.")),
     ('tools/fold_read_profile.py', 'max', 'aggregate', 'max(shares)'):
         _v(UNDETERMINED,
            "the other end of the same list; the reported `share_max`."),
     ('tools/fold_read_profile.py', 'max', 'verify', 'max(shares)'):
         _v(UNDETERMINED,
-           ("the same `share` values, read in the spread check (L670) and its message. A dropped "
+           ("the same `share` values, read in the spread check (L674) and its message. A dropped "
             "NaN understates the spread.")),
     ('tools/fold_read_profile.py', 'min', 'verify', 'min(shares)'):
         _v(UNDETERMINED,

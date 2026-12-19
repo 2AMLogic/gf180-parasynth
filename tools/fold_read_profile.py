@@ -187,6 +187,10 @@ EXCLUDED = {
         "free kernel; its per-row cost is the extra_features component instead"),
     "tools/fold_read_profile.py": "this instrument: its own calls are the toy workload",
     "tools/test_fold_read_profile.py": "this instrument's controls, on workloads of about a second",
+    "tools/test_estimator_refusal_census.py": (
+        "a namesake, not a caller: it defines its own `_read_at(tree, files, rules)`, which runs "
+        "the estimator-refusal census on a scratch tree, and never imports the fold family; the "
+        "table check reads call syntax by name and cannot tell the two apart"),
 }
 SMOKE = (Candidate("smoke-kernel", "call", _smoke_work(16), FAMILY_FILE, True),
          Candidate("smoke-legacy", "call", _smoke_work(-1), FAMILY_FILE, True))

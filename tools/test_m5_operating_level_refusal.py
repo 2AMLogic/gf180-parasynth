@@ -9,9 +9,22 @@ raise `InsufficientEvidence` past the Refused-only dispatch in `main`?
 THE CENSUS ROW is right about the handler and wrong about reachability. The
 handler set is exactly `score.Refused` (`_run`) and `refusal.Refused` (`main`);
 `InsufficientEvidence` is an `AssertionError`, so it passes both. An injected
-one leaves the real CLI at exit 1 with a traceback (the red run, below). But
-NO INPUT THE TOOL ACCEPTS REACHES THE RAISE, so by the issue's own rule ("a
-candidate found unreachable gets no code change") the handler is unchanged.
+one left the real CLI at exit 1 with a traceback (the red run, as recorded
+@ `dd0449e0`). But NO INPUT THE TOOL ACCEPTS REACHES THE RAISE, so by the
+issue's own rule ("a candidate found unreachable gets no code change") the
+handler is unchanged.
+
+SINCE #1972 THE RED RUN IS NOT REPRODUCIBLE, and the row below asserts what
+replaced it. `mono_m5a_score` now makes all three `harmonic_signature` calls
+through `_harmonic_signature`, which re-raises `InsufficientEvidence` (and its
+subclass `NonFiniteAudio`) as `score.Refused` with the call's context. This
+tool's handlers are still exactly the two above, and that is enough: the
+injected refusal is caught at `_run`'s `except score.Refused`, recorded as the
+drive's refused row, the report is written, and `drives_exit` ends the process
+REFUSED (2) because no drive answered. A plain `AssertionError` at the same
+site is not translated and is still exit 1. The trace table and the
+"watched fail" paragraph below are the record as measured before #1972; only
+the injected-`InsufficientEvidence` control line has a different outcome now.
 
 WHAT `phrase()` CAN ASK `harmonic_signature` (all three calls pass `f0`):
 `measure:464` on the model segment, `measure:465` on the reference segment and
@@ -53,6 +66,7 @@ units of full scale, against `is_silent`'s 1e-9:
     r1       0.25   0      0     -       -             REFUSED at measure:407
 
     control: `InsufficientEvidence` injected at the site, real CLI  exit 1, traceback
+             (since #1972: exit 2, REFUSED, the drive's row refused; see above)
     control: plain `AssertionError` at the site, real CLI        exit 1, traceback
 
 1. No input the tool accepts reaches the raise: 288 calls, none raised, every
@@ -148,6 +162,8 @@ class Seam:
     def harmonic_signature(self, x, sr=am.SR_DEFAULT, **kw):
         try:
             f = sys._getframe(1)
+            if f.f_code.co_name == "_harmonic_signature":   # the scorer's translating
+                f = f.f_back                                # wrapper (#1972): name its caller
             where = f"{f.f_code.co_name}/{f.f_locals.get('name', 'segment')}"
         except Exception:                                   # pragma: no cover - CPython only
             where = "?/?"
@@ -306,25 +322,34 @@ def test_every_event_window_holds_far_more_than_the_12_periods_the_site_needs():
 
 
 # ---------------------------------------------------------------------------
-# the red run and its control, on the real CLI
+# the injected refusal and its control, on the real CLI
 # ---------------------------------------------------------------------------
-def test_injected_estimator_refusal_escapes_the_real_cli_uncaught(tmp_path):
-    """THE RED RUN (#1898 AC 1). An `InsufficientEvidence` raised at the site
-    inside `phrase()` leaves `main` uncaught: exit 1, traceback, no REFUSED,
-    no record written. This is the census row made real and the spy's evidence
-    that it sees what it traces. If it exits 2, someone widened the handler and
-    this file should become that fix's test; the trace below says why it was
-    withheld."""
+def test_injected_estimator_refusal_leaves_the_real_cli_refused_not_a_traceback(tmp_path):
+    """What replaced THE RED RUN (#1898 AC 1) once #1972 landed. An
+    `InsufficientEvidence` raised at the site inside `phrase()` is translated
+    by `mono_m5a_score._harmonic_signature` to `score.Refused`, which `_run`
+    records as the drive's refused row; with no drive answered the process
+    exits REFUSED (2) with the reason named, no traceback, and a report that
+    holds the refusal and no measurement. The handler set of this tool is
+    unchanged (`test_premise_...`). Red at exit 1 with a traceback: the
+    translation was lost and the estimator's refusal escapes again. Red at
+    exit 0: a refused drive was counted as an answer. It is also the spy's
+    evidence that it sees what it traces."""
     out = tmp_path / "ie.json"
     p = _real_cli("ie", out)
-    assert p.returncode == exit_contract.FAIL, (p.returncode, p.stdout[-300:], p.stderr[-600:])
-    assert "Traceback" in p.stderr and "InsufficientEvidence" in p.stderr, p.stderr[-600:]
-    assert INJECTED in p.stderr and "REFUSED" not in p.stdout
-    for frame in ("measure_m5_operating_level.py", "in phrase", "in measure", "mono_m5a_score.py"):
-        assert frame in p.stderr, frame
+    assert p.returncode == exit_contract.REFUSED, (p.returncode, p.stdout[-300:], p.stderr[-600:])
+    assert "Traceback" not in p.stdout + p.stderr, p.stderr[-600:]
+    reason = f"saw MIDI 84 model harmonic_signature refused: {INJECTED}"
+    assert p.stdout.splitlines()[-1] == (
+        f"REFUSED: measured nothing: 0 of 1 drive(s) answered; drive {tool.BASE_DRIVE}: {reason}"), p.stdout[-600:]
     seen = _announced(p.stdout)
     assert len(seen) == 1 and seen[0]["where"] == "measure/segment", seen
-    assert not out.exists() and list(tmp_path.iterdir()) == []
+    assert seen[0]["raised"] == "InsufficientEvidence"
+    assert [f.name for f in tmp_path.iterdir()] == ["ie.json"]
+    rows = json.loads(out.read_text())["rows"]
+    assert list(rows) == [str(tool.BASE_DRIVE)]
+    row = rows[str(tool.BASE_DRIVE)]
+    assert row["refused"] == reason and not {"M5A", "M5B", "probe"} & set(row), row
 
 
 def test_plain_assertion_error_at_the_same_site_stays_an_execution_error(tmp_path):

@@ -14,6 +14,13 @@ same path is an execution error (exit 1, traceback intact).
 `InsufficientEvidence` SUBCLASSES `AssertionError`, which is why the handler
 names the subclass: catching the base would relabel every programming error
 in scoring as a refusal.
+
+SINCE #1972 the scorer translates the estimator's refusal at its own call
+site (`mono_m5a_score._harmonic_signature`) into `m5a.Refused`, naming the
+stage, so the silent-stage run reaches `main` as the scorer's refusal and the
+line it prints carries that context. The exit status and the absence of a
+report are unchanged; the handler still names the estimator's class for a
+raise that arrives un-translated.
 """
 import json
 import subprocess
@@ -24,7 +31,8 @@ import pytest
 import exit_contract
 import measure_m5a_saw_cutoff as candidate
 
-REFUSAL_LINE = "measure_m5a_saw_cutoff: REFUSED -- harmonic_signature: silent"
+REFUSAL_LINE = ("measure_m5a_saw_cutoff: REFUSED -- "
+                "oscillator stage harmonic_signature refused: harmonic_signature: silent")
 
 # The frozen first segment is returned as the output PCM, so the note-level
 # checks pass and the scorer reaches the stage it is told is silent.
@@ -129,7 +137,7 @@ def test_estimator_refusal_class_is_the_scorers_and_not_a_plain_assertion():
 def test_silent_oscillator_stage_refuses_with_exit_2_and_no_report(tmp_path):
     done, out = _drive(tmp_path, "silent")
     assert done.returncode == exit_contract.REFUSED, done.stderr[-400:]
-    assert REFUSAL_LINE in done.stdout, done.stdout[-400:]
+    assert REFUSAL_LINE in done.stdout.splitlines(), done.stdout[-400:]
     assert "Traceback" not in done.stderr and "Traceback" not in done.stdout, done.stderr[-400:]
     assert not out.exists()
 

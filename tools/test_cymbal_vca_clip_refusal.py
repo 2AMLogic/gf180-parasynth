@@ -66,8 +66,13 @@ WHAT THE TOOL OWES, and what the controls below assert:
                    traceback: the injected-bug control
   the two guards   a NaN THD is a refused drive and a NaN peak is a refused
                    render, each beside the input that defeats `x > 0`
-  the census       `tools/refusal_sibling_scan.py` reads both `rc.prepare`
-                   sites as covered
+  the census       `tools/refusal_sibling_scan.py` credits `main()`'s BASE
+                   handler to the `rc.prepare` site it can follow a path to
+                   (`_combine`'s), and still lists `render`'s as a candidate:
+                   three of `render`'s callers are held as values in `_BOUNDS`,
+                   and the by-path credit (#1656) follows no call it cannot
+                   read. The run that shows that site is covered is the
+                   `run_case's` row above.
 
 WHAT THE DOMAIN GUARD IS BLIND TO, measured rather than argued: it is about
 FINITENESS, not accuracy. Near the edge the clipper subtracts two numbers
@@ -93,6 +98,7 @@ failing assertion rather than the count.
 """
 from __future__ import annotations
 
+import ast
 import json
 import math
 import pathlib
@@ -507,18 +513,63 @@ def test_a_float_that_starts_with_a_dash_is_joined_to_its_flag(monkeypatch):
     assert explicit(None) == ["--asym=-inf"]
 
 
-def test_the_census_reads_both_prepare_sites_as_covered():
+def test_the_census_credits_the_base_handler_on_the_path_it_can_follow():
     """`tools/refusal_sibling_scan.py` listed both `rc.prepare` sites as
-    `candidate-escape`, guard `none`, on main. The census says covered only
-    when a BASE handler sits at the CLI boundary: an exact one would read
-    `covered(cli-exact)` and cover one family alone."""
+    `candidate-escape`, guard `none`, before `main()` had a handler. The
+    census credits BY PATH (#1656), and only a path it can read:
+
+      `_combine`'s site  every path the census follows from `main()` to it
+                         passes `main()`'s try, so it reads `covered(cli-base)`,
+                         `via` that try. It says so only for a BASE handler:
+                         an exact one would read `covered(cli-exact)` and
+                         cover one family alone, and none at all would read
+                         `candidate-escape` again.
+      `render`'s site    stays `candidate-escape`. `render` is called by name
+                         from `sweep` and from three bounds that `_BOUNDS`
+                         holds as VALUES and `properties()` calls as `fn(...)`,
+                         a call the census does not follow; a def read as a
+                         value is credited nowhere. That is the census not
+                         knowing, which can only lose credit, and not an
+                         escape: the same `main()` try is above it at run
+                         time, which
+                         `test_a_run_case_refusal_reaching_main_exits_refused_2`
+                         shows by run. The reason is pinned beside the row, so
+                         a row that turns covered, or stays a candidate for
+                         another reason, fails here and is read again."""
     p = subprocess.run([sys.executable, str(SCAN), "--json"], capture_output=True, text=True,
                        timeout=300, check=False, cwd=str(ROOT))
     assert p.returncode == 0, p.stderr[-400:]
-    sites = {s["site"]: s for s in json.loads(p.stdout)["sites"]
-             if s["site"].startswith(TOOL_REL + ":")}
-    assert len(sites) == 2, sites
-    for site in sites.values():
+    tree = ast.parse(TOOL.read_text())
+    defs = [n for n in tree.body if isinstance(n, ast.FunctionDef)]
+    by_def = {}
+    for s in json.loads(p.stdout)["sites"]:
+        rel, _, line = s["site"].rpartition(":")
+        if rel == TOOL_REL:
+            owner = [d.name for d in defs if d.lineno <= int(line) <= d.end_lineno]
+            assert len(owner) == 1, (s, owner)
+            assert owner[0] not in by_def, (s, by_def)
+            by_def[owner[0]] = s
+    assert sorted(by_def) == ["_combine", "render"], by_def
+    for site in by_def.values():
         assert site["callee"] == "run_case.prepare", site
         assert site["origins"] == ["preparation_contract"], site
-        assert site["classification"] == "covered(cli-base)" and site["uncovered"] == [], site
+
+    followed = by_def["_combine"]
+    assert followed["classification"] == "covered(cli-base)" and followed["uncovered"] == [], followed
+    main_try = next(n for d in defs if d.name == "main" for n in d.body if isinstance(n, ast.Try))
+    assert followed["via"] == [f"main:{main_try.lineno}"], followed
+
+    unread = by_def["render"]
+    assert unread["classification"] == "candidate-escape", unread
+    assert unread["uncovered"] == ["preparation_contract"] and unread["guard"] == "none", unread
+    # why the census cannot follow it: callers of `render` that `_BOUNDS`
+    # holds as values. Were there none, the row above should read covered.
+    calls_render = {d.name for d in defs for n in ast.walk(d)
+                    if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                    and n.func.id == "render"}
+    held = {n.id for a in tree.body if isinstance(a, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "_BOUNDS" for t in a.targets)
+            for n in ast.walk(a.value) if isinstance(n, ast.Name)}
+    assert calls_render & held == {"_tau_reads_back", "_drive_monotone", "_gain_blind"}, (
+        calls_render, held)
+    assert "sweep" in calls_render, calls_render

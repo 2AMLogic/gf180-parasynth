@@ -270,16 +270,22 @@ def test_row4_werner_fig4_cli_refuses_a_malformed_artifact_with_exit_three(tmp_p
 
 @pytest.mark.parametrize("name", sorted(MALFORMED_FIG4))
 def test_row4_werner_fig9_gate_fails_naming_a_malformed_figure4_record(tmp_path, monkeypatch, name):
-    """`check()` catches `Refused` and turns it into a FAIL line naming the
-    reason; every other class escaped it as a traceback."""
+    """`check()` catches `Refused` and turns it into a row naming the reason;
+    every other class escaped it as a traceback. The row is REFUSED and the
+    gate's outcome is `werner_fig9.REFUSED`, not FAIL (02f132ca): `check()`
+    returns an `exit_contract` status, and an unreadable Figure 4 record
+    measured nothing. Every other row still measures and passes on the
+    committed evidence, so the refusal is the whole outcome."""
     p = tmp_path / f"{name}.json"
     p.write_bytes(MALFORMED_FIG4[name])
     data, meta, _ = w9.from_artifact()
     monkeypatch.setattr(wf, "from_artifact", functools.partial(wf.from_artifact, p))
-    ok, lines = w9.check(data, meta)
-    assert ok is False
-    assert any("FAIL shared" in line for line in lines)
-    assert any(str(p) in line for line in lines)
+    verdict, lines = w9.check(data, meta)
+    assert verdict == w9.REFUSED and verdict not in (w9.PASS, w9.FAIL)
+    shared = [line for line in lines if " shared " in line]
+    assert len(shared) == 1 and shared[0].startswith("REFUSED shared"), shared
+    assert str(p) in shared[0]
+    assert not any(line.startswith("FAIL") for line in lines), lines
 
 
 @pytest.mark.parametrize("name", sorted(MALFORMED_FIG4))

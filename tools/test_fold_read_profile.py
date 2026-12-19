@@ -237,8 +237,8 @@ def test_a_stale_candidate_table_is_refused():
 
 def test_the_real_tree_names_every_direct_caller_of_the_fold_family():
     """The gate against the CURRENT tree, or it is not a gate: the candidate
-    table covers every file that calls the family, and the one exclusion
-    still names a file that calls it."""
+    table covers every file that calls the family, and every exclusion
+    still names a file that calls it (or a namesake of it) by name."""
     assert P.table_problems(P.ROOT) == []
     assert P.exclusion_problems(P.ROOT) == []
 

@@ -77,8 +77,11 @@ WHAT THESE ROWS PIN:
 ONE THING THE GATE DOES NOT COVER, recorded so it is not re-traced:
 `_stage_diagnostics` (`mono_m5a_score.py:219`) hands the four STAGE slices
 (osc, mixed, ladder, output) to `harmonic_signature` with no `refine_f0` of
-their own, and a silent stage raises `InsufficientEvidence` there -- pinned
-below on the real function. It sits INSIDE `event_diagnostics.append(...)`,
+their own, and a silent stage makes the estimator raise `InsufficientEvidence`
+there. Since #1972 the scorer translates that at the call site
+(`_harmonic_signature`) into its own `Refused`, naming the stage, so this
+tool's Refused-only dispatch renders it as REFUSED (2) -- pinned below on the
+real function. It sits INSIDE `event_diagnostics.append(...)`,
 downstream of every gate above on the OUTPUT, so it is reached only when the
 output is already a healthy in-tune note; and the shipping chain
 (`voice_fx.py:1571-1573`: `v = (y*ae)>>15; out = sat16((v*vol)>>15)`, ladder
@@ -353,9 +356,11 @@ def _trace(osc, mixed, ladder):
 
 
 def test_stage_diagnostics_has_no_gate_of_its_own():
-    """`_stage_diagnostics` (mono_m5a_score.py:219) refuses a silent STAGE with
-    `InsufficientEvidence`, not `Refused`, and nothing upstream of it inside
-    `measure()` checks the stage slices. Reachable only downstream of the
+    """Nothing upstream of `_stage_diagnostics` inside `measure()` checks the
+    stage slices: a silent STAGE is refused only by `harmonic_signature`
+    itself, whose `InsufficientEvidence` the scorer re-raises as its own
+    `Refused` naming the stage (#1972) -- so it is a refusal this tool's
+    dispatch can see, not a traceback. Reachable only downstream of the
     output's own gates -- see the module docstring for why the shipping chain
     does not produce the trace."""
     n = int(0.3 * SR)
@@ -363,8 +368,12 @@ def test_stage_diagnostics_has_no_gate_of_its_own():
     tone = 0.4 * np.sin(2 * np.pi * F0 * t) * 32768
     good = _trace(tone, tone, tone.astype(np.int64))
     score._stage_diagnostics(good, tone.astype(np.int16), 0, n, F0)   # control: passes
-    for stage in ("osc", "mixed", "ladder"):
+    for stage, name in (("osc", "oscillator"), ("mixed", "mixer"), ("ladder", "ladder")):
         z = np.zeros(n, dtype=np.int64 if stage == "ladder" else float)
         silent = {**good, stage: (z,) if stage == "osc" else z}    # trace["osc"] is a 1-tuple
-        with pytest.raises(am.InsufficientEvidence, match="silent"):
+        with pytest.raises(score.Refused) as caught:
             score._stage_diagnostics(silent, tone.astype(np.int16), 0, n, F0)
+        assert isinstance(caught.value, refusal.Refused)
+        assert str(caught.value) == (
+            f"{name} stage harmonic_signature refused: harmonic_signature: silent")
+        assert isinstance(caught.value.__cause__, am.InsufficientEvidence)
