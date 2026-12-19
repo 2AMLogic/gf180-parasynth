@@ -200,7 +200,19 @@ def read_run_dir(path) -> Run:
 
 def read_jobs(path) -> dict:
     """``{'tools-n2-r1': job}`` from the Actions API's jobs document."""
-    return {j["name"]: j for j in json.loads(pathlib.Path(path).read_text())["jobs"]}
+    p = pathlib.Path(path)
+    try:
+        doc = json.loads(p.read_text())
+    except ValueError as exc:  # JSONDecodeError, UnicodeDecodeError, and the
+        # int-digit-limit ValueError the decoder raises before it sees a brace
+        raise Refusal(f"{p.name}: jobs file is not usable JSON: {exc}") from exc
+    if not isinstance(doc, dict) or not isinstance(doc.get("jobs"), list):
+        raise Refusal(f"{p.name}: jobs file must be an object whose 'jobs' is a list")
+    for j in doc["jobs"]:
+        if not isinstance(j, dict) or not isinstance(j.get("name"), str):
+            raise Refusal(f"{p.name}: every entry in 'jobs' must be an object "
+                          f"with a string 'name', got {j!r:.80}")
+    return {j["name"]: j for j in doc["jobs"]}
 
 
 def _attach_jobs(run: Run, jobs: dict | None) -> None:
@@ -394,9 +406,14 @@ def render_summary(runs: list[Run]) -> str:
 def main(argv: list[str]) -> int:
     jobs = None
     dirs = list(argv)
-    if argv and argv[0].endswith(".json"):
-        jobs = read_jobs(argv[0])
-        dirs = argv[1:]
+    try:
+        if argv and argv[0].endswith(".json"):
+            jobs = read_jobs(argv[0])
+            dirs = argv[1:]
+    except (Refusal, OSError, KeyError, json.JSONDecodeError, UnicodeDecodeError,
+            TypeError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 2
     if not dirs:
         print(__doc__, file=sys.stderr)
         print("REFUSED: no run directories given", file=sys.stderr)
