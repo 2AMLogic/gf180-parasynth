@@ -198,11 +198,11 @@ class Row(NamedTuple):
 
 SILENT_RENDER = (
     Row("measure_m5a_pulse_duty",
-        _handoff("tools/measure_m5a_pulse_duty.py", VOICE_SILENT, "--out", "@TMP@/pulse-duty.json"),
+        _handoff("tools/measure_m5a_pulse_duty.py", VOICE_SILENT, "--out", "build/never-written-pulse-duty.json"),
         ("REFUSED: pulse MIDI 84 pitch refused: silent",), exit_contract.REFUSED),
     Row("measure_m5a_signal_path",
         _handoff("tools/measure_m5a_signal_path.py", VOICE_SILENT,
-                 "--cutoff", "14073", "--drive", "1.0", "--out", "@TMP@/signal-path.json"),
+                 "--cutoff", "14073", "--drive", "1.0", "--out", "build/never-written-signal-path.json"),
         ("REFUSED: oscillator MIDI 84 f0 refused: silent",), exit_contract.REFUSED),
     Row("pekonen_coloration_probe",
         _handoff("tools/pekonen_coloration_probe.py", OSC_SILENT),
