@@ -1,10 +1,18 @@
 # Roadmap
 
-gf180-parasynth is a Minimoog-shaped paraphonic voice and a TR-808-style drum
-section in one gf180mcu chip; this file says where it stands, what comes next,
-and what is waiting on what.
+gf180-parasynth is a Minimoog-shaped paraphonic voice (three oscillators into a
+nonlinear four-pole ladder filter and a VCA) with a TR-808-style drum section,
+written as RTL that is bit-exact against its fixed-point models and targeting
+gf180mcu ([`README.md`](../README.md)). Since the operator rulings in #1048
+(2026-11-18) and #2375 (2026-12-19) the work is to bring the repository to a
+mostly finished state against a **voice-only silicon target**: the voice
+measured to fit one wafer.space quarter slot, compared against a Mini V4
+reference suite, and graded against the T1 evidence tier, with the drum section
+kept as a simulation-verified block that is not on the chip. It is a canary
+block: the instrument is the payload and exercising the layout toolchain is the
+point ([`CLAUDE.md`](../CLAUDE.md), "Why this block exists").
 
-Status as of 2026-11-13, `main` @ `4fee563b`.
+Status as of 2026-12-21, `main` @ `25ef7a08`.
 
 This is the hand-written ordering of the work. It does not replace the three
 generated views, which stay authoritative for their own facts: the capability
@@ -16,116 +24,146 @@ generated view disagree, the generated view is right and this file is stale.
 
 ## Where it stands
 
-**The priority is sound, not silicon.** The current milestone is #282: a
-great-sounding mono Moog-like synth and a complete 808-style kit. `CLAUDE.md`
-("Current milestone priority") puts that ahead of tooling and release work, and
-the tracker (#724, #33) pauses gf180mcu ASIC work behind it.
+**The scope changed twice since the last revision of this file.** #1048 moved
+the silicon target to the voice alone. #2375 then cut the backlog to a
+finishing list (main green, voice-only scope, evidence tier, Mini V4 reference
+suite, and human-filed work that is not about the drum section) and closed the
+rest as not planned. The README, the spec and `CLAUDE.md` ("Current milestone
+priority", which still names #282 with a complete 808-style kit) have not been
+re-scoped yet; that is #1051, and it is not ratified.
 
-- **Acceptance board:** 19 of 100 cases have a valid measurement: 9 pass, 10
-  fail, 7 no verdict, 74 not run ([`docs/scorecard/BOARD.md`](scorecard/BOARD.md)).
-  Mono has 2 valid cases of 32; Drums 11 of 32.
-- **RTL against the models:** the nightly `full-rtl` job ran the voice, drum
-  kit, modal bank and whole-chip verifiers green on `54e51921` (2026-11-13); its
-  only failing step was the strict "nothing is red or stale" check.
-- **Capability graph:** F2 and M2 stamped; F3, M3, D2, S1, S3 green; D3 red
-  (`model/sound_report.py` exits 1, the drum defects below); M4 and S2 blocked.
-  F1, M1 and D1 read STALE and I1, I2 read "never run" although the nightly
-  runs their verifiers: the result is uploaded as an artifact and never reaches
-  `docs/dag-results.json` on `main`. M5 and D4 read TODO against issues that
-  are closed (#48 completed, #22 not planned).
-- **Nightly:** red twelve scheduled runs in a row (2026-11-02 to 11-13, every
-  run in the visible window). Failing
-  jobs on the last run: `sound-report` (a locked property moved or a target is
-  missed), `full-rtl` (the strict staleness step only), `reference-freshness`
-  (snapshot absent or stale). `controls` passes.
-- **Physical flow:** `synth_top` with the real `drum_kit` routes in two quarter
-  slots at 60.1 % utilisation with 0 router DRC errors
-  ([`pnr-synth-top.md`](pnr-synth-top.md)); it does not fit one (#33). The
-  half-slot padframe run has not finished detailed routing
-  ([`pnr-shuttle-halfslot.md`](pnr-shuttle-halfslot.md)). No LVS, no sign-off
-  DRC, no gate-level simulation.
-- **Evidence tier:** `tier: none`, T1 2 of 11 items met (9 testbenches, #738;
-  10 repo hygiene, #737). The gap tracker is #724.
-- **Hardware:** the first qualified R0 physical I2S capture is still an open
-  issue (#208).
+- **Voice-only fit: not measured on `main`.**
+  [`pnr-voice-only.md`](pnr-voice-only.md) records the verdict for #1049 as
+  REFUSED: a legal quarter-slot placement was reported on the issue, but neither
+  the measured source nor its stage files were committed. The operator ruled on
+  2026-12-21 (#1049) to drop the recovery and re-measure from current `main`.
+- **Joined chip (history, still the only routed evidence):** `synth_top` with
+  the real `drum_kit` is larger than one quarter slot and routes in two at
+  60.1 % utilisation with 0 router DRC errors
+  ([`pnr-synth-top.md`](pnr-synth-top.md)). The half-slot padframe run has not
+  finished detailed routing ([`pnr-shuttle-halfslot.md`](pnr-shuttle-halfslot.md),
+  #353). No LVS, no sign-off DRC, no gate-level simulation.
+- **Evidence tier:** `tier: none`, T1 2 of 11 items met (9 testbenches, 10 repo
+  hygiene). Item 8 has a report
+  ([`characterization-synth-top.md`](characterization-synth-top.md)) that the
+  grader refuses for missing ss/ff Fmax and power, and it describes the joined
+  top, not the voice-only one (#1088). The gap tracker is #724.
+- **Capability graph:** F1, F2, M1, M2 and D1 stamped; F3, D2, I1, I2, S1 and
+  S3 green; M3 refused (its results file carries no verdict key); D3 red
+  (`model/sound_report.py` exits 1); M4 and S2 blocked. The Minimoog voice has
+  no green fidelity evidence against anything external.
+- **Acceptance board:** 10 of 100 cases have a valid measurement: 6 pass, 4
+  fail, 16 no verdict, 74 not run; 9 records are refused because their commit
+  is not on `origin/main` ([`scorecard/BOARD.md`](scorecard/BOARD.md)). Mono has
+  2 valid cases of 32, Filters 3 of 24.
+- **References:** the Mini V3 records are frozen and cannot be regenerated; Mini
+  V4 is a separate suite ([`corpus-lineage.md`](corpus-lineage.md),
+  `scorecard/miniv4-suite/suite.json`) whose renders need an attended session
+  on an operator Mac (#1048).
+- **CI:** the push workflows were green on `f4e669b1` (2026-12-19) after the
+  main-green repair, PR #2379. The scheduled nightly failed on every run from
+  2026-12-06 to 2026-12-20; #2375 records `sound-report` and
+  `reference-freshness` as not addressed, and `rtl-full` step 8 is red (#1148).
+- **Hardware:** the first qualified R0 physical I2S capture is still open
+  (#208).
 
 ## Now
 
-Can start today. The first group is already claimed (`loom:building`) and is
-listed so nobody duplicates it.
+Dispatchable (`loom:issue`, not held) or awaiting triage on the finishing list.
 
 | What | Done when | Issue |
 |---|---|---|
-| Estimator defects: the two the exact-period fold repair found (#774, #775) and `repeat_period` (#780) | each bug has a failing-then-passing test on `main` | #774, #775, #780 in progress (#780 curated) |
-| Count discrimination rows under the `jit.dphase_ar1` floor | the count is committed with its provenance | PR #773 merged; criterion 1 answered on `main` (`5df5b3f1`: 0 of 116 rows under the floor); #768 `loom:building` |
-| Retire the three netlist patches in `pnr/klt/ladder_dp/run-klt.sh` | the script runs without them against current klayout-tools | #765 in progress |
-| Remove stale estimator copies from `tools/measure_partial_balance.py` | the copies are gone and the suite passes | landed: #772 closed completed, PR #779 merged |
-| Carry the nightly's slow evidence to `main` | after one nightly, `docs/dag-results.json` on `main` has records for F1, M1, D1, I1, I2 and the README table shows them | #787 (`loom:building`) |
-| Give DAG nodes M5 and D4 evidence, or retire them | neither node cites a closed issue; each names a suite, verifier or a written reason | #788 (`loom:building`) |
-| Correct `docs/milestones.md` milestone 3 and the README's T1 sentence | neither contradicts `rtl-sketch/synth_top.v` or `manifests/verdict.txt` | #789 (`loom:building`) |
-| Aggregate characterization report from the committed route evidence (T1 item 8) | one report under `docs/` built by a script from `pnr/orfs/evidence/synth_top/joined-d1e5068/`, and the `klt signoff` result for item 8 recorded, met or refused | #790 (curated, unclaimed) |
+| Measure the voice-only top against one quarter slot | the archived joined synthesis replays exactly, then voice-only synthesis and detailed placement are committed with commands, source SHA and stage files, and the verdict reads fits, does not fit or REFUSED | #1049 (needs an ORFS-capable or batch host) |
+| `nan_guard_audit --aggregates --check` is red on `main` | the check is green, with the nested-def question answered | #2354 |
+| One `environment_tuple` builder for Mini V4 manifests | the duplicate in `tools/render_miniv4_suite.py` is gone and manifests enforce the binary-hash and block-rate checks | #1363 |
+| Stop Mini V4 case renders before a failed calibration overwrites the reference | a failed calibration refuses before any case render | #1416 (`loom:triage`) |
+| Live held-note hold overshoots by about 26 ms | the hold lands on the requested frame count | #306 |
+| M5 phrase stimulus lands later notes up to 0.56 ms early | notes land on schedule | #372 |
+| One operator sheet for the first hardware session | the sheet is reviewed against the R0 checklist and merged | #325 (draft PR #331) |
 
 ## Next
 
-Unblocked by a named item above or by a run on a host that has the corpus or
-the build box.
+Each waits on a named item above.
 
 | What | Done when | Issue | Waits on |
 |---|---|---|---|
-| Re-derive the `jit.stability` and `mpd.*` attributions with the exact-period fold | regenerated results committed | #778 | a host with the reference corpus |
-| Corpus re-measurements after estimator fixes | each results file regenerated and committed | #705, #700, #676 | a host with the corpus; #676 after #533 |
-| Build-box re-capture for drum contract rev 18 | deadline monitor, UART-bridge record and latency pin committed | #693, #453 | the build box; unblocks PR #662 (#656) |
-| Cymbal DECAY off the Q0.16 rate floor | late-T20 qualified and monotone at DECAY 7.5 and 10 | #656 (PR #662) | #693 |
-| Cymbal DC coupling through RTL to decoded I2S | bit-exact bench with mutants, paired qualification | #510, #552, #553 (PR #657) | #678 (post-R2 image key and verification directory) |
-| Drum sound repairs the gate names | each `[sound]` case moves to pass on the board, confirmed on untouched conditions | #556, #557, #558, #559, #593, #162 | `loom:blocked` on #556, #558, #593 and #162; #557 waits on a provisioned capability (`loom:needs-capability`); #559 is being built now; #588 is a gate defect behind the BD and tom/conga impulse readings, and #591 waits on #350 |
-| Cowbell partial balance | case within tolerance on the board | #335, #107 | related PR #377 (per-partial envelopes), which is held |
-| Mono coverage: 29 of 32 cases not run | cases carry a valid verdict | #337, #122, #497 | a qualified reference rig (#124, #497) |
-| Judge validation | detector coverage matrix and first bounded experiment committed | #158, #521 (PR #534), #530 | review changes on PR #534 |
+| Decision record and re-scope of README, this file, `area-budget.md`, `ARCHITECTURE.md` and the spec to voice-only | a proposed record in `spec/decision-records/` and the doc edits, marked pending ratification | #1051 | #1049 publishing "fits at placement" |
+| Re-attest T1 item 8 for the voice-only top | a characterization with per-corner Fmax and power that `klt signoff --attest 8` accepts | #1088 | a routed voice-only top (after #1049) |
+| Close out the scope ruling | board cases name their reference suite; ruling steps 1 to 6 done | #1048 | #1049, #1051 |
+| Reconcile #282's acceptance criteria with the finishing scope | the epic names only work that is still planned | #282 | see Open direction questions |
 
 ## Later
 
 Direction; each needs its question answered first.
 
-- **Resume the gf180mcu flow** (T1 items 2, 3, 4, 7, 11; #353 half-slot
-  harvest). Question: two quarter slots, or cut something (#33)? It stays
-  paused until #282 is met.
-- **T1 items 1 and 5.** Question: what binds a committed gate-level netlist to
-  the RTL, and which spec table is ratified? `spec/NUMERIC-CONTRACT.md` is
-  proposed, not ratified.
-- **M4, matches real hardware.** Question: where does one documented
-  self-oscillation recording come from? 0 of 222 recordings in hand qualify.
-- **First qualified physical capture** (#208, #325, #324). Question: who runs
-  the bench session; the session sheet draft is PR #331.
-- **Paraphonic four-note chords with the complete kit** (#23). Question: does
-  it fit once #33 is decided?
-- **Resonance-keyed cutoff correction** (#257, PR #555) and the above-Nyquist
-  glide mismatch (#247): each needs a ruling on whether the case is in scope.
+- **T1 items 2, 3, 4, 7 and 11** need a routed layout and the gf180mcu flow
+  (#724). Which layout they are graded on follows #1049 and #1051.
+- **T1 items 1 and 5.** What binds a committed gate-level netlist to the RTL,
+  and which spec table is ratified? `spec/NUMERIC-CONTRACT.md` extensions are
+  proposed records.
+- **M3, matches software references.** Needs Mini V4 renders and a results file
+  that carries a verdict; mono character work (#337) is parked on the same
+  renders.
+- **M4, matches real hardware.** 0 of 222 recordings in hand qualify; it needs
+  one documented self-oscillation clip.
+- **Resonance-keyed cutoff correction** (#257, decision record 0024) and the
+  above-Nyquist glide mismatch (#247).
+- **PULSE2X Arty build** with its own qualification (#205).
 
 ## Blocked and waiting
 
-52 open issues carry `loom:blocked`, and 12 of the 20 open pull requests are
-held or have changes requested; `WORK_PLAN.md` lists them. The causes group as:
+16 open issues carry `loom:blocked` (not counting the Champion digest, #2378)
+and 3 carry `loom:operator`. The causes group as:
 
-- **Needs a host with the reference corpus or the reference rig:** #778,
-  #705, #700, #676, #497, and the nightly `reference-freshness` job. #706 is
-  being built (`loom:building`) against PR #750, which is held (`loom:blocked`).
-- **Needs the build box or the board:** #693, #453, #205, #208 (#208 carries
-  `loom:curated` only, no `loom:blocked`; the open question is who runs the
-  bench session).
-- **Needs an operator decision** (`loom:operator`): #152, #247, #324, #562,
-  #124, #760, #762, and PR #750.
-- **Needs review changes on a held PR:** #306 (PR #563), #372 (PR #647), #350
-  (PR #642), #598 (PR #603), #559 (PR #595).
-- **Upstream:** none open that this repo links; the klayout-tools bugs behind
-  the `run-klt.sh` patches were fixed upstream (#765).
+- **Needs a batch-capable or ORFS-capable host:** #1085 (run `klt drc`, `klt
+  lvs` and `klt erc` on the committed `ladder_dp` route; the remainder is parked
+  on a worker profile crew hosts do not have yet) and the #1049 run.
+- **Needs the pinned build box:** #1148 (repeat the full non-pulse2x M5A phrase
+  under the pinned Verilator and record the verdict), #247, #205.
+- **Needs the operator at the bench or the Mac** (`loom:operator`): #208 (R0
+  capture on the Arty), #324 (R1 capture inputs), #124 (pedalboard-backed
+  reference rig, which #122 waits on); Mini V4 renders (#1048 step 5), which
+  #337 waits on.
+- **Waits on the scope chain:** #1048 and #1051 on #1049; #1088 on a routed
+  voice-only top.
+- **Waits on #282:** #33 and its harvest #353 (the joined-chip half-slot
+  route), and #23.
+- **Process holds:** #287 (require the trial-release-bound check on `main`),
+  #373, #285, #138.
 
-Dispatchable today: #790 under Now (curated, unclaimed). Everything else that
-is ready is already claimed.
+Eight pull requests are open; the two with a current purpose are #2376 (Guide
+maintenance of `WORK_PLAN.md`) and #331 (session sheet draft). #176 and #175
+carry `loom:merge-conflict`.
 
 ## Not planned
 
-- gf180mcu ASIC work while #282 is open (#724, #33).
-- Deduplicating the BS.1770 loudness copies and the candidate comparators
-  (#749, #732 closed as not planned).
+- A drums-only or filter-only chip, buying further reference plugins, or any
+  tape-out slot commitment (#1048, "Out of scope").
+- Drum-section sound-quality and qualification issues, and tooling-on-tooling
+  follow-ups, closed as not planned in #2375. Nothing under the drum section is
+  deleted and its tests keep running.
+- A new follow-up issue for a class search or a same-shape sweep: a finding
+  that blocks a finishing-list item is fixed in the pull request that hit it
+  (#2375, "Going forward").
+- Editing or regenerating the frozen Mini V3 records, or comparing V4 renders
+  against V3 expectations (#1048).
 - Widening a tolerance to make a failing case pass
   ([`plans/README.md`](plans/README.md)).
+
+## Open direction questions
+
+1. `CLAUDE.md` ("Current milestone priority") and epic #282 still name a
+   complete 808-style kit and put sound ahead of everything else, while #2375
+   closed the drum sound issues as not planned. Is the kit still part of #282's
+   acceptance, and does #23 (four-note paraphony and a complete 808 on one
+   chip) stay open as a target or close?
+2. #33 paused gf180mcu ASIC work until #282 is met, but the finishing list in
+   #2375 includes evidence-tier items (#1085, #1088) that need new routes. Is
+   the ASIC pause lifted for the voice-only top?
+3. Is the joined-chip half-slot route (#33, #353) still wanted as evidence, or
+   retired now that the silicon target is voice-only? #1051 calls it a separate
+   question and does not resolve it.
+4. Which T1 items must be met for the repository to count as "mostly finished"
+   under #2375: all eleven, or a named subset?
+5. For mono character (#337): which Mini V4 cases answer the original sound
+   questions, and who owns the lead-saw drive setting of 0.50?
