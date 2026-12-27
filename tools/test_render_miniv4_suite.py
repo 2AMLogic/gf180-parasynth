@@ -88,6 +88,29 @@ def rig_ready(monkeypatch):
     monkeypatch.setattr(rv, "_Rig", FakeRig)
 
 
+@pytest.fixture
+def rigs(monkeypatch, rig_ready):
+    """Every rig `main()` builds, in order, so a test can read exactly which
+    notes were asked of the rig (#1416: the case loop must not be reached)."""
+    made = []
+
+    class RecordingRig(FakeRig):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            made.append(self)
+
+    monkeypatch.setattr(rv, "_Rig", RecordingRig)
+    return made
+
+
+def case_files(out: pathlib.Path) -> list:
+    """The case WAVs and manifests published under `out`, sorted by name."""
+    if not out.exists():
+        return []
+    return sorted(p for p in out.iterdir()
+                  if p.name.endswith(("-miniv4-raw.wav", "-miniv4-manifest.json")))
+
+
 # ===========================================================================
 # the dry run: no plugin, anywhere
 # ===========================================================================
@@ -242,16 +265,55 @@ def test_an_unclassifiable_render_identity_refuses_before_measuring(tmp_path):
 
 
 def test_demo_artefacts_on_the_calibration_note_fail_the_run(monkeypatch, capsys,
-                                                             tmp_path, rig_ready):
+                                                             tmp_path, rigs):
     # Sparse impulsive transients are what both Arturia's and u-he's demo
     # modes insert; the detector is the ground-truthed one from
-    # model/reference_integrity.py. The render happened, so this is FAIL
-    # (exit 1), not REFUSED.
+    # model/reference_integrity.py. The calibration note rendered and was
+    # measured, so this is FAIL (exit 1), not REFUSED.
     monkeypatch.setattr(FakeRig, "clicks", 4)
+    out, run_json = tmp_path / "renders", tmp_path / "run.json"
     code = rv.main(["--render", "M1B", "--licence-established", GOOD_LICENCE,
-                    "--out", str(tmp_path / "renders")])
+                    "--out", str(out), "--json", str(run_json)])
+    text = capsys.readouterr().out
     assert code == rv.FAIL
-    assert "transient" in capsys.readouterr().out
+    assert "transient" in text
+    assert [rig.notes for rig in rigs] == [[(rv.CAL_NOTE, rv.CAL_RENDER_S)]]
+    assert not [ln for ln in text.splitlines()
+                if ln.startswith(("PASS", "REFUSED"))]
+    assert case_files(out) == []
+    run = json.loads(run_json.read_text())
+    assert run["requested"] == ["M1B"]
+    assert run["outcome"] == "FAIL"
+    assert run["records"] == {} and run["outcomes"] == {}
+    cal = run["calibration"]
+    assert int(cal["demo_artefact_scan"]["n_events"]) > 0
+    for field in ("peak", "measured_hz", "cents_error"):
+        assert field in cal, f"the run record lost calibration measurement {field!r}"
+
+
+def test_a_failed_calibration_retry_cannot_replace_an_accepted_render(
+        monkeypatch, capsys, tmp_path, rig_ready):
+    """#1416's reproduction, through the shipping `main()`: a clean M1B
+    render, then a retry whose calibration note fails the click check, into
+    the SAME directory. The retry must exit FAIL having changed neither
+    published file. Before #1416 the calibration check ran after the case
+    loop had already rewritten both with the artefact it then detected."""
+    out = tmp_path / "renders"
+    argv = ["--render", "M1B", "--licence-established", GOOD_LICENCE,
+            "--out", str(out)]
+    code = rv.main(argv)
+    assert code == rv.OK, capsys.readouterr().out
+    before = {p.name: p.read_bytes() for p in case_files(out)}
+    assert sorted(before) == ["M1B-miniv4-manifest.json", "M1B-miniv4-raw.wav"]
+
+    monkeypatch.setattr(FakeRig, "clicks", 4)
+    code = rv.main(argv)
+    text = capsys.readouterr().out
+    assert code == rv.FAIL
+    assert "transient" in text
+    after = {p.name: p.read_bytes() for p in case_files(out)}
+    assert after == before, (f"the failed retry changed "
+                             f"{sorted(set(after) ^ set(before)) or sorted(before)}")
 
 
 def test_a_bad_suite_manifest_is_refused_before_anything(monkeypatch, capsys,

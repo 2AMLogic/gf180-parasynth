@@ -13,8 +13,9 @@ with its render settings and exits 0, having attempted nothing.
 Outcomes, per this repository's exit contract (tools/exit_contract.py):
 
     exit 0  PASS     the case rendered and its record was written
-    exit 1  FAIL     the case rendered but a measurement of it failed
-                     (demo-artefact detector fired on the calibration note)
+    exit 1  FAIL     the calibration note rendered but its measurement failed
+                     (demo-artefact detector fired): no requested case is
+                     rendered, so nothing at --out is written or replaced
     exit 2  REFUSED  a precondition of the apparatus is unmet, so nothing was
                      measured: wrong plugin version, unstated licence, no
                      plugin host, a rig that renders exact silence, or a rig
@@ -382,7 +383,6 @@ def main(argv=None) -> int:
         rig = _Rig(PATH_MINIV4)
         cal = check_calibration(rig)
         run["calibration"] = cal
-        code = OK
     except Refused as why:
         print(f"REFUSED  {why}")
         run["outcome"] = "REFUSED"
@@ -390,6 +390,20 @@ def main(argv=None) -> int:
         _write_run_record(run, args.json)
         return REFUSED
 
+    n_events = int(cal["demo_artefact_scan"].get("n_events", 0))
+    if n_events > 0:
+        why = (f"the calibration note carries {n_events} impulsive transient "
+               f"event(s) -- the demo-artefact detector fired. No case was "
+               f"rendered and nothing under {out_dir} was written, so an "
+               f"earlier clean reference there is intact. A licensed plugin "
+               f"should come back clean; investigate before retrying")
+        print(f"FAIL     {why}")
+        run["outcome"] = "FAIL"
+        run["failure"] = why
+        _write_run_record(run, args.json)
+        return FAIL
+
+    code = OK
     for cid in args.render:
         case = next((c for c in suite["cases"] if c["case_id"] == cid), None)
         if case is None:
@@ -408,15 +422,7 @@ def main(argv=None) -> int:
             code = max(code, REFUSED)
             continue
 
-    scan = run.get("calibration", {}).get("demo_artefact_scan", {})
-    if scan and int(scan.get("n_events", 0)) > 0:
-        print(f"FAIL     the calibration note carries {scan['n_events']} "
-              f"impulsive transient event(s) -- the demo-artefact detector "
-              f"fired. A licensed plugin should come back clean; investigate "
-              f"before trusting any render")
-        run["outcome"] = "FAIL"
-        code = FAIL
-    elif code == OK:
+    if code == OK:
         run["outcome"] = "PASS"
     _write_run_record(run, args.json)
     return code
