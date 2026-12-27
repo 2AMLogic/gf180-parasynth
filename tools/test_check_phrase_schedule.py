@@ -112,6 +112,18 @@ def test_m5b_known_answer_passes(tmp_path):
     assert _run(tmp_path, _rows(M5B_ON, M5B_OFF), M5B) == 0
 
 
+def test_real_log_with_gates_routed_to_drums_is_refused(tmp_path, capsys):
+    receipt = ROOT / "docs/scorecard/m5-schedule-372/m5a-absolute"
+    rows = cps.read_log(receipt)
+    assert cps.main(["--manifest", str(M5A), f"real={receipt}"]) == 0
+    gates = [r for r in rows if r[3] in (A_ON, A_OFF)]
+    assert len(gates) == 8 and all(r[2] == 0 for r in gates)
+    for r in gates:
+        r[2] = 1
+    assert _run(tmp_path, rows) == 2
+    assert "(0 GATE_ON, 0 GATE_OFF)" in capsys.readouterr().out
+
+
 # ---- early landings: the defect this check exists for ---------------------
 
 def test_the_historical_early_landing_is_rejected(tmp_path, capsys):

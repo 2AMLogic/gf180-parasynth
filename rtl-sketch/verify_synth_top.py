@@ -632,23 +632,21 @@ def _m5_burst_waits(bursts):
     on a frame tick, so the landing frame of a burst's last write moves one
     for one with its wait: try a wait of 1, read the landing frame off the
     bench's own timing (`tb_top_bx_timing`, validated against the stored bench
-    traces), and correct by the difference. A target that needs a wait below
-    1 -- the previous writes have not finished -- is INFEASIBLE and raises;
-    nothing is silently moved."""
+    traces), and correct by the difference. A zero wait starts the burst
+    back-to-back at the previous write's return rather than at a tick.
+    Check the actual landing frame for either choice."""
     waits = []
     for target, n in bursts:
         if target is None:
             waits += [0] * n
             continue
-        trial = waits + [1] + [0] * (n - 1)
-        w = 1 + target - link.landing_frames(trial)[-1]
-        if w < 1:
-            raise ValueError(f"infeasible M5 schedule: the write landing in frame {target} "
-                             f"cannot start until {1 - w} frame(s) after it must")
-        waits += [w] + [0] * (n - 1)
+        rest = [0] * (n - 1)
+        one_tick_frame = link.landing_frames(waits + [1] + rest)[-1]
+        waits += [max(0, 1 + target - one_tick_frame)] + rest
         landed = link.landing_frames(waits)[-1]
         if landed != target:
-            raise ValueError(f"M5 schedule: frame {target} requested, the link lands it in {landed}")
+            raise ValueError(f"infeasible M5 schedule: frame {target} requested, "
+                             f"the link lands it in {landed}")
     return waits
 
 
@@ -682,7 +680,9 @@ def m5a_script(manifest_path: str, *, smoke: bool = False,
     if legacy_margin is not None and schedule != "legacy-relative":
         raise ValueError("legacy_margin applies only to the legacy-relative schedule")
     manifest_file = os.path.abspath(manifest_path)
-    manifest = json.loads(open(manifest_file).read())
+    with open(manifest_file, "rb") as fh:
+        manifest_bytes = fh.read()
+    manifest = json.loads(manifest_bytes)
     audio = manifest.get("audio", {})
     if audio.get("sample_rate_hz") != 48000 or audio.get("channels") != 1:
         raise ValueError("M5A reference must be mono at 48 kHz")
@@ -863,6 +863,7 @@ def m5a_script(manifest_path: str, *, smoke: bool = False,
             raise ValueError("infeasible M5 schedule: the last release is past the audio's end")
     w = [(int(wait),) + tuple(cmd[1:]) for wait, cmd in zip(waits, w)]
     return w, tail, {"events": events, "manifest": manifest, "reference_audio": ref_audio,
+                    "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
                     "filter_drive": 0.75, "pulse_shape": pulse_shape,
                     "saw_drive": 0.75 if saw_drive is None else float(saw_drive),
                     "saw_cutoff_hz": effective_saw_cutoff,
@@ -1836,6 +1837,9 @@ def main(argv=None) -> int:
               f"to the model; both channels agree; every slot 32 BCLK; the core's own stream matches too")
         if a.m5a:
             print(f"verify_synth_top: {case_id} path verified from SPI pins through the production voice and I2S pins")
+            if a.wav_out and not m5a["smoke"] and m5a["schedule"] == "absolute":
+                print(f"verify_synth_top: {case_id} absolute schedule verified for manifest sha256 "
+                      f"{m5a['manifest_sha256']} and WAV sha256 {wav_sha256}")
         if a.drum_solo:
             print(f"verify_synth_top: {a.drum_solo} drum path verified from SPI pins through the "
                   f"production drum engine and I2S pins")

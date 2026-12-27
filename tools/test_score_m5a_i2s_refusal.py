@@ -380,14 +380,17 @@ CANDIDATES = (
 
 
 def _transcript_for(tmp_path: pathlib.Path, wav: pathlib.Path) -> pathlib.Path:
-    """The committed bench transcript re-bound to `wav`'s digest: everything
-    else in the report is what a real passing run printed."""
+    """Use the archived transcript as a fixture for the downstream estimator
+    controls, rebinding its WAV digest and supplying a test schedule record."""
+    wav_sha = hashlib.sha256(wav.read_bytes()).hexdigest()
+    manifest_sha = hashlib.sha256(m5a.MANIFESTS["M5A"].read_bytes()).hexdigest()
     text, n = re.subn(r"decoded I2S WAV sha256 [0-9a-f]{64}",
-                      "decoded I2S WAV sha256 " + hashlib.sha256(wav.read_bytes()).hexdigest(),
+                      "decoded I2S WAV sha256 " + wav_sha,
                       COMMITTED_TRANSCRIPT.read_text())
     assert n == 1, n
     path = tmp_path / "report.txt"
-    path.write_text(text)
+    path.write_text(text + f"\nverify_synth_top: M5A absolute schedule verified for manifest sha256 "
+                    f"{manifest_sha} and WAV sha256 {wav_sha}\n")
     return path
 
 
@@ -425,7 +428,7 @@ def test_the_committed_run_reaches_the_site_and_no_call_there_could_refuse(tmp_p
     per event -- so "never refused" is not "never reached". Every call shows
     all three raise sites closed, and the window is the one this file computed
     from the manifest."""
-    p = _scorer(COMMITTED_WAV, COMMITTED_TRANSCRIPT, tmp_path, _tracer())
+    p = _scorer(COMMITTED_WAV, _transcript_for(tmp_path, COMMITTED_WAV), tmp_path, _tracer())
     out = p.stdout + p.stderr
     assert SEAM_FAILED not in out, out[-600:]
     assert p.returncode == exit_contract.PASS, (p.returncode, out[-600:])
@@ -445,7 +448,7 @@ def test_the_trace_sees_a_refusal_raised_at_the_listed_site(tmp_path):
     1, `audio_measure.InsufficientEvidence: injected at harmonic_signature` in
     the traceback, nothing on stdout but the TRACE line -- the census row,
     confirmed. The exit status is not asserted (see the module docstring)."""
-    p = _scorer(COMMITTED_WAV, COMMITTED_TRANSCRIPT, tmp_path, _tracer(inject=True))
+    p = _scorer(COMMITTED_WAV, _transcript_for(tmp_path, COMMITTED_WAV), tmp_path, _tracer(inject=True))
     out = p.stdout + p.stderr
     assert SEAM_FAILED not in out, out[-600:]
     assert INJECTED in out, out[-600:]

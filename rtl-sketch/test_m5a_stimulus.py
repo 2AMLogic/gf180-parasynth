@@ -210,6 +210,19 @@ def test_an_infeasible_spacing_is_refused_not_moved(tmp_path):
         top.m5a_script(str(path))
 
 
+def test_a_one_frame_note_uses_a_back_to_back_release(tmp_path):
+    path, _ = _held_out(tmp_path, [
+        [(84, 0.1, 1 / 48_000), (96, 5.7, 0.6)],
+        [(84, 0.1, 0.6), (96, 5.7, 0.6)],
+    ])
+    writes, _tail, _ = top.m5a_script(str(path))
+    frames = link.landing_frames([w[0] for w in writes])
+    gates = [(w[0], frame) for w, frame in zip(writes, frames)
+             if w[3] in (top.A.A_GATE_ON, top.A.A_GATE_OFF)]
+    assert gates[0][1] == 4_799
+    assert gates[1] == (0, 4_800)
+
+
 @pytest.mark.parametrize("schedule", ["absolute", "legacy-relative"])
 @pytest.mark.parametrize("mutate", [
     # PR #647 review: int() truncated this to 657556 and built a phrase anyway

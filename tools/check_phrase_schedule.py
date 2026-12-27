@@ -43,6 +43,7 @@ import json
 import math
 import pathlib
 
+SEC_V = 0
 A_GATE_ON, A_GATE_OFF = 0x20, 0x21
 SR = 48_000
 WIRE_D = 1                    # contract 13: period f + 1 carries frame f's sample
@@ -176,7 +177,7 @@ def read_log(outdir: pathlib.Path) -> list[list[int]]:
 
 
 def judge(tgt: list[dict], rows: list[list[int]]) -> dict:
-    gates = [(r[0], r[3]) for r in rows if r[3] in (A_GATE_ON, A_GATE_OFF)]
+    gates = [(r[0], r[3]) for r in rows if r[2] == SEC_V and r[3] in (A_GATE_ON, A_GATE_OFF)]
     want = [A_GATE_ON, A_GATE_OFF] * len(tgt)
     if [a for _, a in gates] != want:
         n_on = sum(a == A_GATE_ON for _, a in gates)

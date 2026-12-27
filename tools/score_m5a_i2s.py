@@ -21,6 +21,7 @@ import voice_fx as vf
 
 MEASUREMENT_SOURCES = (
     "tools/score_m5a_i2s.py", "tools/i2s_transcript.py",
+    "tools/check_phrase_schedule.py", "rtl-sketch/tb_top_bx_timing.py",
     "tools/verify_m5a_filter2x_i2s.py",
     "tools/mono_m5a_score.py", "model/filter_rate_chain.py",
     "model/synth_top_model.py", "model/voice_fx.py",
@@ -92,6 +93,17 @@ def validate_integration_report(report_text: str, wav_sha256: str, *,
     if (saw_volume_correction_db is not None
             and abs(controls["saw_volume_correction_db"] - saw_volume_correction_db) > 0.00001):
         raise ValueError("report has a different saw volume correction")
+    schedule = re.findall(
+        r"^verify_synth_top: (M5[AB]) absolute schedule verified for manifest sha256 "
+        r"([0-9a-f]{64}) and WAV sha256 ([0-9a-f]{64})$", report_text, re.MULTILINE)
+    if len(schedule) != 1 or schedule[0][0] != case_id:
+        raise ValueError(f"report lacks a verified absolute {case_id} schedule from a single run")
+    _, manifest_sha256, schedule_wav_sha256 = schedule[0]
+    if schedule_wav_sha256 != wav_sha256:
+        raise ValueError("absolute schedule is bound to a different decoded I2S WAV")
+    if manifest_sha256 != hashlib.sha256(m5a.MANIFESTS[case_id].read_bytes()).hexdigest():
+        raise ValueError("absolute schedule is bound to a different timing manifest")
+    controls["schedule_manifest_sha256"] = manifest_sha256
     return controls
 
 
@@ -118,15 +130,16 @@ def main(argv=None) -> int:
     if not wav.is_file() or not verification.is_file():
         print("score_m5a_i2s: REFUSED -- WAV or verification report is missing")
         return 2
-    report_text = verification.read_text()
     try:
+        report_bytes = verification.read_bytes()
+        report_text = report_bytes.decode()
         wav_sha256 = hashlib.sha256(wav.read_bytes()).hexdigest()
         controls = validate_integration_report(
             report_text, wav_sha256, pulse_shape=a.pulse_shape,
             case_id=a.case, pulse_2x=a.pulse2x,
             saw_cutoff_hz=a.saw_cutoff_hz,
             saw_volume_correction_db=a.saw_volume_correction_db)
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         print(f"score_m5a_i2s: REFUSED -- {exc}")
         return 2
     simulator = controls["simulator"]
@@ -150,6 +163,10 @@ def main(argv=None) -> int:
     except (m5a.Refused, OSError, ValueError) as exc:
         print(f"score_m5a_i2s: REFUSED -- {exc}")
         return 2
+    if (measured["manifest_sha256"] != controls["schedule_manifest_sha256"]
+            or measured["candidate_i2s_sha256"] != wav_sha256):
+        print("score_m5a_i2s: REFUSED -- measured WAV or manifest differs from the verified run")
+        return 2
     if f"reference sha256 {measured['reference_sha256']}" not in report_text:
         print("score_m5a_i2s: REFUSED -- transcript reference differs from scoring reference")
         return 2
@@ -159,14 +176,16 @@ def main(argv=None) -> int:
     dirty = bool(subprocess.run(["git", "status", "--porcelain"], cwd=ROOT,
                                 check=True, capture_output=True, text=True).stdout.strip())
     engine = m5a.engine_configuration("selected")
+    report_sha256 = hashlib.sha256(report_bytes).hexdigest()
+    report_path = verification.relative_to(ROOT) if verification.is_relative_to(ROOT) else verification
     provenance = run_case.provenance(
         run_case.model_input_hashes({
             f"frozen:{a.case}:audio": "sha256:" + measured["reference_sha256"],
             f"frozen:{a.case}:manifest": "sha256:" + measured["manifest_sha256"],
             "decoded:I2S": "sha256:" + wav_sha256,
-            "verification:SPI-I2S": "sha256:" + hashlib.sha256(verification.read_bytes()).hexdigest()}),
+            "verification:SPI-I2S": "sha256:" + report_sha256}),
         {"ours": str(candidate_audio.relative_to(ROOT)),
-         "spi_i2s": str(verification.relative_to(ROOT))},
+         "spi_i2s": str(report_path)},
         {"engine_profile": engine["name"],
          "oscillator_oversample_2x": engine["oscillator_oversample_2x"],
          "filter_rate_converted": engine["filter_rate_converted"],
@@ -223,7 +242,7 @@ def main(argv=None) -> int:
             "reference_manifest_sha256": measured["manifest_sha256"],
             "decoded_i2s_sha256": wav_sha256,
             "scored_audio_artifact_sha256": hashlib.sha256(candidate_audio.read_bytes()).hexdigest(),
-            "spi_i2s_report_sha256": hashlib.sha256(verification.read_bytes()).hexdigest(),
+            "spi_i2s_report_sha256": report_sha256,
             "events": measured["event_diagnostics"],
             "model_segments": measured["model_segments"],
             "duration_s": measured["duration_s"],

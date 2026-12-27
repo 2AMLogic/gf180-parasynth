@@ -119,3 +119,11 @@ stimulus, and must be re-run before anyone quotes them as the M5 case:
 `mono-m5a-miniv3/saw-cutoff-20khz-i2s.*` and `saw-cutoff-20khz-scored.wav`,
 `m5-artifacts-333/{repro,probe,pulse2x-rtl,saw-drive/confirm}/`, and
 `mono-pulse-2x/rtl/`.
+
+To publish a new integrated score, capture the transcript and decoded WAV
+from the same full absolute run. After both the schedule and I2S comparisons
+pass, the verifier reports the hashes of the timing manifest and decoded WAV
+together. The scorer requires that record and checks both hashes before
+measuring. For example, use `tools/verify_m5a_filter2x_i2s.py --case M5A`
+to run the capture and scoring together. As with the existing I2S transcript
+checks, the record assumes the transcript was captured directly from the bench.
