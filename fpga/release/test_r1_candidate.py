@@ -196,7 +196,7 @@ def test_control_release_session_does_not_check_the_queue():
     h.sim.evq_count += 1
     h.sim.last_due = 30000
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        uh.main(["note-on", "--note", "45", "--port", "sim"], bridge_factory=h.factory)
+        uh.main(["load", "--port", "sim"], bridge_factory=h.factory)
     assert [w for w in h.sim.writes if w[5] == "live"]
 
 
