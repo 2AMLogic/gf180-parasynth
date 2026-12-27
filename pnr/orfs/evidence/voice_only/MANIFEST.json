@@ -83,6 +83,10 @@
   "bytes": 4946,
   "sha256": "347c9472db7d8173ac05a59f3640e50d49c21948402dac3989530a3a9a62a35a"
  },
+ "pin-bench.txt": {
+  "bytes": 14425,
+  "sha256": "8e6c6f43d52a5b6631278ef789d3341fa027375bd66912056fb2da18547cfbfb"
+ },
  "voice-legacy-afe54f98/1_2_yosys.log": {
   "bytes": 31798,
   "sha256": "5c95f2c421ad5b92c4837afd694517cd1a30cc8fa95609a309ec9503c29ecf08"
