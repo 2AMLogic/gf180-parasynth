@@ -42,6 +42,7 @@ straight upstream with no local write-up:
 | #1614 upstream filing, 2026-11-28 | `config-resolver.sh` (loom-daemon 0.20.37, commit `6342be7`) hands each config tier to `jq` as ONE `--argjson` argument, and Linux caps a single argument at 32 pages (131,072 bytes) whatever `ARG_MAX` is: with a `defaults.json` of 208,716 bytes (138,054 compact; `autonomous.sessionReconcile.privateClones` alone is 107,674) line 135 prints `/usr/bin/jq: Argument list too long`, `worktree.sh` continues, and `create-issue.sh` resolves an empty config and exits 126, unfiled -- a status outside its documented 0/1/2/3/75. Two more entry points, same defect (#1828): `create-pr.sh` exits 126 with no PR -- PR #1746's body, same step on the same loom-daemon 0.20.37 and 208,716-byte `defaults.json`, cleared by the workaround below, and again on `loom-crew-1` while recording this (exit 126, no forge call; cleared the same way; `defaults.json` 208,282 bytes) -- and `.loom/scripts/lib/worktree-root.sh` prints the same line and then returns the correct root -- reproduced 2026-11-28 while judging #1746, and again on `loom-crew-1` while recording this (exit 0, `defaults.json` 208,282 bytes). Raising `ulimit -s` does not help (measured). Workaround, no installed file changed: `LOOM_CONFIG_DEFAULTS_FILE` pointed at a copy without `privateClones` (30,369 compact), after which both filings succeeded | **not filed** -- operator step: `create-issue.sh --repo rjwalters/loom` is refused by the #9548 write guard (the #877 row above, rjwalters/loom#13978), so nothing was filed by another path. The ready-to-file text is in a comment on #1614, with a second observation from the same filing (the duplicate backstop blocking a sibling of one defect family on its shared boilerplate) |
 | #1705 finding, 2026-11-28 | `worktree.sh` `_wt_lease_claim` (line 1559 on `origin/main` `73ff5717`; loom-daemon 0.20.37, commit `6342be7`) leases a self-claimed issue with `lease ensure --watch-pid "${LOOM_AGENT_SESSION_PID:-${CLAUDE_PID:-$PPID}}"`. On that build the guarded opencode harness exports `LOOM_NATIVE_WORKER_PID` but not `LOOM_AGENT_SESSION_PID` (`harness.rs` line 91 at v0.20.37 sets only the first; the same in this issue's own tool environment on `loom-crew-2`), so an untargeted claim falls through to `$PPID`, the tool-call shell the harness reaps when the call returns. The renewer stops at its next `pid_is_live` wake (`lease-renewal.md` "Watched PID died") and `sweep-lease-fence.sh check` then exits 3 (EXPIRED) before push: on the #1600 claim, per #1705, the last renewal was 13 min after the call and the fence aborted 23 min later, so finished work could not be pushed from that session. Daemon-dispatched claims are not affected -- `LOOM_SWEEP_LEASE_RENEW_DISPATCHED` already runs a renewer on the session pid and `lease ensure` starts none. Workaround on that build, no installed file changed: `LOOM_AGENT_SESSION_PID="$LOOM_NATIVE_WORKER_PID" ./.loom/scripts/worktree.sh N`, which supplies the launch pid that #15465 later exports under the first name (not exercised here: this issue's own claim was daemon-dispatched) | [2AMLogic/loom#15455](https://github.com/2AMLogic/loom/issues/15455) -- already filed upstream by the fleet identity on 2026-11-26, before #1705 was raised, and fixed the same day by [2AMLogic/loom#15465](https://github.com/2AMLogic/loom/pull/15465) (`79d9fcb2c39a`, merged 2026-11-26T15:39Z), which makes `Harness::command` export the launch pid as `LOOM_AGENT_SESSION_PID` beside `LOOM_NATIVE_WORKER_PID`. Read at the tags on 2026-11-28: `harness.rs` has no such export at v0.20.37, v0.20.40 or v0.20.41, and has it from **v0.20.42** through v0.20.51 -- v0.20.41 shipped 3 min after the merge without it, so the tag, not the merge date, is what to check. This host still runs 0.20.37: the open step is a worker-spec pin bump to v0.20.42 or later, not a filing. Not covered by #15455 (its own Out of Scope): the `$PPID` fallback order in `worktree.sh`, and launchers that do not go through `Harness::command`. #1705's premise that the fleet identity cannot write to `2AMLogic/loom` (per #1337) does not hold -- #1337 is about `rjwalters/loom`, and #15455 is that identity's own issue there. Duplicate search over `2AMLogic/loom` (`watch-pid`, `PPID`, `LOOM_AGENT_SESSION_PID`, `opencode lease`): #15455 is the only match for this defect |
 | #2029 upstream filing, 2026-11-28 | Guide's WORK_LOG presence check is spelling-exact: `work_log_has_issue()` in `guide.md` (`grep -qE "^- \*\*Issue #${1}\*\* "`; installed copy lines 1181 (issues), 1166 (PRs) and 1792 (the documented write format) on loom-daemon 0.20.37, commit `6342be7`; the same three lines unchanged at `2AMLogic/loom` main `3767e654`, 1343/1328/2177) matches `- **Issue #N** (closed):` and cannot match `- **Issue #N (closed)**:`, so the tick behind PR #1941 (head `91cf3598`) re-appended 14 closed issues that `origin/main` already carried in the second spelling: #1221, #1263, #1289, #1297, #1301, #1302, #1306, #1315, #1319, #1323, #1325, #1329, #1331, #1338. The other 4 of its 18 records in `### 2026-11-25` were genuinely new (#1317, #1326, #1222, #1227). Measured: the check run verbatim against main's `WORK_LOG.md` says absent for 14 of 14 numbers that are present, and present for a first-spelling control (#1294); the section diff from main `60bb3756` to `91cf3598` is 18 lines added, 0 removed. The second spelling was itself written by two Guide `docs:` commits on 2026-11-25 (`0858bf5d` 0 to 3 bullets, `6a52d828` 3 to 14); why they wrote it is not measured. The first report's claim that the 18 were filed under `### 2026-11-26` was not reproduced at `91cf3598`: all 18 are under `### 2026-11-25`, so the defect is the duplicate, not the section. Detector with the real sections as fixtures: `tools/check_worklog_18.py`. Not covered by 2AMLogic/loom#6087, which fixed the opposite (false-positive) direction and left this anchor; 2AMLogic/loom#5539 introduced the check. The filing itself hit the #1614 row above on the same host (exit 126, nothing filed; verified by title search before retrying) and succeeded with that row's workaround | [2AMLogic/loom#15820](https://github.com/2AMLogic/loom/issues/15820) |
+| #1085 route re-run, 2026-12-27 | `repo-script-run.sh` reports a declared output as `found` whenever its path exists in the job's source tree, and its background loop syncs existing declared outputs while the script runs, so a file the job never wrote travels back under the job's receipt. Job `rs-20261227T172216Z-076893d6-s00` (gf180-parasynth @ `076893d6`) exited 1 before writing any artefact, yet `run.json` lists five of twelve outputs as `found`; three (`run.log`, `par_response.json`, `route_def_manifest.json`) are byte-identical to the tarball's committed copies, by `cmp` and by sha256. The stale manifest is the record of a different run. Only the exit code said so. Not checked: whether `fpga-submit.py` shares the collector. Local answer: `pnr/klt/ladder_dp/bind_rerun_receipt.py` hashes each collected file against its source-commit blob and binds nothing through a stale manifest | [2AMLogic/2am#10454](https://github.com/2AMLogic/2am/issues/10454) |
 
 ---
 
@@ -491,6 +492,66 @@ no PDN vias, no tap/endcap, or no fillers.
 
 Stated honestly in the comment: our committed artefact is the **positive**
 case. The negative case is a recorded observation, not a kept artefact.
+
+### klayout-tools#11564 — `klt place-and-route` 0.10.0 did not finish the `ladder_dp` route in 6300 s; 0.9.0 routed it in 4261 s
+
+**Filed 2026-12-27 (#1085).** [klayout-tools#11564](https://github.com/2AMLogic/klayout-tools/issues/11564).
+klt `0.10.0` (`klt_git_commit 9152898a2cde84ba0ec2d95b1053ba3274053108`, klayout
+0.30.14) on the batch heavy image `ami-0acb2e711dd62cf72`. The original route is
+klt `0.9.0` (`5dbbad05ff42265c92a6f3d2f20d1bbcd2957d49`, klayout 0.30.13,
+OpenROAD `26Q4-1310-g98c6045c72`) on `ami-08688417b66e0c74d`. Same request, RTL,
+PDK pin `54435919…` and instance type (`m6i.4xlarge`, 16 vCPU).
+
+| | 0.9.0, `rs-parasynth808-od2-s00` | 0.10.0, `rs-20261227T172216Z-076893d6-s00` |
+|---|---|---|
+| `klt synthesize` | 63 s, ok | 64 s, ok |
+| `klt place-and-route` | 4261 s, exit 0, 8 OpenROAD scripts rc 0 | **> 6300 s**, killed at the driver's step cap |
+| `ladder_dp_route_drc.rpt` | `be35b9d9…`, and again on the #1006 rerun (2026-11-18T12:10Z) | none |
+
+Under 0.9.0 the route was deterministic across two fleet runs. Under 0.10.0 it did
+not reach a report. The driver had run floorplan, place and cts: the next script,
+`pnr_ladder_dp_route.tcl`, was emitted and opens on the cts ODB. `global_route`,
+two `detailed_route` passes, `repair_antennas`, the completion count, the timing
+reports and the writes are the unattributed remainder. klt's stdout was still in
+the pipe when the group was killed, so there is no OpenROAD log, and
+`engine_logs` carries no per-script duration for either run. Synthesis is
+structurally the same on both versions (5703 instances, all 36 per-type counts
+equal) with different netlist bytes (`a3f5d1ad…` then `322e3c40…`), so the design
+is not the variable. Whether 0.10.0 is slower or stuck is **not known**; a second
+run on the same image (`heavylong`, 32 vCPU, 10800 s route allowance,
+`rs-20261227T1950Z-335448c5-hl-s00`, launched 19:46:44Z) is the next data point
+and goes on the issue when collected.
+
+**Two defects on the measuring side, both recorded rather than worked around:**
+
+- `run_klt.py` reported the timeout as exit 1 with a traceback, not as its
+  NO-VERDICT 4, and wrote no `run.log`. The reaper runs `docker ps`; the batch
+  image has no `docker`; `subprocess.run` **raises** `FileNotFoundError` for a
+  missing executable, where `test_a_docker_that_is_absent_or_failing_reaps_nothing`
+  stood in a runner that returned 127. Fixed in `335448c5`, with two tests that
+  drive the real `subprocess.run` against a name that cannot exist.
+- The batch collector reported three committed files as `found` outputs of the
+  job ([2AMLogic/2am#10454](https://github.com/2AMLogic/2am/issues/10454), row
+  below). `route_rerun_receipts.json` is now bound by
+  `pnr/klt/ladder_dp/bind_rerun_receipt.py`, which hashes every collected file
+  against the blob at the same path in the job's source commit and binds a
+  report only through a manifest the job wrote.
+
+**DRC, LVS and ERC: not run, REFUSED.** The probes take `ladder_dp.gds`,
+`ladder_dp.v` and `ladder_dp.def` from the re-run, and `route_rerun.py --probe`
+refuses unless the re-run's `ladder_dp_route_drc.rpt` is `be35b9d9…`. No re-run
+has produced any of the four. Each item the issue asks for, so the gaps are
+read as gaps and not as passes:
+
+| item | status |
+|---|---|
+| `klt drc` | **REFUSED**: no route packet. No `drc_report.json`. |
+| DRC deck content hash, coverage, and whether the deck checks the via-enclosure cases TritonRoute skips (`DRT-0349`) | **unavailable**: all three are read from a `klt drc` report's provenance. `sha256:330aa943…` in `par_response.json` `provenance.deck` is the liberty corner `…tt_025C_5v00.lib`, not the DRC deck. |
+| Router-site matching (confirmed + unconfirmed = 24) | **unavailable**: needs the report. The 24 sites remain as `route_drc_classification.json` records them, 24 `unclassified`. |
+| `klt lvs` | **REFUSED**: no route packet. `body_verification` and `power_connectivity` unreported. |
+| `klt erc` on `erc_supply_spec.json` (`VDD`, `VSS`) | **REFUSED**: no route packet. |
+| Version against the original route | klt 0.10.0 against 0.9.0; klayout 0.30.14 against 0.30.13; OpenROAD on the 0.10.0 image not read (no `par_response.json` was written). |
+| klayout-tools#5693, #5632, #4410 | **not comparable**: all three are `klt lvs` symptoms and LVS has not run. #5693 is the one this request would meet first, since `ladder_dp.v` comes from OpenROAD's `write_verilog` and #5693 rejects a port-list shape; that is a prediction from the request, not an observation. |
 
 ---
 

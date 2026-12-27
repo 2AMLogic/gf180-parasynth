@@ -1,0 +1,62 @@
+[harness 2026-12-27T17:25:32Z] watchdog armed: unconditional poweroff in 90m
+[harness 2026-12-27T17:25:32Z] instance=i-0d5e23b04509d024b type=m6i.4xlarge az=us-east-1f ami=ami-0acb2e711dd62cf72 lifecycle=spot
+[harness 2026-12-27T17:25:32Z] job=rs-20261227T172216Z-076893d6-s00 bucket=2am-batch-jobs-221082181346 prefix=jobs
+[harness 2026-12-27T17:25:32Z] watchdog armed: unconditional poweroff in 126m
+[harness 2026-12-27T17:25:32Z] profile=heavy
+[harness 2026-12-27T17:25:32Z] aws CLI already on the image
+[harness 2026-12-27T17:25:32Z] cpu: vcpus=16 physical_cores=8
+[harness 2026-12-27T17:25:39Z] concurrency: 8 (cores_per_job=1, physical_cores=8, vcpus=16)
+[harness 2026-12-27T17:25:40Z] status=running (fetching inputs)
+[harness 2026-12-27T17:25:41Z] inputs: 3 listed object(s) present (aws s3 cp exit 0)
+[harness 2026-12-27T17:25:42Z] status=running (executing)
+[harness 2026-12-27T17:25:42Z] running (timeout 7200s): RS_SRC_SHA256=1de3147912eb23747e883f2e109089cf6c6948f82e07889c839c2a3c8271c8d2 bash "$EDA_INPUT_DIR/repo-script-run.sh"
+[repo-script-run 2026-12-27T17:25:55Z] running pnr/klt/ladder_dp/route_rerun.py (0 args)
+[route-rerun] ciel enable --pdk-root /var/tmp/eda-job-rs-20261227T172216Z-076893d6-s00/src/pnr/klt/ladder_dp/.pdk-store --pdk-family gf180mcu -l all 54435919abffb937387ec956209f9cf5fd2dfbee
+[route-rerun] pdk gf180mcuD @ /var/tmp/eda-job-rs-20261227T172216Z-076893d6-s00/src/pnr/klt/ladder_dp/.pdk-store/ciel/gf180mcu/versions/54435919abffb937387ec956209f9cf5fd2dfbee
+klt 0.10.0
+synthesize: ok in 64 s
+audit: patch 1 (sed, STA-0171): 0
+audit: patch 2 (tie cells, DRT-0305): 0
+audit: patch 3 (all-x assigns, DRT-0305): 0
+audit: klt's own tie-cell instances: 59
+audit: wider-than-1-bit constant assigns (reported, not gated): 0
+Traceback (most recent call last):
+  File "/var/tmp/eda-job-rs-20261227T172216Z-076893d6-s00/src/pnr/klt/ladder_dp/run_klt.py", line 506, in run_step
+    stdout, stderr = process.communicate(timeout=timeout_s)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/subprocess.py", line 1209, in communicate
+    stdout, stderr = self._communicate(input, endtime, timeout)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/subprocess.py", line 2116, in _communicate
+    self._check_timeout(endtime, orig_timeout, stdout, stderr)
+  File "/usr/lib/python3.12/subprocess.py", line 1253, in _check_timeout
+    raise TimeoutExpired(
+subprocess.TimeoutExpired: Command '['klt', 'place-and-route', '--pdk', 'gf180mcuD', '--pdk-root', '/var/tmp/eda-job-rs-20261227T172216Z-076893d6-s00/src/pnr/klt/ladder_dp/.pdk-store/ciel/gf180mcu/versions/54435919abffb937387ec956209f9cf5fd2dfbee', '/var/tmp/eda-job-rs-20261227T172216Z-076893d6-s00/src/pnr/klt/ladder_dp/par_request.resolved.json', '--format', 'json']' timed out after 6300.0 seconds
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/var/tmp/eda-job-rs-20261227T172216Z-076893d6-s00/src/pnr/klt/ladder_dp/run_klt.py", line 905, in <module>
+    sys.exit(main())
+             ^^^^^^
+  File "/var/tmp/eda-job-rs-20261227T172216Z-076893d6-s00/src/pnr/klt/ladder_dp/run_klt.py", line 878, in main
+    run_step(
+  File "/var/tmp/eda-job-rs-20261227T172216Z-076893d6-s00/src/pnr/klt/ladder_dp/run_klt.py", line 512, in run_step
+    result.containers_stopped = container_reaper(here)
+                                ^^^^^^^^^^^^^^^^^^^^^^
+  File "/var/tmp/eda-job-rs-20261227T172216Z-076893d6-s00/src/pnr/klt/ladder_dp/run_klt.py", line 413, in stop_own_openroad_containers
+    for container in own_openroad_containers(here, runner=runner):
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/var/tmp/eda-job-rs-20261227T172216Z-076893d6-s00/src/pnr/klt/ladder_dp/run_klt.py", line 378, in own_openroad_containers
+    listed = runner(
+             ^^^^^^^
+  File "/usr/lib/python3.12/subprocess.py", line 548, in run
+    with Popen(*popenargs, **kwargs) as process:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/subprocess.py", line 1026, in __init__
+    self._execute_child(args, executable, preexec_fn, close_fds,
+  File "/usr/lib/python3.12/subprocess.py", line 1955, in _execute_child
+    raise child_exception_type(errno_num, err_msg, err_filename)
+FileNotFoundError: [Errno 2] No such file or directory: 'docker'
+FAILED: run_klt.py exited 1
+[repo-script-run 2026-12-27T19:12:38Z] script exited 1
