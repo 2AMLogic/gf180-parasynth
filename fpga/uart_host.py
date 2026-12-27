@@ -1253,6 +1253,12 @@ class Bridge:
                      + live_cmds[gi + 1:])
         anchor = self.status()
         self.origin = origin = anchor.frame
+        if anchor.evq:
+            # an event already queued (a previous note's off) would fire
+            # inside this hold; nothing has been sent, so nothing is sounding
+            raise Refused(f"the device still holds {anchor.evq} scheduled event(s): "
+                          "one could release this note early. Wait for them, or "
+                          "send `abort`")
         round_trip = self.status_round_trip_s or 0.0
         self.lead_frames = lead = (MIN_LEAD_FRAMES + int(round_trip * SR) + 1)
         # #458 first, in the wrap guard's own words: it only ever refuses a
@@ -1354,7 +1360,26 @@ class Bridge:
             timing.update(verdict="UNCONFIRMED", reason="the gate-off rides the rolling "
                           "phrase sender; its acceptance is checked there, not here")
             self._check_deadline_unambiguous(t_gate, hold, br["bound"])
-            rows += self._roll_events(ev_abs, baud=baud, quiet=quiet)
+            acks_roll, errs_roll = self.acks_seen, len(self.device_errors)
+
+            def gate_off_accepted() -> None:
+                # the gate's clock bound carried THROUGH the gate-off's
+                # acceptance: the roller's anchor and wire time come after
+                # the check above
+                deadline = self.clock.monotonic() + 5.0
+                while (self.acks_seen == acks_roll
+                       and len(self.device_errors) == errs_roll):
+                    if self._take({"ack", "err"}, deadline) is None:
+                        break
+                if len(self.device_errors) != errs_roll or self.acks_seen == acks_roll:
+                    reason = ("the rolling gate-off was not ACKed cleanly: "
+                              f"{self.device_errors[errs_roll:]}")
+                    timing.update(verdict="REFUSED", reason=reason)
+                    raise Refused(reason + "; the note was released")
+                self._check_deadline_unambiguous(t_gate, hold, br["bound"])
+
+            rows += self._roll_events(ev_abs, baud=baud, quiet=quiet,
+                                      after_first_batch=gate_off_accepted)
             if not quiet:
                 for row in rows:
                     print(f"  send f{row.send_frame:<6} {row.kind:<7} "
@@ -1599,7 +1624,7 @@ class Bridge:
         return static_rows + ev_rows
 
     def _roll_events(self, ev_abs: list, *, baud: int = DEFAULT_BAUD,
-                     quiet: bool = False) -> list:
+                     quiet: bool = False, after_first_batch=None) -> list:
         """The window loop, shared by the plain and the hold paths.
 
         `ev_abs` is [(absolute_due, ("event", due_rel, flag, sec, addr,
@@ -1715,6 +1740,9 @@ class Bridge:
             sent_dues += [d for d, _c in batch]
             self._run_acks_expected += len(rows)
             i += len(batch)
+            if after_first_batch is not None:
+                after_first_batch()
+                after_first_batch = None
             if not quiet:
                 print(f"  window f{origin:<6}: {len(batch)} events, dues "
                       f"f{rows[0].due}-f{rows[-1].due}")
@@ -2368,6 +2396,11 @@ def main(argv=None, *, bridge_factory=None) -> int:
                             ("abort", "clear both queues")):
         sub.add_parser(name, parents=[common], help=help_text)
     a = ap.parse_args(argv)
+    if a.capture:
+        # BEFORE anything can refuse or raise: an earlier take's capture at
+        # this prefix must never stand in for this attempt
+        _write_unfinished_capture(a.capture, baud=a.baud,
+                                  reason="this attempt did not complete")
 
     commands = []
     phrase = None
@@ -2521,6 +2554,8 @@ def main(argv=None, *, bridge_factory=None) -> int:
         bridge.require_idle = a.image in KNOWN_STATE_IMAGES and image_sent
         rows = bridge.run(commands, baud=a.baud, hold_frames=a.hold_frames)
     except Refused as exc:
+        if a.capture:
+            _write_unfinished_capture(a.capture, baud=a.baud, reason=str(exc))
         print(f"uart_host: REFUSED -- {exc}", file=sys.stderr)
         return 2
     held = getattr(bridge, "held_marker", None) is not None
@@ -2541,6 +2576,14 @@ def main(argv=None, *, bridge_factory=None) -> int:
     if held and rc == 0:
         bridge.held_marker = None
     return rc
+
+
+def _write_unfinished_capture(prefix: str, *, baud: int, reason: str) -> None:
+    """A capture with no rows and a REFUSED record: what the prefix holds
+    until, and unless, a run writes its real one."""
+    write_capture(prefix, [], origin=0, baud=baud,
+                  hold_timing={"schema": "hold-timing/1", "verdict": "REFUSED",
+                               "reason": reason})
 
 
 def _complete_run(bridge, rows: list) -> tuple:

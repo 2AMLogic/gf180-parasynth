@@ -920,6 +920,7 @@ def _live_refs(tmp_path, *, requested=1920, tolerance=8, keys=("held-default",))
                          "synthetic": "dry-run audio under real live-bytes identity (test)",
                          "live_cmds_sha256": sha,
                          "hold_timing": host_record,
+                         "rtl_hold": _rtl_hold(host_record),
                          "release_tolerance_frames": tolerance}
         p.write_text(json.dumps(r))
     return d
@@ -1012,8 +1013,14 @@ def _qual_inputs(tmp_path):
     rec = json.loads((rc.REFERENCES / "held-default.json").read_text())
     rec["replayed_stimulus_sha256"] = sha
     rec["schedule"] = {"kind": "live", "live_cmds_sha256": sha, "hold_timing": host_record,
-                       "release_tolerance_frames": 8}
+                       "release_tolerance_frames": 8, "rtl_hold": _rtl_hold(host_record)}
     return rec, host
+
+
+def _rtl_hold(host_record):
+    """A passing RTL verdict for the fixture (the RTL is NOT run here)."""
+    return {"verdict": "PASS", "hold": host_record["requested_hold_frames"],
+            "requested": host_record["requested_hold_frames"]}
 
 
 _DRY_SHA = json.loads((rc.REFERENCES / "held-default.json").read_text())["cmds_sha256"]
@@ -1057,6 +1064,32 @@ def test_the_identity_gate_is_blind_to_genuine_hashes_on_dry_run_audio(tmp_path)
     rec, host = _qual_inputs(tmp_path)
     assert "synthetic" not in rec and "synthetic" not in rec["schedule"]
     assert rc.release_qualification({"record": rec}, host)[0] is True
+
+
+@pytest.mark.parametrize("edit,why", [
+    (lambda r, h: r["schedule"]["rtl_hold"].update(verdict="FAIL", hold=2520), "RTL hold"),
+    (lambda r, h: r["schedule"]["rtl_hold"].update(hold=2520), "RTL held 2520"),
+    (lambda r, h: r["schedule"].pop("rtl_hold"), "RTL hold"),
+    (lambda r, h: r["schedule"]["hold_timing"].update(verdict="REFUSED"), "not WITHIN_BOUND"),
+    (lambda r, h: r["schedule"].update(release_tolerance_frames=65535), "protocol"),
+    # a validly checksummed GATE_ON at the gate-off's due
+    (lambda r, h: _as_gate_on(h), "opcode, payload or checksum"),
+])
+def test_contradicting_evidence_qualifies_no_release(tmp_path, edit, why):
+    rec, host = _qual_inputs(tmp_path)
+    assert rc.release_qualification({"record": rec}, host)[0] is True
+    edit(rec, host)
+    ok, msg = rc.release_qualification({"record": rec}, host)
+    assert ok is False and "NOT EVALUATED" in msg and why in msg, msg
+
+
+def _as_gate_on(host):
+    import synth_top_model as stm
+    import uart_host as uh
+    row = next(r for r in host["rows"] if r["kind"] == "event")
+    due = int.from_bytes(bytes.fromhex(row["packet"])[1:3], "little")
+    e = row["expect"]
+    row["packet"] = uh.pkt_event(due, e["flag"], e["sec"], stm.A_GATE_ON, e["data"]).hex()
 
 
 def test_an_intentionally_displaced_release_is_caught(clean, tmp_path):

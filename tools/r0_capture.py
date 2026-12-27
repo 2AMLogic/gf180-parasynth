@@ -692,10 +692,11 @@ def release_qualification(ref: dict, host_plan: dict | None, *,
     if not isinstance(ht, dict):
         return False, ("release NOT EVALUATED: the host log carries no hold record "
                        "(a legacy log: its hold is the planner's)")
-    bad = hold_timing_problems(host_plan)
+    bad = hold_timing_problems(host_plan) + event_packet_problems(host_plan)
     if bad:
         return False, "release NOT EVALUATED: " + "; ".join(bad)
-    ident = live_identity_problems(rec, allow_synthetic=allow_synthetic)
+    ident = (live_identity_problems(rec, allow_synthetic=allow_synthetic)
+             + reference_hold_problems(sched))
     if ident:
         return False, "release NOT EVALUATED: " + "; ".join(ident)
     bind = sched.get("hold_timing") or {}
@@ -878,6 +879,9 @@ def event_packet_problems(plan: dict | None) -> list:
     probs = []
     base = int((plan or {}).get("base_send_frame", 0) or 0)
     for i, r in enumerate((plan or {}).get("rows", [])):
+        if r.get("kind") == "write":
+            probs += _packet_payload_problems(i, r, uh.pkt_write)
+            continue
         if r.get("kind") != "event" or not isinstance(r.get("due"), int):
             continue
         try:
@@ -892,7 +896,47 @@ def event_packet_problems(plan: dict | None) -> list:
         if wire != (r["due"] + base) & 0xFFFF:
             probs.append(f"row {i}: the packet carries due {wire}, the row claims "
                          f"{(r['due'] + base) & 0xFFFF}")
+            continue
+        probs += _packet_payload_problems(
+            i, r, lambda *reg: uh.pkt_event(wire, *reg))
     return probs
+
+
+def _packet_payload_problems(i: int, row: dict, encode) -> list:
+    """The row's bytes must be exactly the packet its `expect` names: opcode,
+    register payload and checksum. `expect` is what `command_identity`
+    compares, so bytes that say something else are a deceptive log."""
+    e = row.get("expect")
+    reg = [e.get(k) for k in ("flag", "sec", "addr", "data")] if isinstance(e, dict) else []
+    if len(reg) != 4 or not all(_is_int(v) for v in reg):
+        return [f"row {i}: no decoded register intent to check the packet against"]
+    if row.get("packet") != encode(*reg).hex():
+        return [f"row {i}: the packet {row.get('packet')} is not the {row.get('kind')} "
+                f"its row claims ({e}): opcode, payload or checksum differs"]
+    return []
+
+
+def reference_hold_problems(sched: dict) -> list:
+    """A live reference's OWN verdicts: its host record and the RTL's measured
+    hold must both meet the timing contract, or its release is no reference."""
+    ht = sched.get("hold_timing")
+    rtl = sched.get("rtl_hold")
+    if not isinstance(ht, dict) or ht.get("verdict") != "WITHIN_BOUND":
+        return ["the live reference's host record is not WITHIN_BOUND"]
+    if not isinstance(rtl, dict) or rtl.get("verdict") != "PASS":
+        return ["the live reference carries no passing RTL hold measurement"]
+    requested, bound = ht.get("requested_hold_frames"), ht.get("hold_bound_frames")
+    hold, tol = rtl.get("hold"), sched.get("release_tolerance_frames")
+    if not all(_is_int(v) for v in (requested, bound, hold, tol)):
+        return ["the live reference's hold, bound or tolerance is missing"]
+    if not (0 <= bound <= uh.HOLD_BOUND_MAX_FRAMES
+            and 0 <= tol <= uh.HOLD_BOUND_MAX_FRAMES):
+        return [f"the live reference's bound {bound} or tolerance {tol} exceeds the "
+                f"protocol's {uh.HOLD_BOUND_MAX_FRAMES}"]
+    if rtl.get("requested") != requested or abs(hold - requested) > bound:
+        return [f"the live reference's RTL held {hold} frames for {requested} "
+                f"(bound +-{bound})"]
+    return []
 
 
 def command_identity(plan_ref: dict | None, plan_cap: dict) -> list:

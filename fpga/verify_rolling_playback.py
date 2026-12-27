@@ -260,7 +260,9 @@ def held_hold_check(sim, bridge, requested: int) -> dict:
     bound = rec.get("hold_bound_frames")
     out["hold_delivered"] = off[0] - on[0]
     out["hold_bound"] = bound
-    lim = bound if isinstance(bound, int) else uh.HOLD_BOUND_MAX_FRAMES
+    # the record may tighten the protocol's tolerance, never widen it
+    lim = (min(bound, uh.HOLD_BOUND_MAX_FRAMES) if isinstance(bound, int)
+           else uh.HOLD_BOUND_MAX_FRAMES)
     if abs(out["hold_delivered"] - requested) > lim:
         out["hold_problem"] = (f"held note: the device held {out['hold_delivered']} "
                                f"frames for {requested} (bound +-{lim})")

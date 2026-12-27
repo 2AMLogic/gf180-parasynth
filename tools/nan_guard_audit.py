@@ -482,8 +482,15 @@ SITE_VERDICTS = {
         _v(UNREACHABLE,
            ('integer: hold_delivered is the difference of two device frame indices from '
            'sim.write_frames (uart_device_sim.py L426); requested is the int literal 1920 '
-           'default at the one call, check() L360, which no fixture overrides; lim is the '
-           'host bound only if isinstance(bound, int), else HOLD_BOUND_MAX_FRAMES (L263).')),
+           'default at the one call, check(), which no fixture overrides; lim is '
+           'min(host bound, HOLD_BOUND_MAX_FRAMES) only if isinstance(bound, int), else '
+           'HOLD_BOUND_MAX_FRAMES.')),
+    ('tools/r0_capture.py', 'A',
+     'if rtl.get("requested") != requested or abs(hold - requested) > bound:'):
+        _v(UNREACHABLE,
+           ('integer: reference_hold_problems returns before this line unless requested, '
+            'bound, hold and tol all pass _is_int; a NaN is a float and is refused there. '
+            'A NaN rtl["requested"] is != requested, which also refuses.')),
     ('fpga/verify_pads_top.py', 'A', 'elif abs(got_ready - exp["ready"]) > 4:'):
         _v(UNREACHABLE,
            ("integer: got_ready is int(m.group(3)) (L401) and exp['ready'] is "

@@ -16,7 +16,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import hold_timing as ht                          # noqa: E402
-import uart_host as uh                            # noqa: E402
+import uart_host as uh
+import verify_rolling_playback as vrp                            # noqa: E402
 
 
 # ---- the acceptance assertion: start red on the historical host --------------
@@ -332,7 +333,15 @@ def test_a_refusal_inside_the_phrase_roller_releases_the_note():
 
 def test_a_gate_off_dropped_as_out_of_order_releases_the_note():
     def queued(h):
-        h.ser.write(uh.pkt_event(20_000, 0, 1, 0, 0))
+        orig, done = h.ser.write, []
+
+        def write(data):
+            # behind the anchor STATUS, so the queue precondition cannot see it
+            if not done and len(data) > 10:
+                done.append(True)
+                orig(uh.pkt_event(20_000, 0, 1, 0, 0))
+            return orig(data)
+        h.ser.write = write
     m = ht.measure(ht.HELD_COMMANDS["held-default"], harness_hook=queued)
     assert m["rc"] == 2 and "ERR" in m["stderr_tail"], m["stderr_tail"]
     assert _released(m), m.get("ambiguous")
@@ -359,3 +368,56 @@ def test_a_reset_after_the_gate_off_ack_is_not_a_success(tmp_path):
     off = ht._gate_addrs()[1]
     assert [w for w in m["_harness"].sim.writes if w[2] == ht.SEC_VOICE and w[3] == off], \
         "no gate-off was executed after the reset"
+
+
+@pytest.mark.parametrize("due", [1800, 20_000])
+def test_a_queued_event_refuses_the_held_note_before_its_gate(due):
+    """A previous note's queued off would cut this hold short (and exit 0)."""
+    def queued(h):
+        h.ser.write(uh.pkt_event(due, 0, 0, ht._gate_addrs()[1], 0))
+    m = ht.measure(ht.HELD_COMMANDS["held-default"], harness_hook=queued)
+    assert m["rc"] == 2 and "scheduled event" in m["stderr_tail"], m["stderr_tail"]
+    on = ht._gate_addrs()[0]
+    assert not [w for w in m["_harness"].sim.writes
+                if w[2] == ht.SEC_VOICE and w[3] == on]
+
+
+def test_a_revolution_before_the_rollers_anchor_is_not_certified():
+    """The first STATUS written alone after the live burst is the roller's."""
+    def stall(h):
+        orig, seen = h.ser.write, {"burst": False, "done": False}
+
+        def write(data):
+            if seen["burst"] and not seen["done"] and data == uh.pkt_status():
+                seen["done"] = True
+                h.ser.clock.sleep(_REVOLUTION_S)
+            seen["burst"] = seen["burst"] or len(data) > 10
+            return orig(data)
+        h.ser.write = write
+    m = ht.measure(["run", "--note", "45", "--fixture", "demo"], harness_hook=stall)
+    assert m["rc"] == 2 and "next revolution" in m["stderr_tail"], m["stderr_tail"]
+
+
+def test_a_refused_retry_does_not_leave_the_earlier_takes_record(tmp_path):
+    first = ht.measure(ht.HELD_COMMANDS["held-default"], workdir=tmp_path)
+    assert first["rc"] == 0 and first["host_record"]["verdict"] == "WITHIN_BOUND"
+
+    def stall(h):
+        orig = h.ser.write
+
+        def write(data):
+            if _is_event(data):
+                h.ser.clock.sleep(0.05)
+            return orig(data)
+        h.ser.write = write
+    again = ht.measure(ht.HELD_COMMANDS["held-default"], workdir=tmp_path,
+                       harness_hook=stall)
+    assert again["rc"] == 2, (again["rc"], again["stderr_tail"])
+    assert again["host_record"]["verdict"] == "REFUSED", again["host_record"]
+    assert (tmp_path / "hold.cmds").read_text() == ""
+
+
+def test_a_widened_record_does_not_widen_the_rolling_verifiers_tolerance():
+    run = vrp.run_cli("bar808", note=45, inject="HOLD_ACK_DRAIN")
+    run["h"].bridge.hold_timing = {"hold_bound_frames": 65535}
+    assert not vrp.check(run)["ok"]
