@@ -174,7 +174,7 @@ git archive -o "$run/control.tar" 2c7e3b53 -- rtl-sketch spec/reference/tables \
 tar -xf "$run/control.tar" -C "$run/staged"
 cp pnr/orfs/run-orfs.sh "$run/staged/pnr/orfs/"
 python3 tools/run_all.py --json "$run/replay.json" \
-    "env ORFS_WORK='$run/control-work' '$run/staged/pnr/orfs/run-orfs.sh' synth_top FLOW_VARIANT=archived 'DIE_AREA=0 0 1314.88 1317.12' 'CORE_AREA=10.64 11.76 1304.24 1305.36' synth"
+    "env ORFS_IMAGE=openroad/orfs:26Q3-296-gda37dce1c@sha256:ebc8142da6d65d1a1e9a528aa2cedcde356243465dd859af8d3ade51075f8cb2 ORFS_WORK='$run/control-work' '$run/staged/pnr/orfs/run-orfs.sh' synth_top FLOW_VARIANT=archived 'DIE_AREA=0 0 1314.88 1317.12' 'CORE_AREA=10.64 11.76 1304.24 1305.36' synth"
 logs="$run/control-work/logs/gf180/synth_top/archived"
 python3 pnr/orfs/voice_only_fit.py control \
     pnr/orfs/evidence/synth_top/quarterslot-does-not-fit/1_synth.json "$logs/1_synth.json"
@@ -185,6 +185,16 @@ python3 pnr/orfs/collect_voice_only.py --out "$run/collection" --batch "$run/rep
 
 Keep the collected metrics, log and receipt together when replacing the failed
 replay. The check compares the bundled metrics again before publishing fit.
+
+Both the collector and the report need `ORFS_IMAGE` pinned on the recorded
+command, because `run-orfs.sh` honors an inherited one. The collector also needs
+exactly one batch record per work directory and variant, so run each collected
+arm as one command, or keep the other attempts out of its `--batch` file. The
+voice receipts committed here predate the pin. A passing replay would not by
+itself release their placement: those arms have to be run and collected again.
+The report reads only stage files listed in the arm's own receipt, and refuses a
+placement whose area, utilisation or `check_placement` counts contradict each
+other.
 
 The historical comparison and pin bench use the `WITH_DRUMS` RTL. Revision
 `31d01fc0` contains the bench and tools. Check the synthesis inputs against

@@ -235,7 +235,8 @@ def _copy_evidence(tmp_path):
     work = tmp_path / "control-work"
     meta.update(source_commit="2c7e3b53eea082d12c1b7801555759e283ba8537",
                 source_tree=f"git archive of the commit, staged at {tree}",
-                command=f"env ORFS_WORK={work} {tree}/pnr/orfs/run-orfs.sh synth_top FLOW_VARIANT=archived synth")
+                command=f"env ORFS_IMAGE={collector.IMAGE} ORFS_WORK={work} {tree}/pnr/orfs/run-orfs.sh "
+                        "synth_top FLOW_VARIANT=archived synth")
     log = replay / "1_2_yosys.log"
     log.write_text(f"Extracting clock period from SDC file: {work}/results/gf180/synth_top/archived/clock_period.txt\n"
                    + "".join(f"7.1. Executing Verilog-2005 frontend: {tree}/pnr/orfs/gf180_7t/{name}\n"
@@ -245,7 +246,23 @@ def _copy_evidence(tmp_path):
     run_file.write_text(json.dumps(meta))
     dst = tmp_path / LEGACY.name
     shutil.copytree(LEGACY, dst)
+    _pin_image(dst)
     return dst
+
+
+def _pin_image(arm):
+    # The historical receipts predate the image pin; only the synthetic copies gain it.
+    path = arm / "run.json"
+    meta = json.loads(path.read_text())
+    meta["command"] = f"env ORFS_IMAGE={collector.IMAGE} {meta['command']}"
+    path.write_text(json.dumps(meta))
+
+
+def _rehash(arm, name):
+    path = arm / "run.json"
+    meta = json.loads(path.read_text())
+    meta["files_sha256"][name] = hashlib.sha256((arm / name).read_bytes()).hexdigest()
+    path.write_text(json.dumps(meta))
 
 
 def test_report_rejects_joined_metrics_beside_a_clean_placement(tmp_path):
@@ -267,7 +284,8 @@ def test_collector_refuses_wrong_tree_before_replacing_existing_evidence(tmp_pat
     tree.mkdir()
     batch = tmp_path / "batch.json"
     historic = json.loads((REPLAY / "run.json").read_text())
-    batch.write_text(json.dumps([dict(cmd=historic["command"], rc=0, state="PASS")]))
+    command = historic["command"].replace("env ", f"env ORFS_IMAGE={collector.IMAGE} ", 1)
+    batch.write_text(json.dumps([dict(cmd=command, rc=0, state="PASS")]))
     destination = tmp_path / "evidence"
     destination.mkdir()
     prior = destination / "previous.txt"
@@ -301,7 +319,8 @@ def test_collector_binds_a_staged_archive_to_its_run(tmp_path, monkeypatch, chan
         + "".join(f"7.1. Executing Verilog-2005 frontend: {tree}/pnr/orfs/gf180_7t/{name}\n"
                   for name in ("cells_adders.v", "cells_latch.v")))
     shutil.copyfile(ARCHIVED, logs / "1_synth.json")
-    command = f"env ORFS_WORK={work} {tree}/pnr/orfs/run-orfs.sh synth_top FLOW_VARIANT=archived synth"
+    command = (f"env ORFS_IMAGE={collector.IMAGE} ORFS_WORK={work} {tree}/pnr/orfs/run-orfs.sh "
+               "synth_top FLOW_VARIANT=archived synth")
     wrong = json.loads((REPLAY / "run.json").read_text())["command"]
     batch = tmp_path / "batch.json"
     commands = [command] if change_source else [command, wrong]
@@ -319,7 +338,7 @@ def test_collector_binds_a_staged_archive_to_its_run(tmp_path, monkeypatch, chan
         assert rc == 0, message
         receipt = json.loads((out / "test/run.json").read_text())
         assert receipt["command"] == command
-        collector.check_staged_run(tree, "archived", command, out / "test/1_2_yosys.log")
+        collector.check_run(tree, "archived", command, out / "test/1_2_yosys.log")
 
 
 @pytest.mark.parametrize("keep_clock", [False, True], ids=["wrong-workdir", "wrong-tech-maps"])
@@ -339,7 +358,8 @@ def test_matching_metrics_cannot_certify_a_wrong_tree(tmp_path, keep_clock):
     meta["files_sha256"][log.name] = hashlib.sha256(log.read_bytes()).hexdigest()
     meta_file.write_text(json.dumps(meta))
     result = _cli("report", selection)
-    assert result.returncode == 2 and "staged" in result.stdout, result.stdout
+    reason = "adder and latch maps" if keep_clock else "different work directory"
+    assert result.returncode == 2 and reason in result.stdout, result.stdout
     assert "FITS AT PLACEMENT" not in result.stdout
 
 
@@ -396,6 +416,8 @@ def _mutate(tmp_path, name, fn):
     d = _copy_evidence(tmp_path)
     p = os.path.join(d, name)
     fn(p)
+    if os.path.exists(p):
+        _rehash(d, name)                 # so the check under test is the one that answers
     rc, out = _captured(vf.report, d)
     assert rc == 2 and "REFUSED" in out, out
     return out
@@ -449,3 +471,134 @@ def test_report_refuses_a_log_without_a_completed_placement(tmp_path):
         open(p, "w").write("\n".join(lines) + "\n")
     out = _mutate(tmp_path, "3_5_place_dp.log", truncate)
     assert "does not record a completed placement" in out
+
+
+# ---------------------------------------------------- arm and run binding ----
+STAGES = ("3_3_place_gp.log", "3_5_place_dp.json", "3_5_place_dp.log")
+
+
+@pytest.mark.parametrize("forge_receipt", [False, True], ids=["files-only", "digests-added"])
+def test_the_shipping_arm_cannot_inherit_the_legacy_placement(tmp_path, forge_receipt):
+    _copy_evidence(tmp_path)
+    ship = tmp_path / SHIP.name
+    shutil.copytree(SHIP, ship)
+    _pin_image(ship)
+    for name in STAGES:
+        shutil.copyfile(LEGACY / name, ship / name)
+        if forge_receipt:                # the command still stops at floorplan
+            _rehash(ship, name)
+    result = _cli("report", ship)
+    assert result.returncode == 2 and "voice run provenance" in result.stdout, result.stdout
+    assert "FITS AT PLACEMENT" not in result.stdout
+
+
+def test_report_refuses_a_stage_file_that_is_not_in_the_arm_receipt(tmp_path):
+    selection = _copy_evidence(tmp_path)
+    with open(selection / "3_3_place_gp.log", "a") as fh:
+        fh.write("\n")
+    result = _cli("report", selection)
+    assert result.returncode == 2 and "not the file in this arm's receipt" in result.stdout
+
+
+@pytest.mark.parametrize("arm", [REPLAY.name, LEGACY.name])
+@pytest.mark.parametrize("override", ["openroad/orfs:latest", None], ids=["other-image", "unpinned"])
+def test_report_refuses_conflicting_or_missing_image_evidence(tmp_path, arm, override):
+    selection = _copy_evidence(tmp_path)
+    path = tmp_path / arm / "run.json"
+    meta = json.loads(path.read_text())
+    pin = f"ORFS_IMAGE={collector.IMAGE}"
+    meta["command"] = meta["command"].replace(pin, f"ORFS_IMAGE={override}" if override else "")
+    path.write_text(json.dumps(meta))
+    result = _cli("report", selection)
+    assert result.returncode == 2 and "must pin ORFS_IMAGE" in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("edit", [
+    ("3_5_place_dp.json", '"detailedplace__design__instance__area__stdcell": 1.12028e+06',
+     '"detailedplace__design__instance__area__stdcell": 2e+06', "not possible"),
+    ("3_5_place_dp.json", '"detailedplace__design__instance__area__stdcell": 1.12028e+06',
+     '"detailedplace__design__instance__area__stdcell": NaN', "not possible"),
+    ("3_5_place_dp.json", '"detailedplace__design__instance__area__stdcell": 1.12028e+06',
+     '"detailedplace__design__instance__area__stdcell": 1.0e+06', "disagrees"),
+    ("3_5_place_dp.log", "Design area 1120276 um^2 67%", "Design area 1120276 um^2 60%", "disagrees"),
+    ("3_5_place_dp.log", "Found 0 edge spacing violations and 0 padding",
+     "Found 1 edge spacing violations and 0 padding", "not all zero"),
+    ("3_5_place_dp.log", "Found 0 edge spacing violations and 0 padding",
+     "Found 0 edge spacing violations and 2 padding", "not all zero"),
+], ids=["over-core", "nan", "wrong-area", "wrong-log", "edge-spacing", "padding"])
+def test_report_refuses_contradictory_placement_evidence(tmp_path, edit):
+    name, old, new, reason = edit
+
+    def change(path):
+        text = Path(path).read_text()
+        head, sep, tail = text.rpartition(old)          # the FINAL count is the verdict's
+        assert sep, old
+        Path(path).write_text(head + new + tail)
+    assert reason in _mutate(tmp_path, name, change)
+
+
+def _checkout_run(tmp_path, monkeypatch, work_name):
+    """Logs and a batch command for a run from this checkout (no staged tree)."""
+    (tmp_path / "docker").symlink_to(shutil.which("true"))
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    # The inputs-equal-HEAD precondition is not under test (and a work in progress fails it).
+    real = subprocess.run
+    monkeypatch.setattr(collector.subprocess, "run", lambda cmd, **kw: real(
+        ["true"] if cmd[:2] in (["git", "diff"], ["git", "status"]) else cmd, **kw))
+    work = tmp_path / work_name
+    logs = work / "logs/gf180/synth_top/voice_ship"
+    logs.mkdir(parents=True)
+    (logs / "1_2_yosys.log").write_text(
+        f"Extracting clock period from SDC file: {work}/results/gf180/synth_top/voice_ship/clock_period.txt\n"
+        + "".join(f"7.1. Executing Verilog-2005 frontend: {vf.ROOT}/pnr/orfs/gf180_7t/{name}\n"
+                  for name in ("cells_adders.v", "cells_latch.v")))
+    shutil.copyfile(SHIP / "1_synth.json", logs / "1_synth.json")
+    command = (f"env ORFS_IMAGE={collector.IMAGE} ORFS_WORK={work} pnr/orfs/run-orfs.sh "
+               "synth_top FLOW_VARIANT=voice_ship synth")
+    return logs, command
+
+
+def _collect(tmp_path, logs, commands, files="1_synth.json"):
+    batch = tmp_path / "batch.json"
+    batch.write_text(json.dumps([dict(cmd=c, rc=0, state="PASS", secs=1) for c in commands]))
+    return _captured(collector.main, ["--out", str(tmp_path / "collection"), "--batch", str(batch),
+                                      "--run", f"test={logs}:{files}", "--source", "test=HEAD",
+                                      "--variant", "test=voice_ship"])
+
+
+def test_collector_credits_the_run_that_owns_the_work_directory(tmp_path, monkeypatch):
+    logs, command = _checkout_run(tmp_path, monkeypatch, "first")
+    retry = command.replace(f"ORFS_WORK={tmp_path}/first", f"ORFS_WORK={tmp_path}/second")
+    rc, out = _collect(tmp_path, logs, [command, retry])
+    assert rc == 0, out
+    assert json.loads((tmp_path / "collection/test/run.json").read_text())["command"] == command
+
+
+@pytest.mark.parametrize(("case", "reason"), [
+    ("twice", "ambiguous"), ("other-image", "must pin ORFS_IMAGE"),
+    ("unpinned", "must pin ORFS_IMAGE"), ("none", "no batch record"),
+])
+def test_collector_refuses_an_unattributable_checkout_run(tmp_path, monkeypatch, case, reason):
+    logs, command = _checkout_run(tmp_path, monkeypatch, "work")
+    pin = f"ORFS_IMAGE={collector.IMAGE}"
+    commands = {"twice": [command, command], "none": [],
+                "other-image": [command.replace(pin, "ORFS_IMAGE=openroad/orfs:latest")],
+                "unpinned": [command.replace(pin + " ", "")]}[case]
+    rc, out = _collect(tmp_path, logs, commands)
+    assert rc == 2 and reason in out, out
+    assert not (tmp_path / "collection").exists()
+
+
+def test_a_refused_collection_keeps_the_previous_one(tmp_path, monkeypatch):
+    logs, command = _checkout_run(tmp_path, monkeypatch, "work")
+    previous = tmp_path / "collection/run.json"
+    previous.parent.mkdir()
+    previous.write_text("previous receipt")
+    rc, out = _collect(tmp_path, logs, [command], files="1_synth.json,3_5_place_dp.json")
+    assert rc == 2 and "3_5_place_dp.json is missing" in out, out
+    assert previous.read_text() == "previous receipt"
+    assert [p.name for p in previous.parent.iterdir()] == ["run.json"]
+    assert not list(tmp_path.glob(".collect-*"))
+    rc, out = _collect(tmp_path, logs, [command])
+    assert rc == 0, out
+    assert not previous.exists() and (tmp_path / "collection/test/1_synth.json").is_file()

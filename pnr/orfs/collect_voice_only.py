@@ -17,9 +17,11 @@ image, and the sha256 of every RTL and config file the run read.
 --source NAME=COMMIT[:TREE] names the commit whose tree the run read. Without
 TREE, the files are read from this checkout and REFUSED unless they are byte-identical
 to COMMIT's (so evidence cannot be collected for a run whose inputs have since moved);
-with TREE, collection requires the staged launcher, its work directory and the
-tech-map paths read by Yosys to agree with the recorded invocation. The staged
-inputs, including ROMs, must match COMMIT. A log larger than --keep-bytes is
+with TREE, the staged inputs, including ROMs, must match COMMIT.
+
+Either way exactly one batch record must match: it pins ORFS_IMAGE to --image,
+and its launcher, work directory, flow variant and the tech-map paths Yosys read
+must agree with the logs. OUT is replaced only by a complete collection. A log larger than --keep-bytes is
 replaced by a receipt of its tool and input-path lines with the full file's sha256 and line count recorded, so a
 reader can tell a receipt from the log.
 
@@ -41,6 +43,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -81,40 +84,68 @@ def batch_records(paths):
     return recs
 
 
-def find_cmd(recs, variant, tree, logdir):
-    """For a staged source, match the run that produced these logs, even on a retry."""
-    hits = [r for r in recs if f"FLOW_VARIANT={variant}" in shlex.split(r["cmd"])]
-    if not tree:
-        return hits[-1] if hits else None
-    reason = "staged source requires a matching batch record"
-    for rec in reversed(hits):
+def find_cmd(recs, variant, tree, logdir, image):
+    """The ONE batch record that produced LOGDIR; anything else is refused.
+
+    A record matches on flow variant, launcher, work directory, image and what
+    Yosys read back. Two matches share a log directory, so neither can be
+    credited with its files."""
+    hits, reason = [], "no batch record names this flow variant"
+    for rec in recs:
+        if f"FLOW_VARIANT={variant}" not in shlex.split(rec["cmd"]):
+            continue
         try:
-            check_staged_run(tree, variant, rec["cmd"], Path(logdir) / "1_2_yosys.log", logdir)
-        except ValueError as exc:
+            check_run(tree, variant, rec["cmd"], Path(logdir) / "1_2_yosys.log", logdir, image)
+        except (OSError, ValueError) as exc:
             reason = str(exc)
             continue
-        if rec.get("state") != "PASS" or rec.get("rc") != 0:
-            raise ValueError("the matching staged run did not complete successfully")
-        return rec
-    raise ValueError(reason)
+        hits.append(rec)
+    if not hits:
+        raise ValueError(reason)
+    if len(hits) > 1:
+        raise ValueError(f"ambiguous: {len(hits)} batch records could have written {logdir}")
+    if hits[0].get("state") != "PASS" or hits[0].get("rc") != 0:
+        raise ValueError("the matching run did not complete successfully")
+    return hits[0]
 
 
-def check_staged_run(tree, variant, command, yosys_log, logdir=None):
-    """Bind the claimed source and work directory to the launcher and Yosys readback."""
-    tree = Path(tree)
+def parse_invocation(command, tree, variant, image):
+    """(work directory, make arguments) of a run-orfs.sh command, or ValueError.
+
+    TREE is the staged source, or None for a run from a checkout. The image must
+    be pinned on the command: run-orfs.sh honors an inherited ORFS_IMAGE, so a
+    command that does not set it does not say which image ran."""
     args = shlex.split(command)
     if args[:1] == ["env"]:
         args.pop(0)
-    work = tree / "pnr/orfs/work"
+    env = {}
     while args and "=" in args[0]:
         key, value = args.pop(0).split("=", 1)
-        if key == "ORFS_WORK":
-            work = Path(value)
-    launcher = tree / "pnr/orfs/run-orfs.sh"
-    if args[:2] != [str(launcher), "synth_top"]:
-        raise ValueError(f"the command did not use the staged launcher {launcher}")
-    if not work.is_absolute() or f"FLOW_VARIANT={variant}" not in args[2:]:
-        raise ValueError("the staged run needs its absolute work path and recorded flow variant")
+        env[key] = value
+    if env.get("ORFS_IMAGE") != image or any(a.startswith("ORFS_IMAGE=") for a in args):
+        raise ValueError(f"the command must pin ORFS_IMAGE={image}; it has "
+                         f"{env.get('ORFS_IMAGE', 'no ORFS_IMAGE')}")
+    if tree:
+        launcher = Path(tree) / "pnr/orfs/run-orfs.sh"
+        if args[:2] != [str(launcher), "synth_top"]:
+            raise ValueError(f"the command did not use the staged launcher {launcher}")
+    else:
+        launcher = Path(args[0] if args else "")
+        if not launcher.is_absolute():
+            launcher = Path(ROOT) / launcher
+        if launcher.parts[-3:] != ("pnr", "orfs", "run-orfs.sh") or args[1:2] != ["synth_top"]:
+            raise ValueError("the command did not run synth_top through pnr/orfs/run-orfs.sh")
+    work = Path(env.get("ORFS_WORK", launcher.parent / "work"))
+    variants = [a for a in args[2:] if a.startswith("FLOW_VARIANT=")]
+    if not work.is_absolute() or variants != [f"FLOW_VARIANT={variant}"]:
+        raise ValueError("the run needs an absolute work path and its recorded flow variant")
+    return work, args[2:]
+
+
+def check_run(tree, variant, command, yosys_log, logdir=None, image=IMAGE):
+    """Bind the claimed source, work directory and image to the launcher and Yosys readback."""
+    work, _ = parse_invocation(command, tree, variant, image)
+    tree = Path(tree or ROOT)
     run = Path("gf180/synth_top") / variant
     if logdir is not None and Path(logdir).resolve() != (work / "logs" / run).resolve():
         raise ValueError("the collected logs are outside the recorded run's log directory")
@@ -124,7 +155,7 @@ def check_staged_run(tree, variant, command, yosys_log, logdir=None):
     clock_prefix = "Extracting clock period from SDC file: "
     clocks = {line.removeprefix(clock_prefix) for line in lines if line.startswith(clock_prefix)}
     if clocks != {str(clock)}:
-        raise ValueError("the staged run's Yosys log names a different work directory")
+        raise ValueError("the run's Yosys log names a different work directory")
     maps = set()
     for line in lines:
         match = re.match(r"^\d+(?:\.\d+)*\. Executing Verilog-2005 frontend: (.+)$", line)
@@ -132,7 +163,7 @@ def check_staged_run(tree, variant, command, yosys_log, logdir=None):
             maps.add(Path(os.path.normpath(match[1])))
     expected = {tree / "pnr/orfs/gf180_7t" / name for name in ("cells_adders.v", "cells_latch.v")}
     if maps != expected:
-        raise ValueError("Yosys did not read the adder and latch maps from the staged source tree")
+        raise ValueError("Yosys did not read the adder and latch maps from the recorded source tree")
 
 
 def input_hashes(tree=None):
@@ -219,7 +250,7 @@ def main(argv=None) -> int:
         src = sources[name]
         variant = variants.get(name)
         try:
-            rec = find_cmd(recs, variant, src["tree"], logdir)
+            rec = find_cmd(recs, variant, src["tree"], logdir, a.image)
             if src["tree"]:
                 check_staged_tree(src["tree"], src["commit"])
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:
@@ -230,11 +261,34 @@ def main(argv=None) -> int:
     versions = tool_versions(a.image)
     digest = subprocess.run(["docker", "image", "inspect", a.image, "--format", "{{.Id}}"],
                             capture_output=True, text=True).stdout.strip()
-    if os.path.isdir(a.out):
-        shutil.rmtree(a.out)
-    os.makedirs(a.out)
+    # Build beside the destination and swap only a complete collection into place.
+    out = os.path.abspath(a.out)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(out), prefix=".collect-") as scratch:
+        new, old = os.path.join(scratch, "new"), os.path.join(scratch, "old")
+        os.mkdir(new)
+        try:
+            rc = write_collection(new, runs, a, versions, digest)
+        except OSError as exc:
+            print(f"collect_voice_only: REFUSED -- {exc}")
+            return 2
+        if rc:
+            return rc
+        if os.path.isdir(out):
+            os.rename(out, old)
+        try:
+            os.rename(new, out)
+        except OSError:
+            if os.path.isdir(old):
+                os.rename(old, out)
+            raise
+    print(f"collect_voice_only: wrote {a.out}")
+    return 0
+
+
+def write_collection(out, runs, a, versions, digest) -> int:
     for name, logdir, files, source, variant, rec in runs:
-        dst = os.path.join(a.out, name)
+        dst = os.path.join(out, name)
         os.makedirs(dst)
         copied, receipts = {}, {}
         for n in files.split(","):
@@ -271,12 +325,11 @@ def main(argv=None) -> int:
               + (f", {len(receipts)} as receipts" if receipts else "")
               + (f", exit {meta['exit_code']} in {meta['seconds']} s" if rec else ", NO batch record"))
     manifest = {}
-    for dp, _, fns in os.walk(a.out):
+    for dp, _, fns in os.walk(out):
         for fn in sorted(fns):
             p = os.path.join(dp, fn)
-            manifest[os.path.relpath(p, a.out)] = dict(sha256=sha256(p), bytes=os.path.getsize(p))
-    write_json(os.path.join(a.out, "MANIFEST.json"), manifest)
-    print(f"collect_voice_only: wrote {len(manifest)} files under {a.out}")
+            manifest[os.path.relpath(p, out)] = dict(sha256=sha256(p), bytes=os.path.getsize(p))
+    write_json(os.path.join(out, "MANIFEST.json"), manifest)
     return 0
 
 

@@ -26,8 +26,9 @@ hierarchy  What the design contains, read from the elaborated cells and not
 
 report    First qualify this batch's sibling control-replay-d1e5068 against the
           archive and its recorded source paths. Only then read placement from
-          the run's own stage files (an evidence
-          directory in the layout of pnr/orfs/evidence/voice_only/). It
+          the run's own stage files (an evidence directory in the layout of
+          pnr/orfs/evidence/voice_only/), each matching the digest in that
+          arm's receipt of a successful placement run on the pinned image. It
           re-derives every number it prints: rectangles from the floorplan
           log, utilisation from the placed area over the fixed core, headroom
           as the difference. A die that is not the quarter slot, an unexplained
@@ -38,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -45,9 +47,9 @@ import subprocess
 import sys
 
 if __package__:
-    from .collect_voice_only import IMAGE, check_staged_run, sha256
+    from .collect_voice_only import IMAGE, check_run, parse_invocation, sha256
 else:
-    from collect_voice_only import IMAGE, check_staged_run, sha256
+    from collect_voice_only import IMAGE, check_run, parse_invocation, sha256
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -293,7 +295,7 @@ def report(evidence_dir: str, out=None) -> int:
         source = meta["source_tree"]
         if not isinstance(source, str) or not source.startswith(prefix):
             raise ValueError("the receipt does not identify a staged archive")
-        check_staged_run(source[len(prefix):], meta["flow_variant"], meta["command"], log)
+        check_run(source[len(prefix):], meta["flow_variant"], meta["command"], log)
     except (KeyError, OSError, TypeError, ValueError) as exc:
         return refuse(f"archive replay provenance: {exc}")
 
@@ -314,6 +316,23 @@ def report(evidence_dir: str, out=None) -> int:
     missing += [os.path.basename(p) for p in (fp_log, dp_log, gp_log, tap_log) if not os.path.exists(p)]
     if missing:
         return refuse(f"{evidence_dir} lacks {', '.join(missing)}; nothing is concluded")
+    # Stage files are picked up by name: each must be one this arm's own run wrote.
+    try:
+        if measured["name"] != run_dir.resolve().name:
+            raise ValueError(f"the receipt is for {measured['name']}, not {run_dir.resolve().name}")
+        if measured["state"] != "PASS" or measured["exit_code"] != 0:
+            raise ValueError("the arm's run did not succeed")
+        source, prefix = measured["source_tree"], "git archive of the commit, staged at "
+        tree = source[len(prefix):] if source.startswith(prefix) else None
+        _, targets = parse_invocation(measured["command"], tree, measured["flow_variant"], IMAGE)
+        if not {"place", "finish"} & set(targets):
+            raise ValueError("the arm's command did not run detailed placement")
+        for name in ("1_synth.json", "2_1_floorplan.json", "3_5_place_dp.json", "2_1_floorplan.log",
+                     "3_5_place_dp.log", "3_3_place_gp.log", "2_3_floorplan_tapcell.log"):
+            if measured["files_sha256"].get(name) != sha256(run_dir / name):
+                raise ValueError(f"{name} is not the file in this arm's receipt")
+    except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
+        return refuse(f"voice run provenance: {exc}")
     for name, j in (("1_synth.json", synth), ("2_1_floorplan.json", floor), ("3_5_place_dp.json", place)):
         errs = sum(v for k, v in j.items() if k.endswith("errors__count"))
         if errs:
@@ -355,6 +374,16 @@ def report(evidence_dir: str, out=None) -> int:
     count = int(place["detailedplace__design__instance__count__stdcell"])
     area = float(place["detailedplace__design__instance__area__stdcell"])
     util = area / CORE_AREA
+    reported = float(place["detailedplace__design__instance__utilization"])
+    if not (count > 0 and math.isfinite(area) and 0 < area <= CORE_AREA):
+        return refuse(f"a placed area of {area} um2 ({count} cells) is not possible in a "
+                      f"{CORE_AREA:,.0f} um2 core")
+    # The JSON carries six significant digits; the log's closing line whole um2 and percent.
+    design = re.findall(r"^Design area (\d+) um\^2 (\d+)% utilization", dp_text, re.M)
+    if not (abs(util - reported) <= 1e-5 and design
+            and abs(int(design[-1][0]) - area) <= 6 and abs(int(design[-1][1]) - 100 * util) <= 0.5):
+        return refuse(f"the placed area {area} um2 ({100 * util:.2f} %) disagrees with the stage's "
+                      f"reported utilisation {reported} or its log's design area {design[-1:]}")
     # The density OpenROAD was ASKED for (GPL-0023) and the one it ended on after the
     # routability loop inflated it (the last GPL-0052). Neither is the utilisation.
     gp_text = open(gp_log, errors="replace").read()
@@ -398,7 +427,8 @@ def report(evidence_dir: str, out=None) -> int:
 PLACED_OK = re.compile(r"^Placement Analysis\s*$", re.M)
 ERROR_LINE = re.compile(r"^\s*\[ERROR\b|\[CRITICAL\b|^\s*ERROR:", re.M)
 CHECK_ZERO = (r"Found (\d+) cells in wrong regions", r"Found (\d+) row alignment problems",
-              r"Found (\d+) site alignment problems", r"Found (\d+) overlaps between adjacent cells")
+              r"Found (\d+) site alignment problems", r"Found (\d+) overlaps between adjacent cells",
+              r"Found (\d+) edge spacing violations", r"and (\d+) padding violations")
 
 
 def _check_placement_clean(text: str):
