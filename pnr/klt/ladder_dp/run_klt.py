@@ -374,13 +374,26 @@ def own_openroad_containers(
     repository may kill another sweep's container, so the test that could is
     not used. The cost of the narrow test is that a container started from
     outside ``here`` is left alone, which is the right way round.
+
+    A host with no ``docker`` on PATH has nothing to reap and the answer is
+    ``[]`` there too. It is not the ``returncode != 0`` case: ``runner`` is
+    ``subprocess.run`` without a shell, so a missing executable *raises*
+    ``FileNotFoundError`` instead of coming back as 127. The batch image is
+    exactly that host -- OpenROAD is a native binary inside klt's own process
+    group -- and this runs on the timeout path of :func:`run_step`, where the
+    exception turned a NO-VERDICT timeout into an exit-1 traceback with no
+    ``run.log`` (job ``rs-20261227T172216Z-076893d6-s00``, #1085). A fake
+    runner that returns 127 for "absent" is what let the earlier test pass.
     """
-    listed = runner(
-        [DOCKER, "ps", "--quiet", "--no-trunc"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        listed = runner(
+            [DOCKER, "ps", "--quiet", "--no-trunc"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        return []
     if listed.returncode != 0:
         return []
     prefix = str(here.resolve())
