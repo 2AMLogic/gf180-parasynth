@@ -1,30 +1,20 @@
 # Voice-only quarter-slot placement
 
-**Verdict for #1049 (2026-12-27, `afe54f98`): the voice that ships does not fit the
-quarter slot; the legacy single-rate voice does.** Which voice is meant decides the
-answer, and the two differ by a factor of 2.9 in standard-cell area:
+**Quarter-slot verdict for #1049: REFUSED for both voice configurations.**
+**Archived synthesis control: FAILED.** The committed replay used the joined
+design from the measurement worktree. Its standard-cell count, area, net count
+and I/O count all disagree with the archive. The voice stage files at
+`afe54f98` are uncontrolled. #1051 still needs a qualified fit decision.
 
-| `WITH_DRUMS = 0`, synthesised with | standard cells | std-cell area | of the 1,673,401 µm² core | outcome on the quarter slot |
-|---|---:|---:|---:|---|
-| the Arty image's defines (`VOICE_OSC_2X`, `VOICE_FILTER_2X`) | **91,386** | **3,321,371 µm²** | **198.5 %** | **does not fit**: the cells alone are 1.92× the whole 1,731,850 µm² die |
-| no defines (voice_dp's legacy oscillator and filter) | 37,187 | 1,132,962 µm² | 67.7 % | fits at placement: legal detailed placement at PLACE_DENSITY 0.78 (section 3) |
-
-The second row is the configuration every earlier measurement of this question used,
-including the 67.06 % a previous Builder posted for `209e661e`. The first row is the
-configuration `make verify` drives through the pins (`--m5a-smoke --filter2x`) and
-`fpga/build_selected.py` builds the Arty image with. **#1051's re-scope has to start
-from 3.32 mm² of standard cells, or from a decision to drop the 2× chain.** The
-evidence is in `pnr/orfs/evidence/voice_only/`, re-derived by
-`pnr/orfs/voice_only_fit.py report` (section 5).
-
-Nothing here is a routing result, a timing sign-off or a slot commitment (out of
-scope in #1049). The fit row is a *placement* result: every cell inside the fixed
-core, no overlap, `check_placement` clean.
+The legacy voice reached detailed placement. The voice with the Arty image's
+`VOICE_OSC_2X` and `VOICE_FILTER_2X` defines reached floorplan. The logs and
+the pin-bench results remain available below. A fit or sizing decision for
+either configuration requires a successful replay of the archived synthesis.
 
 ## Wrong, then right, in producing this page
 
-Five things here were wrong before they were right. Each was caught by a control,
-not by reading:
+Five errors were corrected during the original measurement. Review found a sixth
+by running the control against the committed files.
 
 1. **A selector that can be blind to the drums.** `select -assert-none t:*drum_regs
    t:*drum_kit`, the absence check the previous revision of this page specified,
@@ -54,53 +44,60 @@ not by reading:
    `pnr/orfs/synth_top/config.mk` synthesises the legacy one unless `VERILOG_DEFINES`
    is passed; its header now says so.
 
-A sixth did not reach the record: a backgrounded `cd … && cmd &` ran the joined-top
-bench from the primary checkout with the system Python and died on `import numpy`,
-writing nothing. The bench runs go through `tools/run_all.py` now.
+6. **The archived replay was reported as passing.** The collector paired hashes
+   from the staged archive with logs from a worktree run using the same flow
+   variant. Both the collector and the report now check the source paths in
+   the run. The report also compares the actual metrics before releasing a
+   placement result. The verdict is withdrawn pending a genuine replay.
 
 ## 1. What was run
 
-One host (`loom-crew-11`, x86-64, Docker), one image, one flow, five ORFS runs on
-the same tree, plus two hierarchical-synthesis runs for the per-block split of
-section 4. The pinned build box has no route from this host (no `.env`, no SSH
+One host (`loom-crew-11`, x86-64, Docker), one image, one flow, four flat comparison runs at
+`afe54f98` and two hierarchical runs for section 4. The attempted archive
+replay is a separate, failed control. The pinned build box has no route from this host (no `.env`, no SSH
 alias); the operator ruling of 2026-12-21 names an ORFS-capable host as acceptable.
 
 | | |
 |---|---|
-| source | `afe54f98` on `feature/issue-1049` (RTL `6deb0bf1`), tree clean; every input file's sha256 is in each `run.json` |
+| source | `afe54f98` on `feature/issue-1049` (RTL `6deb0bf1`), tree clean; each comparison arm lists RTL and configuration hashes in `run.json` |
 | image | `openroad/orfs:26Q3-296-gda37dce1c@sha256:ebc8142da6d65d1a1e9a528aa2cedcde356243465dd859af8d3ade51075f8cb2` — the image the archived evidence was made with |
 | tools | Yosys `0.68+post`, OpenROAD `26Q3-1260-g06a5a02279` (both read from inside the image, in every `run.json`) |
 | flow | `pnr/orfs/run-orfs.sh synth_top …`, `pnr/orfs/synth_top/config.mk`: `gf180`, `TRACK_OPTION=7t`, `CORNER=TC` (tt_025C_5v00), 81.38 ns SDC, stock `DONT_USE_CELLS = *_1`, `ABC_AREA=1`, `SYNTH_MEMORY_MAX_BITS=65536` |
 | die, core | **inputs**, set on every command line: die `0 0 1314.88 1317.12` = 1,731,850 µm², core `10.64 11.76 1304.24 1305.36` = 1,673,401 µm² (`docs/pnr-synth-top.md` §2). `CORE_UTILIZATION` is not set anywhere. |
 | selection | `VERILOG_TOP_PARAMS='WITH_DRUMS 0'` for the voice alone; the default (1) for the joined chip |
 
-### The control: the archived synthesis, replayed (acceptance criterion 1)
+### Archived synthesis control (acceptance criterion 1)
 
-`git archive 2c7e3b53 -- rtl-sketch spec/reference/tables pnr/orfs/synth_top pnr/orfs/gf180_7t`
-(the `rtl-sketch/` and `spec/reference/tables/` trees are the same objects as at
-`d1e5068`: `73b9f9dc` and `18bd9967`), the current launcher, the image above, the
-archived `config.mk` with the quarter-slot rectangles on the command line:
+| Synthesis metric | Joined archive at `d1e5068` | Committed replay |
+|---|---:|---:|
+| Standard cells | 59,289 | 86,224 |
+| Standard-cell area (µm², JSON precision) | 1,979,380 | 2,858,170 |
+| Nets | 63,319 | 91,003 |
+| I/Os | 9 | 11 |
 
+The replay command invoked `pnr/orfs/run-orfs.sh` in the worktree.
+Its Yosys log read the tech maps from that worktree and the clock period from
+`control-work2`. Its synthesis metrics are byte-identical to the joined legacy
+arm. The archived input hashes in the original receipt described the separate
+staging directory. The ORFS process exited 0. The archive comparison exits 1.
+
+```sh
+python3 pnr/orfs/voice_only_fit.py control \
+    pnr/orfs/evidence/synth_top/quarterslot-does-not-fit/1_synth.json \
+    pnr/orfs/evidence/voice_only/control-replay-d1e5068/1_synth.json
 ```
-[control]  59,289 standard cells, 1,979,380 µm², 63,319 nets, 9 IOs   — archived: 59,289 / 1,979,380 / 63,319 / 9
-voice_only_fit.py control  →  control PASSED
-```
 
-`pnr/orfs/evidence/voice_only/control-replay-d1e5068/`. The instrument reproduces
-the archive at its published precision before any voice number below is quoted.
+No successful replay accompanies these files. Section 5 gives the command to
+run on an ORFS host using the staged launcher and a fresh work directory.
+[Archive metrics](../pnr/orfs/evidence/synth_top/quarterslot-does-not-fit/1_synth.json) · [Replay log](../pnr/orfs/evidence/voice_only/control-replay-d1e5068/1_2_yosys.log)
 
-### The comparison: both selections from one revision (criterion 2)
+### Comparison inputs (criterion 2)
 
-| run (`FLOW_VARIANT`) | defines | top | cells | std-cell area | nets | of which sequential |
-|---|---|---|---:|---:|---:|---:|
-| `joined_legacy` | none | `WITH_DRUMS=1` | 86,224 | 2,858,175 µm² | 91,003 | 836,213 µm² (29.3 %), 12,288 flops |
-| `joined_ship` | 2× saw + 2× filter | `WITH_DRUMS=1` | 141,816 | 5,036,717 µm² | 168,378 | 1,032,405 µm² (20.5 %), 15,171 flops |
-| `voice_legacy` | none | `WITH_DRUMS=0` | 37,187 | 1,132,962 µm² | 40,003 | 242,671 µm² (21.4 %), 3,566 flops |
-| `voice_ship` | 2× saw + 2× filter | `WITH_DRUMS=0` | **91,386** | **3,321,371 µm²** | 116,642 | 438,862 µm² (13.2 %), 6,449 flops |
-
-The joined chip at this revision is 45 % larger than at `d1e5068` (86,224 against
-59,289 cells) with the same defines, and 2.4× with the shipping ones. Both are far
-outside one quarter slot and were not floorplanned.
+The `joined_legacy` and `voice_legacy` arms use the single-rate voice.
+The `joined_ship` and `voice_ship` arms enable the 2× saw and filter paths
+selected by the Arty build. Both pairs use the same revision and differ within
+the pair by the drum selection. Their raw synthesis metrics are retained in
+the [evidence index](../pnr/orfs/evidence/voice_only/README.md).
 
 **Structure, read from the cells ORFS actually synthesised.** For each run, on the
 run's own `1_1_yosys_canonicalize.rtlil` with the image's Yosys:
@@ -112,8 +109,7 @@ run's own `1_1_yosys_canonicalize.rtlil` with the image's Yosys:
 
 The `voice_ship` checkpoint also carries all six 2× modules (`osc_2x_saw_bank`,
 `osc_2x_saw_path`, `polyblep_saw_pair`, `osc_substep_pair`, `decimate_2x_tm_sym`,
-`rate_conv_2x`), which binds the 91,386 to the shipping voice and not to the legacy
-one. Transcripts: `evidence/voice_only/hierarchy.txt`.
+`rate_conv_2x`), which identifies the voice selected in that checkpoint. Transcripts: `evidence/voice_only/hierarchy.txt`.
 
 ## 2. Through the pins: the voice alone plays, and the bench knows when it does not
 
@@ -136,91 +132,35 @@ Both start-red controls elaborate and run for their full 4,838 frames; neither i
 a compile failure counted as a catch. Their `make controls` and `make verify`
 entries are part of the deferred change (section 6), so nothing on `main` re-runs them.
 
-## 3. Placement of the voice alone
+## 3. Retained placement evidence (uncontrolled)
 
-**`voice_ship` was not placed, and that is the result.** Its floorplan step ends with
+The legacy arm has a detailed-placement log with zero final violations.
+Its synthesis count and area come from `1_synth.json`. Achieved placement
+utilisation uses the **post-resize standard-cell area** in `3_5_place_dp.json`
+divided by the fixed core area. The requested placer density of 0.78 is a
+separate input. The shipping arm stops at floorplan and has no detailed-placement
+record. Both arms currently return `REFUSED` from `voice_only_fit.py report`.
+[Legacy placement metrics](../pnr/orfs/evidence/voice_only/voice-legacy-afe54f98/3_5_place_dp.json) · [Shipping floorplan metrics](../pnr/orfs/evidence/voice_only/voice-ship-afe54f98/2_1_floorplan.json)
 
-```
-[INFO IFP-0102] Core area:                      1673400.960 um^2
-[INFO IFP-0103] Total instances area:           3321370.528 um^2
-[INFO IFP-0104] Effective utilization:                1.985
-```
+## 4. Retained per-block evidence (uncontrolled)
 
-Standard cells cannot overlap, so 3,321,371 µm² of them cannot lie in a
-1,673,401 µm² core: that is the physical limiting evidence, the same class the
-archived `quarterslot-does-not-fit/` rests on (118.3 %). No placement was attempted
-because there is none to find. `evidence/voice_only/voice_ship-afe54f98/`.
+The `voice_legacy_hier` and `voice_ship_hier` runs used
+`SYNTH_HIERARCHICAL=1`. Their statistics preserve module boundaries and have
+different optimisation opportunities from the flat runs. Block sizing also
+awaits a passing archive control.
+[Legacy synthesis statistics](../pnr/orfs/evidence/voice_only/voice-legacy-hier-afe54f98/synth_stat.txt) · [Shipping synthesis statistics](../pnr/orfs/evidence/voice_only/voice-ship-hier-afe54f98/synth_stat.txt)
 
-**`voice_legacy` was placed in the fixed rectangle.** Synthesis, floorplan,
-global placement, resize and detailed placement all completed on the quarter-slot
-die; `pnr/orfs/voice_only_fit.py report` re-derives the following from the stage
-files and refuses anything but the fixed rectangles:
-
-| stage | instances | area | of the 1,673,401 µm² core | setup WNS @tt |
-|---|---:|---:|---:|---:|
-| synth | 37,187 | 1,132,962 µm² | | |
-| floorplan (die `0 0 1314.88 1317.12`, core `10.64 11.76 1304.24 1305.36`; 1,992 tapcells, 660 endcaps inserted) | 37,187 | 1,132,962 µm² | 67.70 % | +52.40 ns |
-| **place** (density asked 0.78, ended 0.7838 after the routability loop) | **38,283** | **1,120,280 µm²** | **66.95 %** | **+46.93 ns** |
-
-- remaining core area **553,121 µm²** (33.05 % of the core)
-- `detailed_placement`: negotiation legalizer, 38,283 height-1-row cells;
-  `check_placement`'s final counts: 0 cells in wrong regions, 0 row-alignment
-  problems, 0 site-alignment problems, 0 overlaps; `detailedplace__design__violations = 0`;
-  no `[ERROR]` line in any stage log; every stage metrics file records 0 flow errors
-- the count and the area move between the floorplan metrics (37,187 cells,
-  1,132,962 µm²) and the global-placement metrics (38,283, 1,120,280 µm²); the
-  resizer and the detailed placement then leave both unchanged. At detailed
-  placement OpenROAD reports 1,108,633 µm² movable and 11,643 µm² fixed inside the
-  core, and lists 35,631 single-height cells and 2,663 fixed cells (the 1,992
-  tapcells, the 660 endcaps and the I/O buffers)
-
-`evidence/voice_only/voice-legacy-afe54f98/` (`1_synth.json`,
-`2_1_floorplan.{json,log}`, `3_3_place_gp.{json,log}`, `3_4_place_resized.{json,log}`,
-`3_5_place_dp.{json,log}`, `2_3_floorplan_tapcell.log`, `run.json`).
-
-The placement density (0.78, a global-placement target) and the achieved
-utilisation (66.95 %, placed area over core) are different quantities and are
-recorded apart.
-
-## 4. Where the shipping voice's area is
-
-A per-block split needs the hierarchy kept, so these two runs synthesise
-hierarchically (`SYNTH_HIERARCHICAL=1`, `FLOW_VARIANT=voice_legacy_hier` and
-`voice_ship_hier`). They are **not** the fit numbers — keeping module boundaries
-disables cross-boundary optimisation and adds 2 % (legacy) to 11 % (shipping)
-against the flat runs of section 1 — and are compared only with each other.
-
-| block, µm² (cells incl. submodules) | legacy voice | shipping voice |
-|---|---:|---:|
-| `synth_top`, whole | 1,159,996 (37,718) | 3,676,416 (105,644) |
-| `voice_dp`, incl. submodules | 1,089,414 | 3,608,233 (103,800) |
-| `voice_dp`'s own logic (mixer, envelopes, ROMs, VCA, master mix) | 870,105 | 898,921 (29,941) |
-| `ladder_dp_n` | 195,531 | 193,691 |
-| `osc_2x_saw_bank` — 3 × `osc_2x_saw_path` | — | 1,225,257 (39,231) |
-| … each path: `polyblep_saw_pair` 208,990 + `osc_substep_pair` 198,747 (of which `decimate_2x_tm_sym` 192,256) | | |
-| `rate_conv_2x` | — | 1,266,119 (27,838) |
-| `spi_ctl` | 55,337 | 52,937 |
-| `recip_div` | 23,778 | 24,244 |
-| `i2s_tx` | 9,490 | 9,490 |
-
-`evidence/voice_only/*-hier-*/synth_stat.txt`.
-
-What the table measures: the 2× saw bank and the 2× rate converter are 69 % of the
-shipping voice's hierarchical area, and the ladder itself is 5 %. The step from
-the legacy voice is almost entirely combinational: sequential area rises by
-0.20 mm² and combinational area by 1.99 mm² (flat numbers, section 1). *Why* the
-rate converter costs 1.27 mm² was not measured here; no mechanism is claimed.
-
-## 5. Reproducing it, and re-deriving the verdict
+## 5. Reproducing the control and comparison
 
 From the repository root checked out at `afe54f98` (step 4 needs `31d01fc0`; `main`
 does not carry the parameter, section 6), with the image above pulled.
 `run-orfs.sh` reads `rtl-sketch/` and `pnr/orfs/synth_top/config.mk` from the
 checkout it is invoked from, so the tree must be clean and at that revision; each
 evidence `run.json` records the exact command, the image digest, the tool versions
-and the sha256 of every input file.
+and hashes of the collected inputs. The failed control receipt is discussed in section 1.
 
 ```sh
+set -e
 # 1. the control (the archived tree, the archived config, the current launcher)
 git diff --exit-code d1e5068 2c7e3b53 -- rtl-sketch spec/reference/tables
 run=$(mktemp -d)
@@ -264,8 +204,10 @@ python3 rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --inj
 python3 rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --inject VOICE_SILENT --expect-fail
 python3 rtl-sketch/verify_synth_top.py --voice-only --expect-fail
 
-# 5. the verdict, re-derived from the committed stage files
+# 5. From the evidence checkout, check each arm against its sibling replay.
+# With the currently committed replay, both reports exit 2. Run each separately.
 python3 pnr/orfs/voice_only_fit.py report pnr/orfs/evidence/voice_only/voice-legacy-afe54f98
+python3 pnr/orfs/voice_only_fit.py report pnr/orfs/evidence/voice_only/voice-ship-afe54f98
 python3 pnr/orfs/collect_voice_only.py --help      # how the evidence directory was assembled
 ```
 
@@ -302,5 +244,4 @@ them; take the files from it explicitly (or cherry-pick) and re-bind in the same
   synthesis strategy (different ABC script, hierarchical synthesis, a 9-track
   library, allowing `*_1` cells) would give a different number. None of those is
   the flow the archive was made with, so none was run.
-- **One host, one run per arm.** The control passed on this host; the runs are not
-  repeated elsewhere.
+- **One host, one run per arm.** No successful archived replay is available for this batch.

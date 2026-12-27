@@ -1,23 +1,25 @@
 # Voice-only quarter-slot fit — evidence (issue #1049)
 
-Seven ORFS runs on one tree (`afe54f98`), one image, one flow, one host. The write-up
-is `docs/pnr-voice-only.md`; `pnr/orfs/voice_only_fit.py` re-derives the controls and the
-verdict from these files and refuses anything it cannot check.
+**Archived synthesis control: FAILED.** The quarter-slot verdict for both
+voices is **REFUSED**. The six comparison arms at `afe54f98` are uncontrolled.
+A seventh run was collected as the archive replay. Its command and Yosys log
+point to the measurement worktree, and its synthesis metrics match the joined
+legacy arm. [Control comparison and reproduction](../../../../docs/pnr-voice-only.md)
 
 | directory | what it is | stage files kept |
 |---|---|---|
-| `control-replay-d1e5068/` | the archived joined synthesis, replayed from `git archive 2c7e3b53` (same `rtl-sketch/` and ROM trees as `d1e5068`) with the archived `config.mk` and the image below. Matches 59,289 cells / 1,979,380 um2 / 63,319 nets / 9 IOs. | `1_synth.json`, `1_2_yosys.log`, `1_synth.log`, `config.mk` |
+| `control-replay-d1e5068/` | Failed replay. The archive has 59,289 cells, 1,979,380 µm², 63,319 nets and 9 I/Os. This run has 86,224 cells, 2,858,170 µm², 91,003 nets and 11 I/Os. | `1_synth.json`, `1_2_yosys.log`, `1_synth.log`; the accompanying `config.mk` is the intended archive config |
 | `joined-legacy-afe54f98/` | `WITH_DRUMS=1`, no defines: the joined chip with the legacy voice | `1_synth.json`, `1_2_yosys.log`, `synth_stat.txt` |
 | `joined-ship-afe54f98/` | `WITH_DRUMS=1`, `-DVOICE_OSC_2X -DVOICE_FILTER_2X` | same |
 | `voice-legacy-afe54f98/` | `WITH_DRUMS=0`, no defines: synthesised, floorplanned, **placed** in the quarter slot | every stage `.json`, the floorplan, tapcell, global-placement, resize and detailed-placement logs, `synth_stat.txt` |
-| `voice-ship-afe54f98/` | `WITH_DRUMS=0`, shipping defines: synthesised and floorplanned (198.5 % of the core), **not placed** | `1_synth.*`, `2_1_floorplan.*`, `2_3_floorplan_tapcell.log`, `synth_stat.txt` |
+| `voice-ship-afe54f98/` | `WITH_DRUMS=0`, shipping defines: synthesised and floorplanned, **not placed** | `1_synth.*`, `2_1_floorplan.*`, `2_3_floorplan_tapcell.log`, `synth_stat.txt` |
 | `voice-legacy-hier-afe54f98/`, `voice-ship-hier-afe54f98/` | `SYNTH_HIERARCHICAL=1`: the per-block split of the write-up's section 4; **not** fit numbers | `1_synth.json`, `synth_stat.txt` |
 
-In every directory, `run.json` records the command line, its exit status and wall time,
-the image and its digest, the Yosys and OpenROAD versions read inside the image, the
-source commit, and the sha256 of every RTL, config, SDC and tech-map file the run read.
-`config.mk` and `constraint.sdc` are the copies the run used. `MANIFEST.json` lists every
-file with its sha256.
+`run.json` records the ORFS command and its exit status. For the failed replay,
+the declared archive commit, staged input hashes and config describe the
+intended inputs. The original attribution is retained under `rejected_source`
+in its receipt. The Yosys log records the actual tech-map paths.
+`MANIFEST.json` lists the committed files and hashes.
 
 `hierarchy.txt` is the transcript of the structure checks: the four checkpoints ORFS
 synthesised, the sources under both selections and both define sets, and the two

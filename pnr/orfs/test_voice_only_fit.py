@@ -17,7 +17,9 @@ while violating its intent. The answers are the tests:
 """
 from __future__ import annotations
 
+import hashlib
 import json
+from pathlib import Path
 import os
 import shutil
 import subprocess
@@ -27,6 +29,8 @@ import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import blockarea
+import collect_voice_only as collector
 import voice_only_fit as vf  # noqa: E402
 
 ARCHIVED = os.path.join(HERE, "evidence", "synth_top", "quarterslot-does-not-fit", "1_synth.json")
@@ -185,22 +189,127 @@ def test_hierarchy_refuses_sources_without_a_top():
 
 
 # ---------------------------------------------------------------- report ----
-def _evidence_dir():
-    for name in sorted(os.listdir(EVIDENCE)) if os.path.isdir(EVIDENCE) else []:
-        d = os.path.join(EVIDENCE, name)
-        if name.startswith("voice-legacy-") and os.path.exists(os.path.join(d, "3_5_place_dp.json")):
-            return d
-    pytest.skip("no placed voice-only evidence directory is committed")
+EVIDENCE_ROOT = Path(EVIDENCE)
+REPLAY = EVIDENCE_ROOT / "control-replay-d1e5068"
+LEGACY = EVIDENCE_ROOT / "voice-legacy-afe54f98"
+SHIP = EVIDENCE_ROOT / "voice-ship-afe54f98"
+
+
+def _cli(*args):
+    return subprocess.run([sys.executable, Path(HERE) / "voice_only_fit.py", *args],
+                          capture_output=True, text=True)
+
+
+def test_published_archive_control_matches_the_committed_files():
+    result = _cli("control", ARCHIVED, REPLAY / "1_synth.json")
+    assert result.returncode in (0, 1), result.stdout + result.stderr
+    status = {0: "PASSED", 1: "FAILED"}[result.returncode]
+    headline = f"**Archived synthesis control: {status}.**"
+    for page in (Path(vf.ROOT) / "docs/pnr-voice-only.md", EVIDENCE_ROOT / "README.md"):
+        assert headline in page.read_text(), (page, result.stdout)
+
+
+@pytest.mark.parametrize("selection", [LEGACY, SHIP])
+def test_committed_report_withholds_fit_for_failed_replay(selection):
+    assert (selection / "1_synth.json").is_file()
+    result = _cli("report", selection)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "CONTROL FAILED" in result.stdout and "REFUSED" in result.stdout
+    assert "FITS AT PLACEMENT" not in result.stdout and "place_stdcell_area_um2" not in result.stdout
 
 
 def _copy_evidence(tmp_path):
-    src = _evidence_dir()
-    dst = tmp_path / "ev"
-    shutil.copytree(src, dst)
-    return str(dst)
+    # A synthetic matching replay exercises the downstream stage checks. Only
+    # the tests above use the shipped control to decide what can be published.
+    replay = tmp_path / REPLAY.name
+    shutil.copytree(REPLAY, replay)
+    metrics = replay / "1_synth.json"
+    shutil.copyfile(ARCHIVED, metrics)
+    run_file = replay / "run.json"
+    meta = dict(image=json.loads((LEGACY / "run.json").read_text())["image"],
+                flow_variant="archived", state="PASS", exit_code=0, files_sha256={})
+    tree = tmp_path / "staged"
+    work = tmp_path / "control-work"
+    meta.update(source_commit="2c7e3b53eea082d12c1b7801555759e283ba8537",
+                source_tree=f"git archive of the commit, staged at {tree}",
+                command=f"env ORFS_WORK={work} {tree}/pnr/orfs/run-orfs.sh synth_top FLOW_VARIANT=archived synth")
+    log = replay / "1_2_yosys.log"
+    log.write_text(f"Extracting clock period from SDC file: {work}/results/gf180/synth_top/archived/clock_period.txt\n"
+                   + "".join(f"7.1. Executing Verilog-2005 frontend: {tree}/pnr/orfs/gf180_7t/{name}\n"
+                             for name in ("cells_adders.v", "cells_latch.v")))
+    for file in (log, metrics):
+        meta["files_sha256"][file.name] = hashlib.sha256(file.read_bytes()).hexdigest()
+    run_file.write_text(json.dumps(meta))
+    dst = tmp_path / LEGACY.name
+    shutil.copytree(LEGACY, dst)
+    return dst
 
 
-def test_report_passes_the_committed_placement(tmp_path):
+def test_report_rejects_joined_metrics_beside_a_clean_placement(tmp_path):
+    selection = _copy_evidence(tmp_path)
+    joined = EVIDENCE_ROOT / "joined-legacy-afe54f98" / "1_synth.json"
+    shutil.copyfile(joined, tmp_path / REPLAY.name / "1_synth.json")
+    result = _cli("report", selection)
+    assert result.returncode == 2 and "CONTROL FAILED" in result.stdout
+    assert "stdcell_count: archived 59289, replay 86224" in result.stdout
+    assert "place_stdcell_area_um2" not in result.stdout
+
+
+def test_collector_refuses_wrong_tree_before_replacing_existing_evidence(tmp_path, monkeypatch):
+    # Collection only probes Docker for metadata. Keep the red control runnable
+    # on hosts without it and git checkouts with only the tip available.
+    (tmp_path / "docker").symlink_to(shutil.which("true"))
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    tree = tmp_path / "staged"
+    tree.mkdir()
+    batch = tmp_path / "batch.json"
+    historic = json.loads((REPLAY / "run.json").read_text())
+    batch.write_text(json.dumps([dict(cmd=historic["command"], rc=0, state="PASS")]))
+    destination = tmp_path / "evidence"
+    destination.mkdir()
+    prior = destination / "previous.txt"
+    prior.write_text("previous collection")
+    args = ["--out", str(destination), "--run", f"replay={REPLAY}:1_synth.json",
+            "--variant", "replay=archived", "--source", f"replay=HEAD:{tree}",
+            "--batch", str(batch)]
+    rc, output = _captured(collector.main, args)
+    assert rc == 2 and "staged launcher" in output, output
+    assert prior.read_text() == "previous collection"
+
+
+def test_matching_metrics_cannot_certify_a_wrong_tree(tmp_path):
+    selection = _copy_evidence(tmp_path)
+    replay = tmp_path / REPLAY.name
+    # Original wrong-tree Yosys log and a matching checksum in the receipt.
+    log = replay / "1_2_yosys.log"
+    shutil.copyfile(REPLAY / log.name, log)
+    meta_file = replay / "run.json"
+    meta = json.loads(meta_file.read_text())
+    meta["files_sha256"][log.name] = hashlib.sha256(log.read_bytes()).hexdigest()
+    meta_file.write_text(json.dumps(meta))
+    result = _cli("report", selection)
+    assert result.returncode == 2 and "staged" in result.stdout, result.stdout
+    assert "FITS AT PLACEMENT" not in result.stdout
+
+
+def test_shipping_arm_has_no_detailed_placement_even_with_a_matching_control(tmp_path):
+    _copy_evidence(tmp_path)
+    selection = tmp_path / SHIP.name
+    shutil.copytree(SHIP, selection)
+    result = _cli("report", selection)
+    assert result.returncode == 2 and "lacks 3_5_place_dp.json" in result.stdout
+
+
+@pytest.mark.parametrize("instance", ["u_drums.mix_q", "u_drums.src.env_q",
+                                      "u_drums.bank.y", "u_dregs.ready"])
+def test_blockarea_groups_drum_registers_with_and_without_generate_scope(instance):
+    expected = blockarea.hier_bucket(instance)
+    assert expected.split()[0] == instance.rsplit(".", 1)[0]
+    scoped = "g_drums." + instance
+    assert blockarea.hier_bucket(scoped) == blockarea.bucket(scoped, "DFF") == expected
+
+
+def test_committed_legacy_placement_stages_with_a_matching_control(tmp_path):
     d = _copy_evidence(tmp_path)
     buf = __import__("io").StringIO()
     rc = vf.report(d, out=buf)
@@ -208,6 +317,8 @@ def test_report_passes_the_committed_placement(tmp_path):
     assert rc == 0 and "FITS AT PLACEMENT" in out
     res = json.loads(out[:out.index("}\n") + 2])
     assert res["verdict"] == "fits_at_placement" and res["detailedplace_violations"] == 0
+    assert (res["synth_stdcell_count"], res["place_stdcell_count"]) == (37187, 38283)
+    assert res["place_stdcell_area_um2"] == 1120280
     assert abs(res["achieved_core_utilization"] - res["place_stdcell_area_um2"] / vf.CORE_AREA) < 1e-6
     assert abs(res["remaining_core_area_um2"] - (vf.CORE_AREA - res["place_stdcell_area_um2"])) < 0.1
     assert res["die_um"] == list(vf.DIE) and res["core_um"] == list(vf.CORE)

@@ -25,6 +25,7 @@ def lef_areas(path):
     return area
 
 # (regex on the instance name, bucket).  Order matters; first match wins.
+DRUMS = r"^(?:g_drums\.)?u_drums"
 BUCKETS = [
     (r"^u_voice\.u_ladder\b",        "u_voice.u_ladder  (ladder_dp_n, NCH=2)"),
     (r"^u_voice\.u_div\b",           "u_voice.u_div     (recip_div)"),
@@ -34,12 +35,12 @@ BUCKETS = [
     # The #1049 evidence was synthesised with the drum instances under a `g_drums` generate
     # block (WITH_DRUMS, docs/pnr-voice-only.md section 6), so it names them
     # `g_drums.u_drums...`; the scope is optional so unscoped trees bucket the same.
-    (r"^(?:g_drums\.)?u_drums\.src\b",   "u_drums.src       (drum_dp: envelopes, paths, LFSR)"),
-    (r"^(?:g_drums\.)?u_drums\.bank\b",  "u_drums.bank      (modal_dp resonator bank)"),
+    (DRUMS + r"\.src\b",   "u_drums.src       (drum_dp: envelopes, paths, LFSR)"),
+    (DRUMS + r"\.bank\b",  "u_drums.bank      (modal_dp resonator bank)"),
     (r"^(?:g_drums\.)?u_dregs\b",         "u_dregs           (drum_regs control register file)"),
     # 2a88c35 and earlier -- the placeholder drum section, whose bank was modal_dp_rom.
     (r"^u_drums\.u_modal\b",         "u_drums.u_modal   (modal_dp_rom, 8 presets)"),
-    (r"^u_drums\b",                  "u_drums           (drum section)"),
+    (DRUMS + r"\b",                  "u_drums           (drum section)"),
     (r"^u_spi\b",                    "u_spi             (spi_ctl)"),
     (r"^u_i2s\b",                    "u_i2s             (i2s_tx)"),
 ]

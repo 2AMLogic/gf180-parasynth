@@ -24,7 +24,9 @@ hierarchy  What the design contains, read from the elaborated cells and not
           instances and nothing else. A control that rejects the wrong cells,
           or rejects for another reason, is not a control.
 
-report    The placement verdict from a run's own stage files (an evidence
+report    First qualify this batch's sibling control-replay-d1e5068 against the
+          archive and its recorded source paths. Only then read placement from
+          the run's own stage files (an evidence
           directory in the layout of pnr/orfs/evidence/voice_only/). It
           re-derives every number it prints: rectangles from the floorplan
           log, utilisation from the placed area over the fixed core, headroom
@@ -37,9 +39,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
+
+if __package__:
+    from .collect_voice_only import IMAGE, check_staged_run, sha256
+else:
+    from collect_voice_only import IMAGE, check_staged_run, sha256
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -53,6 +61,9 @@ CORE_AREA = (CORE[2] - CORE[0]) * (CORE[3] - CORE[1])    # 1,673,401 um2
 
 # The archived synthesis of the joined chip at d1e5068, at its published precision.
 ARCHIVED = dict(stdcell_count=59289, stdcell_area_um2=1979380.0, nets=63319, io=9)
+ARCHIVE_FILE = Path(HERE) / "evidence/synth_top/quarterslot-does-not-fit/1_synth.json"
+# This commit contains the archived config and the same RTL and ROMs as d1e5068.
+ARCHIVE_SOURCE = "2c7e3b53eea082d12c1b7801555759e283ba8537"
 METRIC = {"stdcell_count": "synth__design__instance__count__stdcell",
           "stdcell_area_um2": "synth__design__instance__area__stdcell",
           "nets": "synth__design__nets", "io": "synth__design__io"}
@@ -92,27 +103,33 @@ def _eq(a, b, tol) -> bool:
 
 
 # ---------------------------------------------------------------- control ----
-def control(archived_path: str, replay_path: str) -> int:
+def control(archived_path: str, replay_path: str, *, quiet_match=False) -> int:
     """0: the replay is the archive, at published precision. 1: it is not. 2: no verdict."""
     try:
         archived = json.load(open(archived_path))
         replay = json.load(open(replay_path))
     except (OSError, ValueError) as exc:
         return refuse(f"control metrics unreadable: {exc}")
-    if replay.get("synth__flow__errors__count", 0):
-        return refuse(f"the replay reported {replay['synth__flow__errors__count']} flow error(s)")
+    if not isinstance(archived, dict) or not isinstance(replay, dict):
+        return refuse("control metrics must be JSON objects")
     for name, key in METRIC.items():
         if key not in archived or key not in replay:
             return refuse(f"metric {key} is missing from one of the two files")
+        if any(type(row[key]) not in (int, float) for row in (archived, replay)):
+            return refuse(f"metric {key} must be a number in both files")
         if not _eq(archived[key], ARCHIVED[name], TOL[name]):
             return refuse(f"the archived file's {name} is {archived[key]}, not the published "
                           f"{ARCHIVED[name]}: it is not the archive this control is for")
+    if replay.get("synth__flow__errors__count") != 0:
+        return refuse(f"the replay needs a zero flow error count, got {replay.get('synth__flow__errors__count')}")
     bad = [f"{name}: archived {archived[key]}, replay {replay[key]}"
            for name, key in METRIC.items() if not _eq(archived[key], replay[key], TOL[name])]
     if bad:
         print("voice_only_fit: CONTROL FAILED -- " + "; ".join(bad)
               + " -- the instrument did not reproduce the archive; no voice area from it may be quoted")
         return 1
+    if quiet_match:
+        return 0
     print(f"voice_only_fit: control PASSED -- the replay matches the archived synthesis at the "
           f"published precision: {int(replay[METRIC['stdcell_count']]):,} standard cells, "
           f"{int(replay[METRIC['stdcell_area_um2']]):,} um2, {replay[METRIC['nets']]:,} nets, "
@@ -252,10 +269,35 @@ def _rects_from_log(path: str) -> dict:
 
 
 def report(evidence_dir: str, out=None) -> int:
+    """Return a placement verdict only after this batch reproduces the archive."""
+    run_dir = Path(evidence_dir)
+    replay = run_dir.parent / "control-replay-d1e5068"
+    metrics = replay / "1_synth.json"
+    if control(ARCHIVE_FILE, metrics, quiet_match=True) != 0:
+        return refuse("the archived synthesis control did not pass; voice fit is uncontrolled")
+
+    # Matching the four numbers also holds if someone copies the archive. Tie
+    # the replay to a successful run, its inputs as seen by Yosys, and this flow.
+    try:
+        meta = json.loads((replay / "run.json").read_text())
+        measured = json.loads((run_dir / "run.json").read_text())
+        if meta["state"] != "PASS" or meta["exit_code"] != 0 or meta["source_commit"] != ARCHIVE_SOURCE:
+            raise ValueError("missing successful run of the archived source")
+        if meta["image"] != IMAGE or measured["image"] != IMAGE:
+            raise ValueError("the replay and voice run must use the pinned ORFS image")
+        log = replay / "1_2_yosys.log"
+        for file in (metrics, log):
+            if sha256(file) != meta["files_sha256"][file.name]:
+                raise ValueError(f"{file.name} differs from the replay receipt")
+        prefix = "git archive of the commit, staged at "
+        source = meta["source_tree"]
+        if not isinstance(source, str) or not source.startswith(prefix):
+            raise ValueError("the receipt does not identify a staged archive")
+        check_staged_run(source[len(prefix):], meta["flow_variant"], meta["command"], log)
+    except (KeyError, OSError, TypeError, ValueError) as exc:
+        return refuse(f"archive replay provenance: {exc}")
+
     out = out or sys.stdout
-    """0: legal detailed placement in the quarter slot (numbers printed). 1: does not fit.
-    2: REFUSED. `does not fit` is returned only for a floorplan that completed with the
-    cells larger than the core; anything that failed on the way is a refusal."""
     def load(name):
         p = os.path.join(evidence_dir, name)
         if not os.path.exists(p):
