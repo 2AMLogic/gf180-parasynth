@@ -56,8 +56,10 @@ import hashlib
 import importlib.metadata
 import json
 import math
+import os
 import pathlib
 import sys
+import tempfile
 
 # numpy, audio_measure, dsp and refprofile are render-only: they are imported
 # inside the functions that use them so `--help` and `--list` (the fleet-worker
@@ -354,22 +356,27 @@ def _list_cases(suite: dict) -> int:
     return OK
 
 
-def _conflicting_case_file(path: pathlib.Path, out_dir: pathlib.Path, suite: dict) -> pathlib.Path | None:
-    """Identify a case file the run record would use, including before it exists."""
+def _run_record_problem(path: pathlib.Path, out_dir: pathlib.Path, suite: dict) -> str | None:
+    """Why --json cannot take the run record, judged before anything exists."""
     try:
         destination = path.resolve(strict=True)
         exists = True
     except FileNotFoundError:
         destination = path.resolve()
         exists = False
-    names = {path.name.casefold(), destination.name.casefold()}
+    if exists and not destination.is_file():
+        return "is not a regular file"
+    # casefold: reserve these paths on case-insensitive volumes as well.
+    out = out_dir.resolve()
+    if str(destination).casefold() in {str(d).casefold() for d in (out, *out.parents)}:
+        return "takes a path reserved for the --out directory"
+    names = {p.name.casefold() for p in (path, destination, *destination.parents)}
     for case in suite["cases"]:
         for artifact in _case_paths(out_dir, case["case_id"]):
-            # --json can name an earlier render even after --out changes. Reserve
-            # the case filenames on case-insensitive volumes as well.
+            # --json can name an earlier render even after --out changes.
             if (artifact.name.casefold() in names or destination == artifact.resolve()
                     or (exists and artifact.exists() and destination.samefile(artifact))):
-                return artifact
+                return f"conflicts with the case file {artifact.name}"
     return None
 
 
@@ -401,12 +408,12 @@ def main(argv=None) -> int:
     out_dir = ROOT / args.out
     if args.json:
         try:
-            conflict = _conflicting_case_file(pathlib.Path(args.json), out_dir, suite)
+            problem = _run_record_problem(pathlib.Path(args.json), out_dir, suite)
         except (OSError, RuntimeError) as why:  # pathlib < 3.13 uses RuntimeError for symlink loops
             print(f"REFUSED  cannot resolve --json {args.json}: {why}")
             return REFUSED
-        if conflict:
-            print(f"REFUSED  --json {args.json} conflicts with the case file {conflict.name}; "
+        if problem:
+            print(f"REFUSED  --json {args.json} {problem}; "
                   "choose a separate run record such as run.json")
             return REFUSED
 
@@ -465,9 +472,14 @@ def main(argv=None) -> int:
 def _write_run_record(run: dict, json_path: str | None) -> None:
     if not json_path:
         return
-    p = pathlib.Path(json_path)
+    p = pathlib.Path(json_path).resolve()
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(run, indent=1) + "\n")
+    # Replace the name, never truncate in place: the old file may also be a
+    # hard link to an accepted case file in some other directory.
+    with tempfile.TemporaryDirectory(dir=p.parent) as tmp:
+        staged = pathlib.Path(tmp) / "run.json"
+        staged.write_text(json.dumps(run, indent=1) + "\n")
+        os.replace(staged, p)
 
 
 if __name__ == "__main__":

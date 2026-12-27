@@ -357,6 +357,46 @@ def test_retry_refuses_a_run_record_that_names_an_accepted_case_file(
     assert len(rigs) == 1  # only the accepted run opened a rig
 
 
+@pytest.mark.parametrize("accepted_file", ["M1B-miniv4-manifest.json", "M1B-miniv4-raw.wav"])
+def test_failed_retry_elsewhere_keeps_a_case_file_hard_linked_as_the_run_record(
+        monkeypatch, capsys, tmp_path, rig_ready, accepted_file):
+    """The preflight cannot find every other name of an existing file, so the
+    writer must replace the --json name rather than write through it."""
+    out = tmp_path / "renders"
+    args = ["--render", "M1B", "--licence-established", GOOD_LICENCE]
+    assert rv.main([*args, "--out", str(out)]) == rv.OK
+    before = {p.name: p.read_bytes() for p in case_files(out)}
+    record = tmp_path / "run.json"
+    record.hardlink_to(out / accepted_file)
+
+    monkeypatch.setattr(FakeRig, "clicks", 4)
+    code = rv.main([*args, "--out", str(tmp_path / "new-renders"), "--json", str(record)])
+    assert code == rv.FAIL, capsys.readouterr().out
+    assert {p.name: p.read_bytes() for p in case_files(out)} == before
+    assert json.loads(record.read_text())["outcome"] == "FAIL"
+
+
+@pytest.mark.parametrize("clicks", [0, 4])
+@pytest.mark.parametrize(("record", "out_name", "make_dir"), [
+    ("records", "renders", True),                     # an existing directory
+    ("renders", "renders", False),                    # the fresh --out itself
+    ("Renders", "renders", False),                    # ... on a case-blind volume
+    ("parent", "parent/renders", False),              # an ancestor of --out
+    ("renders/M1B-miniv4-raw.wav/run.json", "renders", False),  # under a case file
+])
+def test_unusable_run_record_path_refuses_before_opening_the_rig(
+        monkeypatch, capsys, tmp_path, rigs, record, out_name, make_dir, clicks):
+    monkeypatch.setattr(FakeRig, "clicks", clicks)
+    if make_dir:
+        (tmp_path / record).mkdir()
+    code = rv.main(["--render", "M1B", "--licence-established", GOOD_LICENCE,
+                    "--out", str(tmp_path / out_name), "--json", str(tmp_path / record)])
+    assert code == rv.REFUSED
+    assert "--json" in capsys.readouterr().out
+    assert rigs == []
+    assert [p.name for p in tmp_path.iterdir()] == ([record] if make_dir else [])
+
+
 @pytest.mark.parametrize("filename", ["M1B-miniv4-manifest.json", "m1b-miniv4-manifest.json"])
 def test_run_record_cannot_take_a_case_path_before_its_first_render(tmp_path, rigs, filename):
     out = tmp_path / "renders"
