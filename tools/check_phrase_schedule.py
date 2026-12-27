@@ -38,10 +38,11 @@ status is 1, which is FAIL's. FAIL is exit 1, PASS exit 0.
 from __future__ import annotations
 
 import argparse
-import glob
 import json
 import math
 import pathlib
+
+import refusal
 
 SEC_V = 0
 A_GATE_ON, A_GATE_OFF = 0x20, 0x21
@@ -50,7 +51,7 @@ WIRE_D = 1                    # contract 13: period f + 1 carries frame f's samp
 TOLERANCE_FRAMES = 0          # see the module docstring; not a tuning dial
 
 
-class Refused(Exception):
+class Refused(refusal.Refused):
     """The inputs cannot carry a verdict."""
 
 
@@ -150,20 +151,21 @@ def targets(manifest: dict) -> list[dict]:
 
 
 def read_log(outdir: pathlib.Path) -> list[list[int]]:
-    files = sorted(glob.glob(str(pathlib.Path(outdir) / "top_wrs_*.txt")))
+    files = list(pathlib.Path(outdir).glob("top_wrs_*.txt"))
     if len(files) != 1:
         raise Refused(f"expected one write log in {outdir}, found {len(files)}")
     rows = []
-    for n, line in enumerate(open(files[0]), 1):
-        if not line.strip():
-            continue
-        parts = line.split()
-        if len(parts) != 6:
-            raise Refused(f"write log line {n} has {len(parts)} fields, not 6")
-        try:
-            rows.append([int(p) for p in parts])
-        except ValueError as exc:
-            raise Refused(f"write log line {n} is not integers: {line.strip()!r}") from exc
+    with files[0].open() as log:
+        for n, line in enumerate(log, 1):
+            if not line.strip():
+                continue
+            parts = line.split()
+            if len(parts) != 6:
+                raise Refused(f"write log line {n} has {len(parts)} fields, not 6")
+            try:
+                rows.append([int(p) for p in parts])
+            except ValueError as exc:
+                raise Refused(f"write log line {n} is not integers: {line.strip()!r}") from exc
     if not rows:
         raise Refused("write log is empty")
     for n, r in enumerate(rows):
@@ -217,7 +219,7 @@ def main(argv=None) -> int:
     ap.add_argument("runs", nargs="+", help="label=outdir (the directory holding top_wrs_*.txt)")
     ap.add_argument("--out", type=pathlib.Path, default=None)
     a = ap.parse_args(argv)
-    res, status = {}, 0
+    results = []
     try:
         tgt = targets(json.loads(a.manifest.read_text()))
         for spec in a.runs:
@@ -225,16 +227,12 @@ def main(argv=None) -> int:
                 raise Refused(f"run {spec!r} is not label=outdir")
             label, d = spec.split("=", 1)
             r = judge(tgt, read_log(pathlib.Path(d)))
-            res[label] = r
-            print(f"{label}: {r['verdict']} -- GATE_ON offsets {r['gate_on_offset_frames']}, "
-                  f"GATE_OFF offsets {r['gate_off_offset_frames']} frames against the manifest "
-                  f"(lead-in {r['lead_in_frames']:+d}, drift {r['gate_on_drift_frames']}, "
-                  f"gate length error {r['gate_length_error_frames']}; permitted "
-                  f"{TOLERANCE_FRAMES})")
-            for v in r["violations"]:
-                print(f"  {label}: {v}")
-            if r["verdict"] != "PASS":
-                status = 1
+            results.append((label, r))
+        if a.out:
+            try:
+                a.out.write_text(json.dumps(dict(results), indent=1) + "\n")
+            except OSError as exc:
+                raise Refused(f"cannot write schedule receipt {a.out}: {exc}") from exc
     except (Refused, OSError, json.JSONDecodeError) as exc:
         print(f"REFUSED: {exc}")
         return 2
@@ -244,9 +242,15 @@ def main(argv=None) -> int:
         # verdict the inputs never earned. The type and message are kept.
         print(f"REFUSED: checker error, not a verdict: {type(exc).__name__}: {exc}")
         return 2
-    if a.out:
-        a.out.write_text(json.dumps(res, indent=1) + "\n")
-    return status
+    for label, r in results:
+        print(f"{label}: {r['verdict']} -- GATE_ON offsets {r['gate_on_offset_frames']}, "
+              f"GATE_OFF offsets {r['gate_off_offset_frames']} frames against the manifest "
+              f"(lead-in {r['lead_in_frames']:+d}, drift {r['gate_on_drift_frames']}, "
+              f"gate length error {r['gate_length_error_frames']}; permitted "
+              f"{TOLERANCE_FRAMES})")
+        for v in r["violations"]:
+            print(f"  {label}: {v}")
+    return int(any(r["verdict"] != "PASS" for _, r in results))
 
 
 if __name__ == "__main__":

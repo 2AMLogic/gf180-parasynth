@@ -691,11 +691,28 @@ def m5a_script(manifest_path: str, *, smoke: bool = False,
         raise ValueError(f"M5A reference audio is missing: {ref_audio}")
     if hashlib.sha256(open(ref_audio, "rb").read()).hexdigest() != audio.get("sha256"):
         raise ValueError("M5A reference WAV hash does not match its manifest")
-    if not (4.0 <= manifest["timeline"]["phrase_s"] <= 8.0):
+    # Smoke and full phrases both use the reference envelope. Only the full
+    # phrase schedules the reference events.
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import check_phrase_schedule as cps
+    try:
+        timeline = cps._object(manifest.get("timeline"), "manifest timeline")
+        segments = cps._list(timeline, "segments", "manifest timeline")
+        first_segment = cps._object(segments[0], "segment 0")
+        measurements = cps._list(first_segment, "measurements", "segment 0")
+        first = cps._object(measurements[0], "segment 0 measurement 0")
+        env = cps._object(first.get("envelope"), "segment 0 measurement 0 envelope")
+        phrase_s = cps._seconds(timeline, "phrase_s", "manifest timeline")
+        if not smoke:
+            cps.targets(manifest)
+            for k, segment in enumerate(segments):
+                cps._seconds(segment, "duration_s", f"segment {k}")
+            cps._seconds(timeline, "audio_duration_s", "manifest timeline")
+    except cps.Refused as exc:
+        raise ValueError(f"M5A manifest timing map refused: {exc}") from exc
+    if not 4.0 <= phrase_s <= 8.0:
         raise ValueError("M5A phrase is outside its declared 4–8 s interval")
 
-    first_measurement = manifest["timeline"]["segments"][0]["measurements"][0]
-    env = first_measurement["envelope"]
     cutoff_measurement = manifest["patch"]["cutoff_measurement"]
     if (int(cutoff_measurement["block_size_samples"]) != int(manifest["host"]["block_size_samples"])
             or int(cutoff_measurement["repeat_count"]) < 3
@@ -777,23 +794,9 @@ def m5a_script(manifest_path: str, *, smoke: bool = False,
             offsets.append(cursor)
             cursor += round((float(segment["duration_s"]) + segment_silence_s) * 48000)
     else:
-        # Validate the timing map with the SAME schema the schedule check
-        # uses, before any of it becomes a frame: an `offset_samples` of
-        # 657556.9 must not be truncated into a phrase, and a missing or
-        # non-finite event field must be a contextual ValueError (what every
-        # caller turns into REFUSED), not a KeyError (PR #647 review).
-        sys.path.insert(0, os.path.join(ROOT, "tools"))
-        import check_phrase_schedule as cps
-        try:
-            cps.targets(manifest)
-            for k, segment in enumerate(manifest["timeline"]["segments"]):
-                cps._seconds(segment, "duration_s", f"segment {k}")
-            cps._seconds(manifest["timeline"], "audio_duration_s", "manifest timeline")
-        except cps.Refused as exc:
-            raise ValueError(f"M5A manifest timing map refused: {exc}") from exc
-        timeline_segments = manifest["timeline"]["segments"]
-        segment_silence_s = float(manifest["timeline"]["segment_silence_s"])
-        final_audio_s = float(manifest["timeline"]["audio_duration_s"])
+        timeline_segments = segments
+        segment_silence_s = float(timeline["segment_silence_s"])
+        final_audio_s = float(timeline["audio_duration_s"])
         # THE SCORER'S timing map (tools/mono_m5a_score.py cuts its windows
         # here), not duration + silence: the reference was trimmed by its host
         # latency, so each segment is 44 samples shorter than its duration.

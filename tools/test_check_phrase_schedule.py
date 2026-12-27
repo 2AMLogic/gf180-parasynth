@@ -18,6 +18,7 @@ import copy
 import json
 import os
 import pathlib
+import shutil
 import sys
 
 import pytest
@@ -26,6 +27,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 import check_phrase_schedule as cps                                   # noqa: E402
+import refusal
 
 M5A = ROOT / "docs/scorecard/mono-m5a-miniv3/manifest.json"
 M5B = ROOT / "docs/scorecard/mono-m5b-miniv3/manifest.json"
@@ -439,6 +441,33 @@ def test_the_real_rtl_legacy_control_is_rejected_at_the_predicted_offsets():
     assert res["lead_in_frames"] == 55
     assert res["gate_length_error_frames"] == [-2, -2, -2, -2]
     assert cps.main(["--manifest", str(M5A), f"run={d}"]) == 1
+
+
+def test_run_directory_is_literal_even_when_a_passing_sibling_matches(tmp_path):
+    legacy = tmp_path / "take[1]"
+    absolute = tmp_path / "take1"
+    for dest, source in [(legacy, "m5a-legacy-relative"), (absolute, "m5a-absolute")]:
+        dest.mkdir()
+        shutil.copy(next((RECEIPTS / source).glob("top_wrs_*.txt")), dest)
+
+    out = tmp_path / "receipt.json"
+    assert cps.main(["--manifest", str(M5A), f"legacy={legacy}", "--out", str(out)]) == 1
+    result = json.loads(out.read_text())["legacy"]
+    assert result["gate_on_offset_frames"] == [55, 50, 91, 86]
+    assert result["gate_off_offset_frames"] == [53, 48, 89, 84]
+
+
+def test_unwritable_receipt_refuses_without_announcing_a_verdict(tmp_path, capsys):
+    args = ["--manifest", str(M5A), f"absolute={RECEIPTS / 'm5a-absolute'}"]
+    assert cps.main([*args, "--out", str(tmp_path)]) == 2  # a directory cannot be written as a file
+    diagnostic = capsys.readouterr().out
+    assert "REFUSED" in diagnostic and str(tmp_path) in diagnostic
+    assert "PASS" not in diagnostic
+
+
+def test_timing_map_refusal_reaches_the_shared_handler():
+    with pytest.raises(refusal.Refused, match="timeline"):
+        cps.targets({})
 
 
 def test_the_two_simulators_wrote_the_same_smoke_log():

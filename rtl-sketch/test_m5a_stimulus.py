@@ -244,6 +244,21 @@ def test_a_malformed_timing_map_is_refused_before_a_phrase_is_built(tmp_path, sc
         top.m5a_script(str(path), schedule=schedule)
 
 
+@pytest.mark.parametrize("option", ["--m5a", "--m5a-smoke"])
+@pytest.mark.parametrize("field", ["segments", "measurements"])
+def test_verifier_refuses_empty_calibration_input(tmp_path, capsys, field, option):
+    path, manifest = _held_out(tmp_path, [])
+    timeline = manifest["timeline"]
+    parent = timeline if field == "segments" else timeline["segments"][0]
+    parent[field] = []
+    path.write_text(json.dumps(manifest))
+
+    assert top.main([option, "--osc2x", "--m5a-manifest", str(path),
+                     "--outdir", str(tmp_path)]) == 2
+    diagnostic = capsys.readouterr().out
+    assert "REFUSED" in diagnostic and field in diagnostic
+
+
 def test_smoke_schedule_lands_on_its_own_map():
     w, tail, rep = top.m5a_script(str(MANIFEST), smoke=True)
     frames = link.landing_frames([c[0] for c in w])
