@@ -34,6 +34,11 @@ MEASUREMENT_SOURCES = (
     "rtl-sketch/osc_substep_pair.v",
 )
 
+SCHEDULE_RECORD = re.compile(
+    r"verify_synth_top: (M5[AB]) absolute schedule verified for manifest sha256 "
+    r"([0-9a-f]{64}) and WAV sha256 ([0-9a-f]{64})"
+)
+
 
 def _candidate_factory(*, pulse_2x=False):
     cfg = {**vf.LADDER_CFG, "oversample": 2}
@@ -68,7 +73,8 @@ def validate_integration_report(report_text: str, wav_sha256: str, *,
     controls = {"pulse_shape": match.group(1), "saw_cutoff_hz": int(match.group(4)),
                 "saw_volume_correction_db": float(match.group(5)),
                 "simulator": simulator}
-    define_line = next((line for line in report_text.splitlines()
+    lines = report_text.splitlines()
+    define_line = next((line for line in lines
                         if "compile defines:" in line), "")
     if "VOICE_FILTER_2X" not in define_line:
         raise ValueError("report omits VOICE_FILTER_2X, needed to identify effective pulse duty")
@@ -93,9 +99,7 @@ def validate_integration_report(report_text: str, wav_sha256: str, *,
     if (saw_volume_correction_db is not None
             and abs(controls["saw_volume_correction_db"] - saw_volume_correction_db) > 0.00001):
         raise ValueError("report has a different saw volume correction")
-    schedule = re.findall(
-        r"^verify_synth_top: (M5[AB]) absolute schedule verified for manifest sha256 "
-        r"([0-9a-f]{64}) and WAV sha256 ([0-9a-f]{64})$", report_text, re.MULTILINE)
+    schedule = [record.groups() for line in lines if (record := SCHEDULE_RECORD.fullmatch(line))]
     if len(schedule) != 1 or schedule[0][0] != case_id:
         raise ValueError(f"report lacks a verified absolute {case_id} schedule from a single run")
     _, manifest_sha256, schedule_wav_sha256 = schedule[0]

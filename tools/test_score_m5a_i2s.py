@@ -216,6 +216,29 @@ def test_main_refuses_the_archived_wav_and_its_actual_transcript(tmp_path, monke
     assert not out.exists()
 
 
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["LF", "CRLF"])
+def test_scorer_accepts_logical_lines_and_hashes_the_original_transcript(tmp_path, newline):
+    wav = scorer.m5a.MANIFEST.parent / "saw-cutoff-20khz-i2s.wav"
+    reference_sha = json.loads(scorer.m5a.MANIFEST.read_text())["audio"]["sha256"]
+    text = _report().replace(_HASH, hashlib.sha256(wav.read_bytes()).hexdigest())
+    text += f"\nverify_synth_top: reference sha256 {reference_sha}\n"
+    payload = text.encode().replace(b"\n", newline)
+    report = tmp_path / "report.txt"
+    report.write_bytes(payload)
+    out = tmp_path / "score.json"
+    builds = scorer.ROOT / "build"
+    builds.mkdir(exist_ok=True)
+    with TemporaryDirectory(dir=builds) as output_dir:
+        audio = pathlib.Path(output_dir) / "scored.wav"
+        assert scorer.main(["--wav", str(wav), "--verification", str(report),
+                            "--out", str(out), "--audio", str(audio)]) == 0
+
+    record = json.loads(out.read_text())
+    digest = hashlib.sha256(payload).hexdigest()
+    assert record["diagnostics"]["spi_i2s_report_sha256"] == digest
+    assert record["provenance"]["inputs"]["verification:SPI-I2S"] == "sha256:" + digest
+
+
 @pytest.mark.parametrize("replace", [False, True], ids=["clean", "replaced"])
 def test_verifier_does_not_attest_a_wav_replaced_after_publish(tmp_path, monkeypatch, capsys, replace):
     import builtins
@@ -329,6 +352,7 @@ def test_scorer_binds_the_bytes_it_measures_and_publishes(
      "schedule is bound to a different timing manifest"),
     (lambda record: record.replace("M5A", "M5B"), "lacks a verified absolute M5A schedule"),
     (lambda record: record + "\n" + record, "lacks a verified absolute M5A schedule"),
+    (lambda record: record + "\r\n" + record, "lacks a verified absolute M5A schedule"),
     (lambda record: "verify_synth_top: WAV written to /tmp/" + record,
      "lacks a verified absolute M5A schedule"),
 ])
