@@ -66,9 +66,9 @@ CENSUS_MODULES = [
 #
 # A checker that cries collapse at a healthy design is not "safely conservative": it
 # is the thing that trains a reader to skip the check.
-# The drum instances sit inside synth_top's `g_drums` generate block since #1049
-# (WITH_DRUMS selects them at elaboration), and the flattened net names carry that
-# scope: `i_chip_core.u_synth.g_drums.u_drums....`. Both spellings bucket the same.
+# With synth_top's WITH_DRUMS change (#1049, docs/pnr-voice-only.md section 6) the
+# drum instances sit inside a `g_drums` generate block and flattened net names carry
+# that scope: `i_chip_core.u_synth.g_drums.u_drums....`. Both spellings bucket the same.
 DRUMS = r"(?:g_drums\.)?u_drums"
 DEF_TOP = r"i_chip_core\.u_synth\."
 BUCKETS = [

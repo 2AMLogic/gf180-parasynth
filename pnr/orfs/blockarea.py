@@ -31,9 +31,9 @@ BUCKETS = [
     (r"^u_voice\b",                  "u_voice           (own: oscs, mixer, ADSRs, ROMs, VCA, mix)"),
     # d1e5068 and later -- the real drum engine. drum_kit instantiates drum_dp as `src` and
     # modal_dp as `bank`; synth_top instantiates drum_regs as u_dregs.
-    # Since #1049 the drum instances live under synth_top's `g_drums` generate block
-    # (WITH_DRUMS selects them), so a hierarchical stat names them `g_drums.u_drums...`;
-    # the optional scope keeps the 2a88c35..d1e5068 evidence readable.
+    # The #1049 evidence was synthesised with the drum instances under a `g_drums` generate
+    # block (WITH_DRUMS, docs/pnr-voice-only.md section 6), so it names them
+    # `g_drums.u_drums...`; the scope is optional so unscoped trees bucket the same.
     (r"^(?:g_drums\.)?u_drums\.src\b",   "u_drums.src       (drum_dp: envelopes, paths, LFSR)"),
     (r"^(?:g_drums\.)?u_drums\.bank\b",  "u_drums.bank      (modal_dp resonator bank)"),
     (r"^(?:g_drums\.)?u_dregs\b",         "u_dregs           (drum_regs control register file)"),

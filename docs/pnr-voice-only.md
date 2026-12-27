@@ -117,7 +117,8 @@ one. Transcripts: `evidence/voice_only/hierarchy.txt`.
 
 ## 2. Through the pins: the voice alone plays, and the bench knows when it does not
 
-`rtl-sketch/verify_synth_top.py --voice-only` builds `synth_top` with
+These runs were made on the branch revision that carries the change (section 6).
+There, `rtl-sketch/verify_synth_top.py --voice-only` builds `synth_top` with
 `WITH_DRUMS = 0` by the same named-parameter override ORFS uses, keeps its outputs
 in `*_voice_only.txt`, and refuses a run whose bench report does not name the
 selection it asked for. Stimulus: the M5A smoke phrase over the SPI pins, decoded
@@ -132,8 +133,8 @@ from BCLK/LRCLK/SDATA, compared sample for sample with the model.
 | `… --m5a-smoke --filter2x` (default selection, the joined chip) | **PASS**, 4,837 periods identical — the default did not move |
 
 Both start-red controls elaborate and run for their full 4,838 frames; neither is
-a compile failure counted as a catch. They are in `make controls` as
-`@after=top-voice-only …`, and the clean run is in `make verify`.
+a compile failure counted as a catch. Their `make controls` and `make verify`
+entries are part of the deferred change (section 6), so nothing on `main` re-runs them.
 
 ## 3. Placement of the voice alone
 
@@ -212,7 +213,8 @@ rate converter costs 1.27 mm² was not measured here; no mechanism is claimed.
 
 ## 5. Reproducing it, and re-deriving the verdict
 
-From the repository root at `afe54f98` or later, with the image above pulled.
+From the repository root checked out at `afe54f98` (step 4 needs `31d01fc0`; `main`
+does not carry the parameter, section 6), with the image above pulled.
 `run-orfs.sh` reads `rtl-sketch/` and `pnr/orfs/synth_top/config.mk` from the
 checkout it is invoked from, so the tree must be clean and at that revision; each
 evidence `run.json` records the exact command, the image digest, the tool versions
@@ -256,7 +258,7 @@ python3 ../pnr/orfs/voice_only_fit.py hierarchy --drums --top synth_top *.v
 python3 ../pnr/orfs/voice_only_fit.py hierarchy --no-drums --top synth_top --chparam WITH_DRUMS=0 *.v
 cd ..
 
-# 4. the voice alone through the pins (the three controls are in make controls)
+# 4. the voice alone through the pins, at 31d01fc0: one clean run, three controls
 python3 rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only
 python3 rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --inject DRUM_READY_STALL --expect-fail
 python3 rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --inject VOICE_SILENT --expect-fail
@@ -270,24 +272,21 @@ python3 pnr/orfs/collect_voice_only.py --help      # how the evidence directory 
 Step 3's source form reads `rtl-sketch/*.v`, which includes testbenches; the
 hierarchy check only looks at the cells under `synth_top`, so they are ignored.
 
-## 6. What the RTL change touches outside `pnr/`
+## 6. The RTL change these runs used is not on `main` yet
 
-`synth_top.v` is a compiled source of the Arty image, and the FPGA publication
-path binds its evidence to the exact bytes it compiled. Moving it — as any change
-to a compiled source does — leaves that evidence stale until the release lane
-re-binds it:
+The runs above need `synth_top`'s `WITH_DRUMS` parameter, and section 2 also needs
+the bench's `--voice-only` option. Neither lands with this page. `synth_top.v` is a
+compiled source of the Arty image and the FPGA publication path binds its evidence
+to the exact bytes it compiled, so changing it needs a release re-bind first: a
+re-run of `fpga/verify_uart_bridge.py` (`--scenario phrase` and `--start-red`) as a
+new record directory, and a release record, which names an image and so needs a
+Vivado build on the box.
 
-- `fpga/reports/arty/xdc-binding/binding.json` was re-run on this tree
-  (`fpga/verify_xdc_binding.py --outdir fpga/reports/arty/xdc-binding`, 0 problems
-  across 9 properties) and is committed here.
-- `arty_a7_top` still binds `fpga/reports/arty/r2-clean/verification.json`, which
-  covers the previous `synth_top.v` (`tools/check_arty_evidence_binding.py` →
-  STALE, naming the file). The remedy it prints is the release lane's: re-run
-  `fpga/verify_uart_bridge.py --scenario phrase` and `--start-red` on this tree,
-  add the record as a new directory, and re-derive the release record — and a
-  release record names an image, so a truthful one needs a Vivado build on the
-  box. None of that was done here; ~35 of `pytest fpga/` fail on this branch for
-  that reason and pass at the parent commit.
+The change is kept in this branch's history at `31d01fc0`: `rtl-sketch/synth_top.v`,
+`rtl-sketch/tb_top_bx.v`, `rtl-sketch/verify_synth_top.py` and the `Makefile`
+entries for the clean run and the three controls. Because `main` then holds those
+commits followed by their removal, merging that revision again will not restore
+them; take the files from it explicitly (or cherry-pick) and re-bind in the same PR.
 
 ## 7. What this does not establish
 

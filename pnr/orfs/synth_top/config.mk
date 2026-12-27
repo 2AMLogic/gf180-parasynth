@@ -55,8 +55,8 @@ export VERILOG_INCLUDE_DIRS = $(RTL)
 # through the pins (--m5a-smoke --filter2x), is the 2x saw + 2x filter:
 #     VERILOG_DEFINES='-DVOICE_OSC_2X -DVOICE_FILTER_2X'
 # Pass it on the make command line and record it with the number. The two differ in area.
-# synth_top's WITH_DRUMS (1 = the joined chip, the default; 0 = the voice alone, issue #1049)
-# is a top parameter:  'VERILOG_TOP_PARAMS=WITH_DRUMS 0'
+# The voice-alone runs of issue #1049 also used a synth_top parameter, WITH_DRUMS, that is not
+# on main yet (docs/pnr-voice-only.md section 6).
 export SDC_FILE        = $(DESIGN_DIR)/constraint.sdc
 # voice_dp's sine (256 x 16) / g (129 x 16) / kc (33 x 16) tables and the ladder's tanh16 are
 # $readmemh'd reg arrays; yosys folds them into $mem and the default SYNTH_MEMORY_MAX_BITS=4096
