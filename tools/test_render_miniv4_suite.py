@@ -19,6 +19,7 @@ import os
 import pathlib
 import plistlib
 import stat
+import struct
 import sys
 import types
 
@@ -550,22 +551,24 @@ def test_retry_refuses_a_run_record_that_names_an_accepted_case_file(
 
 
 @pytest.mark.parametrize("accepted_file", ["M1B-miniv4-manifest.json", "M1B-miniv4-raw.wav"])
-def test_failed_retry_elsewhere_keeps_a_case_file_hard_linked_as_the_run_record(
-        monkeypatch, capsys, tmp_path, rig_ready, accepted_file):
-    """The preflight cannot find every other name of an existing file, so the
-    writer must replace the --json name rather than write through it."""
+def test_failed_retry_elsewhere_refuses_a_case_file_hard_linked_as_the_run_record(
+        monkeypatch, capsys, tmp_path, rigs, accepted_file):
+    """A fresh --out hides the case file from the name checks, so the link count
+    has to stop a write that would go through to it."""
     out = tmp_path / "renders"
     args = ["--render", "M1B", "--licence-established", GOOD_LICENCE]
     assert rv.main([*args, "--out", str(out)]) == rv.OK
     before = {p.name: p.read_bytes() for p in case_files(out)}
     record = tmp_path / "run.json"
     record.hardlink_to(out / accepted_file)
+    capsys.readouterr()
 
     monkeypatch.setattr(FakeRig, "clicks", 4)
     code = rv.main([*args, "--out", str(tmp_path / "new-renders"), "--json", str(record)])
-    assert code == rv.FAIL, capsys.readouterr().out
     assert {p.name: p.read_bytes() for p in case_files(out)} == before
-    assert json.loads(record.read_text())["outcome"] == "FAIL"
+    assert code == rv.REFUSED
+    assert "hard link" in capsys.readouterr().out
+    assert len(rigs) == 1  # only the accepted run opened a rig
 
 
 @pytest.mark.parametrize("clicks", [0, 4])
@@ -589,30 +592,59 @@ def test_unusable_run_record_path_refuses_before_opening_the_rig(
     assert [p.name for p in tmp_path.iterdir()] == ([record] if make_dir else [])
 
 
-@pytest.mark.parametrize("clicks", [0, 4])
-@pytest.mark.parametrize("mode", [0o600, 0o640, 0o664])
-def test_replacing_a_run_record_keeps_its_permissions(
-        monkeypatch, tmp_path, rigs, mode, clicks):
-    monkeypatch.setattr(FakeRig, "clicks", clicks)
-    record = tmp_path / "run.json"
-    record.write_text("{}\n")
-    record.chmod(mode)
+def named_group_acl() -> bytes:
+    """A POSIX access ACL, in the kernel's xattr layout: owner rw, one named
+    group r, nobody else."""
+    none = 0xFFFFFFFF
+    entries = [(0x01, 6, none), (0x04, 0, none), (0x08, 4, os.getgid() + 1),
+               (0x10, 4, none), (0x20, 0, none)]
+    return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *e) for e in entries)
+
+
+def render_over_record(tmp_path, record) -> int:
     previous = os.umask(0o022)
     try:
-        code = rv.main(["--render", "M1B", "--licence-established", GOOD_LICENCE,
+        return rv.main(["--render", "M1B", "--licence-established", GOOD_LICENCE,
                         "--out", str(tmp_path / "renders"), "--json", str(record)])
     finally:
         os.umask(previous)
-    assert code == (rv.FAIL if clicks else rv.OK)
+
+
+@pytest.mark.parametrize("clicks", [0, 4])
+@pytest.mark.parametrize("mode", [0o600, 0o640, 0o664])
+def test_updating_a_run_record_keeps_the_file_and_its_permissions(
+        monkeypatch, tmp_path, rigs, mode, clicks):
+    monkeypatch.setattr(FakeRig, "clicks", clicks)
+    record = tmp_path / "run.json"
+    record.write_text("x" * 100_000)  # longer than the new record
+    record.chmod(mode)
+    inode = record.stat().st_ino
+    assert render_over_record(tmp_path, record) == (rv.FAIL if clicks else rv.OK)
     assert json.loads(record.read_text())["outcome"] == ("FAIL" if clicks else "PASS")
     assert stat.S_IMODE(record.stat().st_mode) == mode
+    # Same inode: whatever access rules the platform hangs on it survive.
+    assert record.stat().st_ino == inode
+
+
+@pytest.mark.skipif(not hasattr(os, "setxattr"), reason="POSIX ACL xattrs are Linux")
+@pytest.mark.parametrize("clicks", [0, 4])
+def test_updating_a_run_record_keeps_its_acl(monkeypatch, tmp_path, rigs, clicks):
+    monkeypatch.setattr(FakeRig, "clicks", clicks)
+    record = tmp_path / "run.json"
+    record.write_text("{}\n")
+    try:
+        os.setxattr(record, "system.posix_acl_access", named_group_acl())
+    except OSError as why:
+        pytest.skip(f"this filesystem takes no ACL: {why}")
+    before = os.getxattr(record, "system.posix_acl_access")
+    assert render_over_record(tmp_path, record) == (rv.FAIL if clicks else rv.OK)
+    assert json.loads(record.read_text())["outcome"] == ("FAIL" if clicks else "PASS")
+    assert os.getxattr(record, "system.posix_acl_access") == before
 
 
 @pytest.mark.parametrize("clicks", [0, 4])
 @pytest.mark.parametrize(("file_mode", "dir_mode"), [
     (0o444, 0o755),                                   # write-protected record
-    pytest.param(0o600, 0o555, marks=pytest.mark.skipif(
-        os.geteuid() == 0, reason="root can create files in a 0555 directory")),
     pytest.param(None, 0o555, marks=pytest.mark.skipif(
         os.geteuid() == 0, reason="root can create files in a 0555 directory")),
 ])
@@ -641,6 +673,19 @@ def test_a_run_record_that_cannot_be_replaced_refuses_before_opening_the_rig(
     else:
         assert record.read_text() == "{}\n"
         assert stat.S_IMODE(record.stat().st_mode) == file_mode
+
+
+def test_a_writable_record_in_a_read_only_directory_is_updated(tmp_path, rigs):
+    records = tmp_path / "records"
+    records.mkdir()
+    record = records / "run.json"
+    record.write_text("{}\n")
+    records.chmod(0o555)
+    try:
+        assert render_over_record(tmp_path, record) == rv.OK
+    finally:
+        records.chmod(0o755)
+    assert json.loads(record.read_text())["outcome"] == "PASS"
 
 
 def test_the_run_record_goes_where_preflight_checked_even_if_the_link_moves(

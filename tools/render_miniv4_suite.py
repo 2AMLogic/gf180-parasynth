@@ -59,7 +59,6 @@ import json
 import math
 import os
 import pathlib
-import stat
 import sys
 import tempfile
 
@@ -387,24 +386,26 @@ def _check_run_record(path: pathlib.Path, out_dir: pathlib.Path,
             if (artifact.name.casefold() in names or destination == artifact.resolve()
                     or (exists and artifact.exists() and destination.samefile(artifact))):
                 return destination, f"conflicts with the case file {artifact.name}"
-    return destination, _replacement_problem(destination, exists)
+    return destination, _write_problem(destination, exists)
 
 
-def _replacement_problem(destination: pathlib.Path, exists: bool) -> str | None:
-    """Why the writer's stage-and-rename would fail or override a protection."""
-    old = destination.stat() if exists else None
-    # A rename ignores the old file's permissions, so honour them here.
-    if old and (not old.st_mode & 0o222 or not os.access(destination, os.W_OK)):
+def _write_problem(destination: pathlib.Path, exists: bool) -> str | None:
+    """Why the writer could not, or should not, write this destination."""
+    if not exists:
+        # Try creating something in the nearest directory that does exist.
+        with tempfile.TemporaryDirectory(
+                dir=next(d for d in destination.parents if d.exists())):
+            pass
+        return None
+    old = destination.stat()
+    # The write goes into the file itself, so every other name would change too.
+    if old.st_nlink > 1:
+        return "has other hard links, which writing it would also change"
+    # Mode bits as well as access(): root may write a protected file.
+    if not old.st_mode & 0o222 or not os.access(destination, os.W_OK):
         return "is write-protected"
-    anchor = next(d for d in destination.parents if d.exists())
-    # Writing the file in place needs less than replacing it does: try what
-    # the writer will actually do, in the nearest directory that exists.
-    with tempfile.TemporaryDirectory(dir=anchor):
+    with open(destination, "r+"):  # changes nothing; raises if unwritable
         pass
-    parent = anchor.stat()
-    if (old and parent.st_mode & stat.S_ISVTX
-            and os.geteuid() not in (0, old.st_uid, parent.st_uid)):
-        return "belongs to another user in a sticky directory"
     return None
 
 
@@ -499,32 +500,16 @@ def main(argv=None) -> int:
 
 
 def _write_run_record(run: dict, path: pathlib.Path | None) -> None:
-    """Publish to the destination `_check_run_record` resolved and accepted."""
+    """Write to the destination `_check_run_record` resolved and accepted."""
     if path is None:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Replace the name, never truncate in place: the old file may also be a
-    # hard link to an accepted case file in some other directory.
-    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
-        staged = pathlib.Path(tmp) / "run.json"
-        staged.write_text(json.dumps(run, indent=1) + "\n")
-        _keep_access(staged, path)
-        os.replace(staged, path)
-
-
-def _keep_access(staged: pathlib.Path, existing: pathlib.Path) -> None:
-    """Give the replacement the group and permissions of the record it replaces
-    (it holds the licence statement). A new record keeps the umask default."""
-    try:
-        old = existing.stat()
-    except FileNotFoundError:
-        return
-    mode = stat.S_IMODE(old.st_mode)
-    try:
-        os.chown(staged, -1, old.st_gid)
-    except PermissionError:
-        mode &= ~stat.S_IRWXG  # never grant the old group bits to another group
-    os.chmod(staged, mode)
+    # In place, so an existing record keeps its owner, mode and ACL (it holds
+    # the licence statement). "r+" omits O_CREAT, which Linux can refuse on
+    # another user's file in a sticky directory.
+    with open(path, "r+" if path.exists() else "w") as record:
+        record.write(json.dumps(run, indent=1) + "\n")
+        record.truncate()
 
 
 if __name__ == "__main__":
