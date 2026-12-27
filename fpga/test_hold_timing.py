@@ -93,6 +93,30 @@ def test_a_crash_is_no_verdict_not_a_fail(monkeypatch):
     assert m["verdict"] == ht.NO_VERDICT, m["reason"]
 
 
+# ---- the durable record -------------------------------------------------------
+def test_the_report_names_the_tree_it_ran_on(tmp_path):
+    """`hold_timing.py report` is the command behind
+    fpga/reports/hold-timing-306-after.json: selection, untouched conditions
+    and controls in one file, with HEAD and every path that differs from it.
+    A record made on a dirty tree describes that tree, so the dirty paths are
+    part of the record, not a reason to skip it."""
+    import json
+    import subprocess
+    out = tmp_path / "after.json"
+    assert ht.report(out) == 0
+    rec = json.loads(out.read_text())
+    git = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ht.ROOT,
+                         capture_output=True, text=True, check=True).stdout.strip()
+    assert rec["tree"] == git
+    status = subprocess.run(["git", "status", "--porcelain"], cwd=ht.ROOT,
+                            capture_output=True, text=True, check=True).stdout
+    assert rec["dirty_paths"] == status.strip().splitlines()
+    assert [m["ok"] for m in rec["selection"] + rec["untouched"]] == [True] * (
+        len(ht.SELECTION) + len(ht.untouched()))
+    assert all(r["caught"] for r in rec["controls"])
+    assert "_harness" not in out.read_text()
+
+
 # ---- the bracket: the derivation, and the inputs that defeat its guards -------
 def test_gate_bracket_contains_the_gate_on_a_gapless_wire():
     """Known answer, independent of the host: Q accepted at t_p, the gate's 8

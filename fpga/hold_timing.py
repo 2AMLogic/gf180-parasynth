@@ -5,6 +5,7 @@
     .venv/bin/python fpga/hold_timing.py table --set selection     # the 3 pinned held commands
     .venv/bin/python fpga/hold_timing.py table --set untouched     # conditions not used to select
     .venv/bin/python fpga/hold_timing.py controls                  # the mutants must fail
+    .venv/bin/python fpga/hold_timing.py report --out F            # all three, one record
 
 WHAT IS UNDER TEST. The shipped CLI, `uart_host.main([...])`, driving the
 scripted device (fpga/uart_device_sim.py on simulated time, through
@@ -381,6 +382,54 @@ def run_control(name: str) -> dict:
     return res
 
 
+def report(out: Path) -> int:
+    """The durable after-record (fpga/reports/hold-timing-306-after.json):
+    the selection, the untouched conditions and the controls in one file
+    that names the tree they ran on -- HEAD, and every path that differed
+    from it, because a record made on a dirty tree describes that tree, not
+    the commit it names. Exit: 0 every row as expected, 1 one was not, 3 any
+    NO VERDICT."""
+    import subprocess
+
+    def git(*args) -> list:
+        r = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+        if r.returncode:
+            raise RuntimeError(f"git {' '.join(args)}: {r.stderr.strip()[-200:]}")
+        return r.stdout.strip().splitlines()
+
+    rec = {"what": "#306 after: the production CLI's held-note path on the scripted device",
+           "tree": git("rev-parse", "HEAD")[0],
+           "dirty_paths": git("status", "--porcelain"),
+           "commands": {name: f".venv/bin/python fpga/hold_timing.py table --set {name} --json F"
+                        for name in ("selection", "untouched")}
+           | {"controls": ".venv/bin/python fpga/hold_timing.py controls"},
+           "frames": "device frames on the scripted device's unwrapped timeline; hold read "
+                     "from executed GATE_ON/GATE_OFF writes"}
+    worst = 0
+    for name, conds in (("selection", SELECTION), ("untouched", untouched())):
+        rec[name] = []
+        for c in conds:
+            m = run_condition(c)
+            m.pop("_harness", None)
+            rec[name].append(json.loads(json.dumps(m, default=str)))
+            if m["verdict"] == NO_VERDICT:
+                worst = max(worst, 3)
+            elif not m["ok"]:
+                worst = max(worst, 1)
+    rec["controls"] = [run_control(n) for n in CONTROLS]
+    if any(r["caught"] is None for r in rec["controls"]):
+        worst = max(worst, 3)
+    elif not all(r["caught"] for r in rec["controls"]):
+        worst = max(worst, 1)
+    Path(out).write_text(json.dumps(rec, indent=1) + "\n")
+    for name in ("selection", "untouched"):
+        for m in rec[name]:
+            print(_row(m))
+    for r in rec["controls"]:
+        print(json.dumps(r))
+    return worst
+
+
 def _row(m: dict) -> str:
     c = m["condition"]
     hr = m.get("host_record") or {}
@@ -539,6 +588,9 @@ def main(argv=None) -> int:
     tb.add_argument("--inject", default=None)
     tb.add_argument("--json", type=Path, default=None)
     sub.add_parser("controls")
+    rp = sub.add_parser("report", help="selection + untouched + controls in one record "
+                                       "that names its tree")
+    rp.add_argument("--out", type=Path, required=True)
     rt = sub.add_parser("rtl", help="BUILD BOX ONLY: replay the host's bytes "
                                     "through the UART RTL (~15 min per command)")
     rt.add_argument("--key", choices=sorted(HELD_COMMANDS), nargs="+",
@@ -563,6 +615,8 @@ def main(argv=None) -> int:
                     r["release_identity"]["verdict"]) != (PASS, PASS, PASS):
                 worst = max(worst, 1)
         return worst
+    if a.cmd == "report":
+        return report(a.out)
     if a.cmd == "measure":
         m = measure(HELD_COMMANDS[a.key], epoch=a.epoch,
                     reply_delay_s=a.reply_delay_ms / 1e3, tx_delay_s=a.tx_delay_ms / 1e3,
