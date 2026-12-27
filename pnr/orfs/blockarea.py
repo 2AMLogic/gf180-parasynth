@@ -35,9 +35,9 @@ BUCKETS = [
     # The #1049 evidence was synthesised with the drum instances under a `g_drums` generate
     # block (WITH_DRUMS, docs/pnr-voice-only.md section 6), so it names them
     # `g_drums.u_drums...`; the scope is optional so unscoped trees bucket the same.
-    (DRUMS + r"\.src\b",   "u_drums.src       (drum_dp: envelopes, paths, LFSR)"),
-    (DRUMS + r"\.bank\b",  "u_drums.bank      (modal_dp resonator bank)"),
-    (r"^(?:g_drums\.)?u_dregs\b",         "u_dregs           (drum_regs control register file)"),
+    (DRUMS + r"\.src\b",             "u_drums.src       (drum_dp: envelopes, paths, LFSR)"),
+    (DRUMS + r"\.bank\b",            "u_drums.bank      (modal_dp resonator bank)"),
+    (r"^(?:g_drums\.)?u_dregs\b",     "u_dregs           (drum_regs control register file)"),
     # 2a88c35 and earlier -- the placeholder drum section, whose bank was modal_dp_rom.
     (r"^u_drums\.u_modal\b",         "u_drums.u_modal   (modal_dp_rom, 8 presets)"),
     (DRUMS + r"\b",                  "u_drums           (drum section)"),

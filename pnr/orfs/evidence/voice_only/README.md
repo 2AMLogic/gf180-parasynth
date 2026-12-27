@@ -1,6 +1,6 @@
 # Voice-only quarter-slot fit — evidence (issue #1049)
 
-**Archived synthesis control: FAILED.** The quarter-slot verdict for both
+**The archived synthesis control FAILED.** The quarter-slot verdict for both
 voices is **REFUSED**. The six comparison arms at `afe54f98` are uncontrolled.
 A seventh run was collected as the archive replay. Its command and Yosys log
 point to the measurement worktree, and its synthesis metrics match the joined

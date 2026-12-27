@@ -2,9 +2,9 @@
 """Collect the voice-only fit runs into compact, self-describing evidence (issue #1049).
 
     collect_voice_only.py --out pnr/orfs/evidence/voice_only \
-        --run voice-legacy-afe54f98=pnr/orfs/work/gf180/synth_top/voice_legacy:1_synth.json,... \
+        --run voice-legacy-afe54f98=pnr/orfs/work/logs/gf180/synth_top/voice_legacy:1_synth.json,... \
              --source voice-legacy-afe54f98=afe54f98 \
-        --run control-replay-d1e5068=/tmp/x/control-work/logs/gf180/synth_top/archived:1_synth.json \
+        --run control-replay-d1e5068=/tmp/x/control-work/logs/gf180/synth_top/archived:1_synth.json,1_synth.log,1_2_yosys.log \
              --source control-replay-d1e5068=2c7e3b53:/tmp/x/control --variant control-replay-d1e5068=archived \
         --variant voice-legacy-afe54f98=voice_legacy --batch /tmp/orfs-batch2.json
 
@@ -18,8 +18,9 @@ image, and the sha256 of every RTL and config file the run read.
 TREE, the files are read from this checkout and REFUSED unless they are byte-identical
 to COMMIT's (so evidence cannot be collected for a run whose inputs have since moved);
 with TREE, collection requires the staged launcher, its work directory and the
-tech-map paths read by Yosys to agree with the recorded invocation. A log larger than --keep-bytes is replaced by a receipt of its
-tool and input-path lines with the full file's sha256 and line count recorded, so a
+tech-map paths read by Yosys to agree with the recorded invocation. The staged
+inputs, including ROMs, must match COMMIT. A log larger than --keep-bytes is
+replaced by a receipt of its tool and input-path lines with the full file's sha256 and line count recorded, so a
 reader can tell a receipt from the log.
 
 OUT/MANIFEST.json lists every file with its sha256. Nothing here computes a
@@ -29,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -38,6 +40,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -46,7 +49,8 @@ IMAGE = ("openroad/orfs:26Q3-296-gda37dce1c@sha256:ebc8142da6d65d1a1e9a528aa2ced
 RTL_FILES = ("synth_top.v", "spi_ctl.v", "drum_regs.v", "drum_kit.v", "drum_dp.v", "modal_dp.v", "voice_dp.v",
              "recip_div.v", "ladder_dp_n.v", "i2s_tx.v", "osc_2x_saw_bank.v", "osc_2x_saw_path.v",
              "polyblep_saw_pair.v", "osc_substep_pair.v", "decimate_2x_tm_sym.v", "rate_conv_2x.v")
-RECEIPT = re.compile(r"\[(INFO|WARNING|ERROR) [A-Z]+-\d+\]|Executing Verilog-2005 frontend:|^Extracting clock period from SDC file:|^Elapsed time|^\d_\S+\s+\.\S+\s+\d+\s+\d+")
+RECEIPT = re.compile(r"\[(INFO|WARNING|ERROR) [A-Z]+-\d+\]|Executing Verilog-2005 frontend:"
+                     r"|^Extracting clock period from SDC file:|^Elapsed time|^\d_\S+\s+\.\S+\s+\d+\s+\d+")
 
 
 def sha256(path):
@@ -77,10 +81,22 @@ def batch_records(paths):
     return recs
 
 
-def find_cmd(recs, variant):
-    """The LAST batch record whose command names this FLOW_VARIANT: a re-run supersedes."""
-    hits = [r for r in recs if re.search(rf"FLOW_VARIANT={re.escape(variant)}(\s|$)", r["cmd"])]
-    return hits[-1] if hits else None
+def find_cmd(recs, variant, tree, logdir):
+    """For a staged source, match the run that produced these logs, even on a retry."""
+    hits = [r for r in recs if f"FLOW_VARIANT={variant}" in shlex.split(r["cmd"])]
+    if not tree:
+        return hits[-1] if hits else None
+    reason = "staged source requires a matching batch record"
+    for rec in reversed(hits):
+        try:
+            check_staged_run(tree, variant, rec["cmd"], Path(logdir) / "1_2_yosys.log", logdir)
+        except ValueError as exc:
+            reason = str(exc)
+            continue
+        if rec.get("state") != "PASS" or rec.get("rc") != 0:
+            raise ValueError("the matching staged run did not complete successfully")
+        return rec
+    raise ValueError(reason)
 
 
 def check_staged_run(tree, variant, command, yosys_log, logdir=None):
@@ -105,7 +121,9 @@ def check_staged_run(tree, variant, command, yosys_log, logdir=None):
 
     lines = Path(yosys_log).read_text().splitlines()
     clock = work / "results" / run / "clock_period.txt"
-    if f"Extracting clock period from SDC file: {clock}" not in lines:
+    clock_prefix = "Extracting clock period from SDC file: "
+    clocks = {line.removeprefix(clock_prefix) for line in lines if line.startswith(clock_prefix)}
+    if clocks != {str(clock)}:
         raise ValueError("the staged run's Yosys log names a different work directory")
     maps = set()
     for line in lines:
@@ -131,7 +149,25 @@ def input_hashes(tree=None):
     return out
 
 
-INPUT_PATHS = ["rtl-sketch", "pnr/orfs/synth_top", "pnr/orfs/gf180_7t"]
+INPUT_PATHS = ["rtl-sketch", "spec/reference/tables", "pnr/orfs/synth_top", "pnr/orfs/gf180_7t"]
+
+
+def check_staged_tree(tree, commit):
+    """Check staged input bytes against Git, including ROMs and include files."""
+    tree = Path(tree)
+    remaining = {str(p.relative_to(tree)) for directory in INPUT_PATHS
+                 for p in (tree / directory).rglob("*") if p.is_file()}
+    archive = subprocess.check_output(["git", "archive", "--format=tar", commit, "--", *INPUT_PATHS], cwd=ROOT)
+    with tarfile.open(fileobj=io.BytesIO(archive)) as contents:
+        for member in contents:
+            if not member.isfile():
+                continue
+            file = tree / member.name
+            if member.name not in remaining or file.read_bytes() != contents.extractfile(member).read():
+                raise ValueError(f"staged {member.name} differs from {commit}")
+            remaining.remove(member.name)
+    if remaining:
+        raise ValueError(f"unexpected staged input outside {commit}: {min(remaining)}")
 
 
 def write_json(path, obj):
@@ -166,7 +202,7 @@ def main(argv=None) -> int:
             u = subprocess.run(["git", "status", "--porcelain", "--", *INPUT_PATHS], cwd=ROOT,
                                capture_output=True, text=True).stdout.strip()
             if d.returncode != 0 or u:
-                print(f"collect_voice_only: REFUSED -- rtl-sketch/, pnr/orfs/synth_top/ or pnr/orfs/gf180_7t/ "
+                print(f"collect_voice_only: REFUSED -- RTL, ROMs or ORFS inputs "
                       f"differ from {commit} (diff rc {d.returncode}; untracked/modified: {u or 'none'})")
                 return 2
         sources[name] = dict(commit=full, tree=(os.path.abspath(tree) if tree else None))
@@ -182,15 +218,13 @@ def main(argv=None) -> int:
             print(f"collect_voice_only: REFUSED -- no --source for {name}"); return 2
         src = sources[name]
         variant = variants.get(name)
-        rec = find_cmd(recs, variant) if variant else None
-        if src["tree"]:
-            try:
-                if not rec or rec["state"] != "PASS" or rec["rc"] != 0:
-                    raise ValueError("staged source requires a successful batch record")
-                check_staged_run(src["tree"], variant, rec["cmd"], Path(logdir) / "1_2_yosys.log", logdir)
-            except (OSError, ValueError) as exc:
-                print(f"collect_voice_only: REFUSED -- {name}: {exc}")
-                return 2
+        try:
+            rec = find_cmd(recs, variant, src["tree"], logdir)
+            if src["tree"]:
+                check_staged_tree(src["tree"], src["commit"])
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            print(f"collect_voice_only: REFUSED -- {name}: {exc}")
+            return 2
         runs.append((name, logdir, files, src, variant, rec))
 
     versions = tool_versions(a.image)
@@ -199,7 +233,7 @@ def main(argv=None) -> int:
     if os.path.isdir(a.out):
         shutil.rmtree(a.out)
     os.makedirs(a.out)
-    for name, logdir, files, src, variant, rec in runs:
+    for name, logdir, files, source, variant, rec in runs:
         dst = os.path.join(a.out, name)
         os.makedirs(dst)
         copied, receipts = {}, {}
@@ -224,10 +258,10 @@ def main(argv=None) -> int:
         meta = dict(name=name, flow_variant=variant, command=(rec["cmd"] if rec else None),
                     state=(rec["state"] if rec else None), exit_code=(rec["rc"] if rec else None),
                     seconds=(round(rec["secs"], 1) if rec and rec.get("secs") else None),
-                    source_commit=src["commit"],
-                    source_tree=("git archive of the commit, staged at " + src["tree"]) if src["tree"]
+                    source_commit=source["commit"],
+                    source_tree=("git archive of the commit, staged at " + source["tree"]) if source["tree"]
                                 else "this checkout, verified byte-identical to the commit",
-                    image=a.image, image_id=digest, tools=versions, inputs_sha256=input_hashes(src["tree"]),
+                    image=a.image, image_id=digest, tools=versions, inputs_sha256=input_hashes(source["tree"]),
                     files_sha256=copied, log_receipts=receipts,
                     host=dict(platform=platform.platform(), machine=platform.machine(),
                               nproc=os.cpu_count()),

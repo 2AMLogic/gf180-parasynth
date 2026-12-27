@@ -24,6 +24,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 
 import pytest
 
@@ -37,7 +38,7 @@ ARCHIVED = os.path.join(HERE, "evidence", "synth_top", "quarterslot-does-not-fit
 FIXTURE = os.path.join(HERE, "fixtures", "voice_only_top")
 SOURCES = [os.path.join(FIXTURE, n) for n in ("synth_top.v", "voice_dp.v", "ladder_dp_n.v",
                                               "spi_ctl.v", "i2s_tx.v", "drum_regs.v", "drum_kit.v")]
-EVIDENCE = os.path.join(HERE, "evidence", "voice_only")
+EVIDENCE = Path(HERE) / "evidence/voice_only"
 needs_yosys = pytest.mark.skipif(shutil.which("yosys") is None, reason="yosys is not on PATH")
 
 
@@ -189,10 +190,9 @@ def test_hierarchy_refuses_sources_without_a_top():
 
 
 # ---------------------------------------------------------------- report ----
-EVIDENCE_ROOT = Path(EVIDENCE)
-REPLAY = EVIDENCE_ROOT / "control-replay-d1e5068"
-LEGACY = EVIDENCE_ROOT / "voice-legacy-afe54f98"
-SHIP = EVIDENCE_ROOT / "voice-ship-afe54f98"
+REPLAY = EVIDENCE / "control-replay-d1e5068"
+LEGACY = EVIDENCE / "voice-legacy-afe54f98"
+SHIP = EVIDENCE / "voice-ship-afe54f98"
 
 
 def _cli(*args):
@@ -200,22 +200,25 @@ def _cli(*args):
                           capture_output=True, text=True)
 
 
-def test_published_archive_control_matches_the_committed_files():
-    result = _cli("control", ARCHIVED, REPLAY / "1_synth.json")
-    assert result.returncode in (0, 1), result.stdout + result.stderr
-    status = {0: "PASSED", 1: "FAILED"}[result.returncode]
-    headline = f"**Archived synthesis control: {status}.**"
-    for page in (Path(vf.ROOT) / "docs/pnr-voice-only.md", EVIDENCE_ROOT / "README.md"):
-        assert headline in page.read_text(), (page, result.stdout)
+def test_published_verdicts_match_the_committed_control_and_both_reports():
+    archive = _cli("control", ARCHIVED, REPLAY / "1_synth.json")
+    assert archive.returncode in (0, 1), archive.stdout + archive.stderr
+    status = {0: "PASSED", 1: "FAILED"}[archive.returncode]
+    writeup = (Path(vf.ROOT) / "docs/pnr-voice-only.md").read_text()
+    for page in (writeup, (EVIDENCE / "README.md").read_text()):
+        assert f"**The archived synthesis control {status}.**" in page, archive.stdout
 
-
-@pytest.mark.parametrize("selection", [LEGACY, SHIP])
-def test_committed_report_withholds_fit_for_failed_replay(selection):
-    assert (selection / "1_synth.json").is_file()
-    result = _cli("report", selection)
-    assert result.returncode == 2, result.stdout + result.stderr
-    assert "CONTROL FAILED" in result.stdout and "REFUSED" in result.stdout
-    assert "FITS AT PLACEMENT" not in result.stdout and "place_stdcell_area_um2" not in result.stdout
+    for selection in (LEGACY, SHIP):
+        assert (selection / "1_synth.json").is_file()
+        result = _cli("report", selection)
+        if archive.returncode == 1:
+            assert result.returncode == 2 and "CONTROL FAILED" in result.stdout, result.stdout
+            assert "place_stdcell_area_um2" not in result.stdout
+            assert "FITS AT PLACEMENT" not in result.stdout
+        verdicts = {0: "FITS AT PLACEMENT", 1: "DOES NOT FIT", 2: "REFUSED"}
+        verdict = verdicts[result.returncode]
+        assert verdict in result.stdout, result.stdout + result.stderr
+        assert f"| `{selection.name}` | **{verdict}** |" in writeup
 
 
 def _copy_evidence(tmp_path):
@@ -247,7 +250,7 @@ def _copy_evidence(tmp_path):
 
 def test_report_rejects_joined_metrics_beside_a_clean_placement(tmp_path):
     selection = _copy_evidence(tmp_path)
-    joined = EVIDENCE_ROOT / "joined-legacy-afe54f98" / "1_synth.json"
+    joined = EVIDENCE / "joined-legacy-afe54f98" / "1_synth.json"
     shutil.copyfile(joined, tmp_path / REPLAY.name / "1_synth.json")
     result = _cli("report", selection)
     assert result.returncode == 2 and "CONTROL FAILED" in result.stdout
@@ -277,18 +280,83 @@ def test_collector_refuses_wrong_tree_before_replacing_existing_evidence(tmp_pat
     assert prior.read_text() == "previous collection"
 
 
-def test_matching_metrics_cannot_certify_a_wrong_tree(tmp_path):
+@pytest.mark.parametrize("change_source", [False, True], ids=["same-variant", "changed-rom"])
+def test_collector_binds_a_staged_archive_to_its_run(tmp_path, monkeypatch, change_source):
+    tree = tmp_path / "staged"
+    tree.mkdir()
+    archive = tmp_path / "inputs.tar"
+    subprocess.run(["git", "archive", "-o", archive, "HEAD", "--", "rtl-sketch", "spec/reference/tables",
+                    "pnr/orfs/synth_top", "pnr/orfs/gf180_7t"], cwd=vf.ROOT, check=True)
+    with tarfile.open(archive) as files:
+        files.extractall(tree, filter="data")
+    if change_source:
+        (tree / "spec/reference/tables/g_rom128.hex").write_text("corrupted ROM")
+
+    work = tmp_path / "work"
+    variant = "gf180/synth_top/archived"
+    logs = work / "logs" / variant
+    logs.mkdir(parents=True)
+    (logs / "1_2_yosys.log").write_text(
+        f"Extracting clock period from SDC file: {work}/results/{variant}/clock_period.txt\n"
+        + "".join(f"7.1. Executing Verilog-2005 frontend: {tree}/pnr/orfs/gf180_7t/{name}\n"
+                  for name in ("cells_adders.v", "cells_latch.v")))
+    shutil.copyfile(ARCHIVED, logs / "1_synth.json")
+    command = f"env ORFS_WORK={work} {tree}/pnr/orfs/run-orfs.sh synth_top FLOW_VARIANT=archived synth"
+    wrong = json.loads((REPLAY / "run.json").read_text())["command"]
+    batch = tmp_path / "batch.json"
+    commands = [command] if change_source else [command, wrong]
+    batch.write_text(json.dumps([dict(cmd=cmd, rc=0, state="PASS", secs=1) for cmd in commands]))
+    (tmp_path / "docker").symlink_to(shutil.which("true"))
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    out = tmp_path / "collection"
+    args = ["--out", str(out), "--run", f"test={logs}:1_synth.json,1_2_yosys.log",
+            "--source", f"test=HEAD:{tree}", "--variant", "test=archived", "--batch", str(batch),
+            "--keep-bytes", "1"]
+    rc, message = _captured(collector.main, args)
+    if change_source:
+        assert rc == 2 and "g_rom128.hex" in message, message
+    else:
+        assert rc == 0, message
+        receipt = json.loads((out / "test/run.json").read_text())
+        assert receipt["command"] == command
+        collector.check_staged_run(tree, "archived", command, out / "test/1_2_yosys.log")
+
+
+@pytest.mark.parametrize("keep_clock", [False, True], ids=["wrong-workdir", "wrong-tech-maps"])
+def test_matching_metrics_cannot_certify_a_wrong_tree(tmp_path, keep_clock):
     selection = _copy_evidence(tmp_path)
     replay = tmp_path / REPLAY.name
     # Original wrong-tree Yosys log and a matching checksum in the receipt.
     log = replay / "1_2_yosys.log"
-    shutil.copyfile(REPLAY / log.name, log)
+    historic_log = (REPLAY / log.name).read_text()
+    if keep_clock:
+        clock = log.read_text().splitlines()[0]
+        historic_log = "\n".join(clock if line.startswith("Extracting clock period from SDC file:") else line
+                                 for line in historic_log.splitlines())
+    log.write_text(historic_log)
     meta_file = replay / "run.json"
     meta = json.loads(meta_file.read_text())
     meta["files_sha256"][log.name] = hashlib.sha256(log.read_bytes()).hexdigest()
     meta_file.write_text(json.dumps(meta))
     result = _cli("report", selection)
     assert result.returncode == 2 and "staged" in result.stdout, result.stdout
+    assert "FITS AT PLACEMENT" not in result.stdout
+
+
+@pytest.mark.parametrize(("field", "replacement", "reason"), [
+    ("state", "FAIL", "successful run"),
+    ("source_commit", "0" * 40, "archived source"),
+    ("image", "openroad/orfs:latest", "pinned ORFS image"),
+    ("files_sha256", {"1_synth.json": "0" * 64}, "differs from the replay receipt"),
+])
+def test_matching_metrics_require_a_successful_bound_replay(tmp_path, field, replacement, reason):
+    selection = _copy_evidence(tmp_path)
+    receipt = tmp_path / REPLAY.name / "run.json"
+    meta = json.loads(receipt.read_text())
+    meta[field] = replacement
+    receipt.write_text(json.dumps(meta))
+    result = _cli("report", selection)
+    assert result.returncode == 2 and reason in result.stdout, result.stdout
     assert "FITS AT PLACEMENT" not in result.stdout
 
 

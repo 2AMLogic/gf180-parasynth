@@ -1,10 +1,14 @@
 # Voice-only quarter-slot placement
 
-**Quarter-slot verdict for #1049: REFUSED for both voice configurations.**
-**Archived synthesis control: FAILED.** The committed replay used the joined
+**The archived synthesis control FAILED.** The committed replay used the joined
 design from the measurement worktree. Its standard-cell count, area, net count
 and I/O count all disagree with the archive. The voice stage files at
 `afe54f98` are uncontrolled. #1051 still needs a qualified fit decision.
+
+| Voice-only run | Quarter-slot verdict for #1049 |
+|---|---|
+| `voice-legacy-afe54f98` | **REFUSED** |
+| `voice-ship-afe54f98` | **REFUSED** |
 
 The legacy voice reached detailed placement. The voice with the Arty image's
 `VOICE_OSC_2X` and `VOICE_FILTER_2X` defines reached floorplan. The logs and
@@ -43,12 +47,14 @@ by running the control against the committed files.
    revision treated the config-default voice as "the voice".
    `pnr/orfs/synth_top/config.mk` synthesises the legacy one unless `VERILOG_DEFINES`
    is passed; its header now says so.
-
 6. **The archived replay was reported as passing.** The collector paired hashes
    from the staged archive with logs from a worktree run using the same flow
    variant. Both the collector and the report now check the source paths in
    the run. The report also compares the actual metrics before releasing a
    placement result. The verdict is withdrawn pending a genuine replay.
+
+An earlier pin-bench launch also used the system Python and stopped at
+`import numpy` before writing any data. The bench runs used `tools/run_all.py`.
 
 ## 1. What was run
 
@@ -152,28 +158,43 @@ awaits a passing archive control.
 
 ## 5. Reproducing the control and comparison
 
-From the repository root checked out at `afe54f98` (step 4 needs `31d01fc0`; `main`
-does not carry the parameter, section 6), with the image above pulled.
-`run-orfs.sh` reads `rtl-sketch/` and `pnr/orfs/synth_top/config.mk` from the
-checkout it is invoked from, so the tree must be clean and at that revision; each
-evidence `run.json` records the exact command, the image digest, the tool versions
-and hashes of the collected inputs. The failed control receipt is discussed in section 1.
+Run the archive control from the checkout containing this document. The
+launcher resolves the design directory relative to its own path. Copy it into
+the staged archive and execute that copy. A fresh work directory keeps the
+result separate from every comparison arm, including retries with the same
+`FLOW_VARIANT`.
 
 ```sh
 set -e
-# 1. the control (the archived tree, the archived config, the current launcher)
 git diff --exit-code d1e5068 2c7e3b53 -- rtl-sketch spec/reference/tables
 run=$(mktemp -d)
+mkdir "$run/staged"
 git archive -o "$run/control.tar" 2c7e3b53 -- rtl-sketch spec/reference/tables \
     pnr/orfs/synth_top pnr/orfs/gf180_7t
-tar -xf "$run/control.tar" -C "$run"
-cp pnr/orfs/run-orfs.sh "$run/pnr/orfs/"
-ORFS_WORK="$run/control-work" "$run/pnr/orfs/run-orfs.sh" synth_top \
-    FLOW_VARIANT=archived "DIE_AREA=0 0 1314.88 1317.12" "CORE_AREA=10.64 11.76 1304.24 1305.36" synth
+tar -xf "$run/control.tar" -C "$run/staged"
+cp pnr/orfs/run-orfs.sh "$run/staged/pnr/orfs/"
+python3 tools/run_all.py --json "$run/replay.json" \
+    "env ORFS_WORK='$run/control-work' '$run/staged/pnr/orfs/run-orfs.sh' synth_top FLOW_VARIANT=archived 'DIE_AREA=0 0 1314.88 1317.12' 'CORE_AREA=10.64 11.76 1304.24 1305.36' synth"
+logs="$run/control-work/logs/gf180/synth_top/archived"
 python3 pnr/orfs/voice_only_fit.py control \
-    pnr/orfs/evidence/synth_top/quarterslot-does-not-fit/1_synth.json \
-    "$run/control-work/logs/gf180/synth_top/archived/1_synth.json"
+    pnr/orfs/evidence/synth_top/quarterslot-does-not-fit/1_synth.json "$logs/1_synth.json"
+python3 pnr/orfs/collect_voice_only.py --out "$run/collection" --batch "$run/replay.json" \
+    --run "control-replay-d1e5068=$logs:1_synth.json,1_synth.log,1_2_yosys.log" \
+    --source "control-replay-d1e5068=2c7e3b53:$run/staged" --variant control-replay-d1e5068=archived
+```
 
+Keep the collected metrics, log and receipt together when replacing the failed
+replay. The check compares the bundled metrics again before publishing fit.
+
+The historical comparison and pin bench use the `WITH_DRUMS` RTL. Revision
+`31d01fc0` contains the bench and tools. Check the synthesis inputs against
+the measured revision, then run the following from a separate checkout.
+
+```sh
+git diff --exit-code afe54f98 31d01fc0 -- rtl-sketch spec/reference/tables \
+    pnr/orfs/run-orfs.sh pnr/orfs/synth_top pnr/orfs/gf180_7t
+git worktree add --detach "$run/comparison" 31d01fc0
+cd "$run/comparison"
 # 2. both selections at one revision (the two joined arms are synthesis only)
 die="DIE_AREA=0 0 1314.88 1317.12"; core="CORE_AREA=10.64 11.76 1304.24 1305.36"
 ship="VERILOG_DEFINES=-DVOICE_OSC_2X -DVOICE_FILTER_2X"
@@ -192,11 +213,7 @@ docker run --rm --platform linux/amd64 -v "$PWD:$PWD" -w "$PWD" openroad/orfs:26
     bash -lc 'source /OpenROAD-flow-scripts/env.sh; python3 pnr/orfs/voice_only_fit.py hierarchy --drums --rtlil '"$R"'/joined_ship/1_1_yosys_canonicalize.rtlil'
 docker run --rm --platform linux/amd64 -v "$PWD:$PWD" -w "$PWD" openroad/orfs:26Q3-296-gda37dce1c@sha256:ebc8142da6d65d1a1e9a528aa2cedcde356243465dd859af8d3ade51075f8cb2 \
     bash -lc 'source /OpenROAD-flow-scripts/env.sh; python3 pnr/orfs/voice_only_fit.py hierarchy --no-drums --rtlil '"$R"'/voice_ship/1_1_yosys_canonicalize.rtlil'
-# and from the sources, for both selections (any Yosys)
-cd rtl-sketch
-python3 ../pnr/orfs/voice_only_fit.py hierarchy --drums --top synth_top *.v
-python3 ../pnr/orfs/voice_only_fit.py hierarchy --no-drums --top synth_top --chparam WITH_DRUMS=0 *.v
-cd ..
+# The corresponding source lists and selectors are recorded in hierarchy.txt.
 
 # 4. the voice alone through the pins, at 31d01fc0: one clean run, three controls
 python3 rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only
@@ -204,15 +221,17 @@ python3 rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --inj
 python3 rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --inject VOICE_SILENT --expect-fail
 python3 rtl-sketch/verify_synth_top.py --voice-only --expect-fail
 
-# 5. From the evidence checkout, check each arm against its sibling replay.
-# With the currently committed replay, both reports exit 2. Run each separately.
-python3 pnr/orfs/voice_only_fit.py report pnr/orfs/evidence/voice_only/voice-legacy-afe54f98
-python3 pnr/orfs/voice_only_fit.py report pnr/orfs/evidence/voice_only/voice-ship-afe54f98
-python3 pnr/orfs/collect_voice_only.py --help      # how the evidence directory was assembled
 ```
 
-Step 3's source form reads `rtl-sketch/*.v`, which includes testbenches; the
-hierarchy check only looks at the cells under `synth_top`, so they are ignored.
+To check the published verdict, run each command below from the evidence
+checkout. Both currently exit 2. The reporter reads the sibling replay before
+it releases a voice area. The P&R tests collected by `make verify` also run
+these entry points and check the published control status.
+
+```sh
+python3 pnr/orfs/voice_only_fit.py report pnr/orfs/evidence/voice_only/voice-legacy-afe54f98
+python3 pnr/orfs/voice_only_fit.py report pnr/orfs/evidence/voice_only/voice-ship-afe54f98
+```
 
 ## 6. The RTL change these runs used is not on `main` yet
 
@@ -240,7 +259,7 @@ them; take the files from it explicitly (or cherry-pick) and re-bind in the same
   `docs/verification-rules.md`: the cell counts say nothing about function, and
   the bench says nothing about the netlist ORFS built. The two are tied together
   only by source revision, defines and the parameter.
-- **The shipping-voice row is synthesis and floorplan only.** A different
+- **The shipping arm records synthesis and floorplan only.** A different
   synthesis strategy (different ABC script, hierarchical synthesis, a 9-track
   library, allowing `*_1` cells) would give a different number. None of those is
   the flow the archive was made with, so none was run.
