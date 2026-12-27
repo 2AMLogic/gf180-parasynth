@@ -25,8 +25,8 @@ record travels without the batch bucket (its objects expire).
 
 Exit codes: ``0`` bound; ``3`` REFUSED, the binder cannot answer and writes
 nothing: the directory is not a collected ``repo-script`` shard, its
-``run.json`` names another commit, or the packet contradicts itself (a
-rewritten manifest whose report hash is not the collected report's hash).
+``run.json`` names another commit, the source commit or its files cannot be
+read, or the packet has conflicting evidence or duplicate keep names.
 """
 
 from __future__ import annotations
@@ -73,16 +73,31 @@ def sha256_file(path: Path) -> str:
     return f"sha256:{h.hexdigest()}"
 
 
-def source_blob_sha256(rel: str, commit: str, repo_root: Path = REPO_ROOT) -> str | None:
-    """``sha256:<hex>`` of ``rel`` at ``commit``, or ``None`` if absent there."""
+def read_source_git(repo_root: Path, subject: str, *args: str) -> bytes:
     got = subprocess.run(
-        ["git", "-C", str(repo_root), "show", f"{commit}:{rel}"],
+        ["git", "--no-replace-objects", "--literal-pathspecs", "-C", str(repo_root), *args],
         capture_output=True,
         check=False,
     )
     if got.returncode != 0:
+        detail = got.stderr.decode(errors="replace").strip() or f"git {args[0]} exited {got.returncode}"
+        raise ValueError(f"cannot read {subject}: {detail}")
+    return got.stdout
+
+
+def source_blob_sha256(rel: str, commit: str, repo_root: Path = REPO_ROOT) -> str | None:
+    """``sha256:<hex>`` of ``rel`` at ``commit``, or ``None`` if absent there."""
+    # A successful tree lookup with no entry establishes absence. A failed
+    # tree lookup or a tracked blob Git cannot read means we cannot classify it.
+    entry = read_source_git(
+        repo_root, f"source tree for {commit}:{rel}", "ls-tree", "--full-tree",
+        "-z", f"{commit}^{{commit}}", "--", rel,
+    )
+    if not entry:
         return None
-    return "sha256:" + hashlib.sha256(got.stdout).hexdigest()
+    spec = f"{commit}:{rel}"
+    blob = read_source_git(repo_root, f"source blob {spec}", "cat-file", "blob", "--", spec)
+    return "sha256:" + hashlib.sha256(blob).hexdigest()
 
 
 def classify(collected: Path, rel: str, commit: str, repo_root: Path = REPO_ROOT) -> str:
@@ -127,13 +142,13 @@ def route_step(run_log: str | None) -> dict:
     return {"recorded": True, "exit": match.group(1), "seconds": int(match.group(2))}
 
 
-def committed_run_log(path: Path = HERE / "run.log") -> dict:
+def committed_run_log() -> dict:
     """What the committed ``run.log`` records for its own ``place-and-route``.
 
     Read at bind time rather than repeated as a number, so a comparison
     against the committed run is against the file, not against memory.
     """
-    text = path.read_text(errors="replace")
+    text = (HERE / "run.log").read_text(errors="replace")
     version = text.splitlines()[0] if text else None
     return {"klt_version": version, **route_step(text)}
 
@@ -181,22 +196,25 @@ def probe_status(binding: dict) -> dict[str, str]:
 
 def keep_verbatim(shard_dir: Path, job: str, keep_dir: Path, files: Path, origins: dict[str, str]) -> list[dict]:
     kept: list[dict] = []
-    sources = [shard_dir / "harness.log", *sorted(p for p in files.rglob("*") if p.is_file())]
-    for src in sources:
-        rel = src.relative_to(shard_dir).as_posix().removeprefix("files/")
-        entry = {"source_path": rel, "origin": origins.get(rel, "new_in_job"),
-                 "bytes": src.stat().st_size, "sha256": sha256_file(src)}
-        if entry["origin"] == "stale_from_source_tarball":
-            entry["kept_as"] = None
-        elif src.stat().st_size <= KEEP_MAX_BYTES:
+    copies: dict[Path, Path] = {}
+    sources = [(shard_dir / "harness.log", "harness.log", "new_in_job")]
+    sources.extend((files / rel, rel, origin) for rel, origin in origins.items())
+    for src, rel, origin in sources:
+        entry = {
+            "source_path": rel, "origin": origin, "bytes": src.stat().st_size,
+            "sha256": sha256_file(src), "kept_as": None,
+        }
+        if origin != "stale_from_source_tarball" and entry["bytes"] <= KEEP_MAX_BYTES:
             dest = keep_dir / f"{job}.{src.name}"
-            if dest.name in {e.get("kept_as") or "" for e in kept if e.get("kept_as")}:
+            if dest in copies:
                 raise ValueError(f"two collected files would be kept as {dest.name}")
-            shutil.copyfile(src, dest)
+            copies[dest] = src
             entry["kept_as"] = dest.relative_to(HERE).as_posix()
-        else:
-            entry["kept_as"] = None
         kept.append(entry)
+    # Validate the entire keep plan before a copy can overwrite existing evidence.
+    keep_dir.mkdir(parents=True, exist_ok=True)
+    for dest, src in copies.items():
+        shutil.copyfile(src, dest)
     return kept
 
 
@@ -205,6 +223,7 @@ def build_receipt(shard_dir: Path, commit: str, submitted_by: str, image_profile
     files = shard_dir / "files"
     if run["commit"] != commit:
         raise ValueError(f"run.json says commit {run['commit']}, given {commit}")
+    read_source_git(REPO_ROOT, f"source commit {commit}", "cat-file", "-e", "--", f"{commit}^{{commit}}")
     collected = sorted(p.relative_to(files).as_posix() for p in files.rglob("*") if p.is_file())
     origins = {rel: classify(files / rel, rel, commit, REPO_ROOT) for rel in collected}
     run_log_text = (files / RUN_LOG).read_text(errors="replace") if origins.get(RUN_LOG) == "rewritten_by_job" else None
@@ -271,14 +290,13 @@ def upsert(receipts_path: Path, receipt: dict) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--shard-dir", required=True, type=Path)
-    parser.add_argument("--source-commit", required=True)
+    parser.add_argument("--source-commit", required=True, help="commit named in run.json, available in this checkout")
     parser.add_argument("--submitted-by", required=True)
     parser.add_argument("--image-profile", required=True)
     parser.add_argument("--receipts", type=Path, default=HERE / RECEIPTS_NAME)
     parser.add_argument("--keep-dir", type=Path, default=HERE / KEEP_DIR_NAME)
     args = parser.parse_args(argv)
     try:
-        args.keep_dir.mkdir(parents=True, exist_ok=True)
         receipt = build_receipt(args.shard_dir, args.source_commit, args.submitted_by, args.image_profile, args.keep_dir)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)

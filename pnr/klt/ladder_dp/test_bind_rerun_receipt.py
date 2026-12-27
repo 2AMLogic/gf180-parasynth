@@ -28,12 +28,13 @@ def _sha(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def _git(repo: pathlib.Path, *args: str) -> None:
-    subprocess.run(
+def _git(repo: pathlib.Path, *args: str) -> str:
+    return subprocess.run(
         ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args],
         check=True,
         capture_output=True,
-    )
+        text=True,
+    ).stdout.strip()
 
 
 def _origin_repo(tmp_path: pathlib.Path) -> tuple[pathlib.Path, str]:
@@ -45,10 +46,7 @@ def _origin_repo(tmp_path: pathlib.Path) -> tuple[pathlib.Path, str]:
     _git(repo, "init", "-q")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "one")
-    commit = subprocess.run(
-        ["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
-    ).stdout.strip()
-    return repo, commit
+    return repo, _git(repo, "rev-parse", "HEAD")
 
 
 # ------------------------------------------------------------- the origin test
@@ -202,19 +200,31 @@ def _shard(tmp_path: pathlib.Path, commit: str, *, manifest_origin: str = "stale
     return shard
 
 
-def test_main_binds_a_failed_job_and_names_its_stale_outputs(tmp_path, monkeypatch):
+@pytest.fixture
+def binder_home(tmp_path, monkeypatch):
+    here = tmp_path / "here"
+    here.mkdir()
+    (here / "run.log").write_text("klt fixture\n[place-and-route] exit=0 seconds=123\n")
+    monkeypatch.setattr(binder, "HERE", here)
+    return here
+
+
+def _bind(shard, commit, here):
+    return binder.main([
+        "--shard-dir", str(shard), "--source-commit", commit, "--submitted-by", "test",
+        "--image-profile", "heavy", "--receipts", str(here / binder.RECEIPTS_NAME),
+        "--keep-dir", str(here / binder.KEEP_DIR_NAME),
+    ])
+
+
+def test_main_binds_a_failed_job_and_names_its_stale_outputs(tmp_path, monkeypatch, binder_home):
     repo, commit = _origin_repo(tmp_path)
     monkeypatch.setattr(binder, "REPO_ROOT", repo)
-    monkeypatch.setattr(binder, "HERE", tmp_path / "here")
     shard = _shard(tmp_path, commit)
-    receipts = tmp_path / "here" / "route_rerun_receipts.json"
 
-    rc = binder.main([
-        "--shard-dir", str(shard), "--source-commit", commit, "--submitted-by", "test",
-        "--image-profile", "heavy", "--receipts", str(receipts),
-    ])
+    rc = _bind(shard, commit, binder_home)
     assert rc == binder.EXIT_OK
-    doc = json.loads(receipts.read_text())
+    doc = json.loads((binder_home / binder.RECEIPTS_NAME).read_text())
     assert len(doc["receipts"]) == 1
     receipt = doc["receipts"][0]
     assert receipt["job"] == "rs-test-s00"
@@ -223,6 +233,9 @@ def test_main_binds_a_failed_job_and_names_its_stale_outputs(tmp_path, monkeypat
     assert receipt["place_and_route"]["timed_out"] is True
     assert receipt["place_and_route"]["step_cap_seconds"] == 6300.0
     assert receipt["place_and_route"]["recorded"] is False
+    assert receipt["place_and_route"]["committed_run_log"] == {
+        "klt_version": "klt fixture", "recorded": True, "exit": "0", "seconds": 123,
+    }
     assert receipt["klt"]["version"] == "0.10.0"
     assert receipt["report"]["bound"] is False
     assert set(receipt["probes"].values()) == {"REFUSED: no route packet: the re-run produced no report to probe"}
@@ -232,7 +245,78 @@ def test_main_binds_a_failed_job_and_names_its_stale_outputs(tmp_path, monkeypat
         "rerun_receipts/rs-test-s00.pnr_ladder_dp_route.tcl"
     )
     assert kept["pnr/klt/ladder_dp/run.log"] is None
-    assert (tmp_path / "here" / kept["harness.log"]).is_file()
+    assert (binder_home / kept["harness.log"]).is_file()
+
+
+@pytest.mark.parametrize("collected", [True, False], ids=["stale-packet", "empty-packet"])
+def test_main_refuses_an_unavailable_source_commit(
+    tmp_path, monkeypatch, capsys, binder_home, collected,
+):
+    source, _ = _origin_repo(tmp_path / "source")
+    report = b"original route report\n"
+    packet = _report_files(tmp_path / "packet", report)
+    for rel in (binder.MANIFEST, binder.REPORT):
+        path = source / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes((packet / rel).read_bytes())
+    _git(source, "add", "-A")
+    _git(source, "commit", "-qm", "add the original route packet")
+    commit = _git(source, "rev-parse", "HEAD")
+    receiver, _ = _origin_repo(tmp_path / "receiver")
+    monkeypatch.setattr(binder, "REPO_ROOT", receiver)
+    monkeypatch.setattr(binder, "ORIGINAL_REPORT", _sha(report))
+    shard = _shard(tmp_path, commit)
+    if collected:
+        for rel in (binder.MANIFEST, binder.REPORT):
+            (shard / "files" / rel).write_bytes((source / rel).read_bytes())
+    else:
+        for file in (shard / "files").rglob("*"):
+            if file.is_file():
+                file.unlink()
+
+    assert _bind(shard, commit, binder_home) == binder.EXIT_REFUSED
+    assert f"REFUSED: cannot read source commit {commit}" in capsys.readouterr().err
+    assert not (binder_home / binder.RECEIPTS_NAME).exists()
+    assert not (binder_home / binder.KEEP_DIR_NAME).exists()
+
+
+@pytest.mark.parametrize(("path", "subject"), [
+    (binder.LADDER.rstrip("/"), "tree for"),
+    (binder.RUN_LOG, "blob"),
+], ids=["tree", "blob"])
+def test_main_refuses_an_unreadable_source_object(
+    tmp_path, monkeypatch, capsys, binder_home, path, subject,
+):
+    repo, commit = _origin_repo(tmp_path)
+    monkeypatch.setattr(binder, "REPO_ROOT", repo)
+    shard = _shard(tmp_path, commit)
+    object_id = _git(repo, "rev-parse", f"{commit}:{path}")
+    (repo / ".git" / "objects" / object_id[:2] / object_id[2:]).unlink()
+
+    assert _bind(shard, commit, binder_home) == binder.EXIT_REFUSED
+    assert f"REFUSED: cannot read source {subject} {commit}:" in capsys.readouterr().err
+    assert not (binder_home / binder.RECEIPTS_NAME).exists()
+    assert not (binder_home / binder.KEEP_DIR_NAME).exists()
+
+
+def test_main_refuses_colliding_keep_names_before_writing(tmp_path, monkeypatch, capsys, binder_home):
+    repo, commit = _origin_repo(tmp_path)
+    monkeypatch.setattr(binder, "REPO_ROOT", repo)
+    shard = _shard(tmp_path, commit)
+    for stage in ("cts", "route"):
+        report = shard / "files" / stage / "report.rpt"
+        report.parent.mkdir()
+        report.write_text(stage)
+    keep_dir = binder_home / binder.KEEP_DIR_NAME
+    keep_dir.mkdir()
+    kept = keep_dir / "rs-test-s00.report.rpt"
+    kept.write_bytes(b"previous receipt evidence\n")
+
+    assert _bind(shard, commit, binder_home) == binder.EXIT_REFUSED
+    assert "two collected files would be kept as rs-test-s00.report.rpt" in capsys.readouterr().err
+    assert not (binder_home / binder.RECEIPTS_NAME).exists()
+    assert list(keep_dir.iterdir()) == [kept]
+    assert kept.read_bytes() == b"previous receipt evidence\n"
 
 
 def test_main_refuses_a_shard_from_another_commit_and_writes_nothing(tmp_path, monkeypatch):
