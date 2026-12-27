@@ -13,7 +13,9 @@ workers do not render the commercial reference).
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import pathlib
 import plistlib
 import sys
@@ -215,6 +217,64 @@ def test_a_binaryless_bundle_is_refused_before_any_render(monkeypatch, capsys,
     assert code == rv.REFUSED
     assert "binary_sha256" in capsys.readouterr().out
     assert not out.exists()
+
+
+def declared_bundle(tmp_path, files: dict) -> pathlib.Path:
+    """A right-version bundle declaring `Mini V4` as its executable."""
+    bundle = tmp_path / "Mini V4.vst3"
+    macos = bundle / "Contents" / "MacOS"
+    macos.mkdir(parents=True)
+    (bundle / "Contents" / "Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleShortVersionString": rs.V4_REQUIRED_VERSION,
+        "CFBundleIdentifier": "com.Arturia.Mini-V4.vst",
+        "CFBundleExecutable": "Mini V4",
+    }))
+    for name, data in files.items():
+        (macos / name).write_bytes(data)
+    return bundle
+
+
+@pytest.mark.parametrize("sidecar", [".DS_Store", "AAA-helper"])
+def test_the_recorded_hash_is_of_the_declared_executable(tmp_path, sidecar):
+    """Both sidecars sort before `Mini V4`; neither is what the host loads."""
+    bundle = declared_bundle(tmp_path, {sidecar: b"not the plugin",
+                                        "Mini V4": b"the plugin"})
+    rig = PinnedBlockRig(rv.BLOCK)
+    rig.identity = lambda: refprofile.plugin_identity(str(bundle))
+    case = next(c for c in rs.load_v4_suite()["cases"] if c["case_id"] == "M1B")
+    rv.render_case(case, rig, "test licence", tmp_path / "out")
+    record = json.loads(next((tmp_path / "out").glob("*.json")).read_text())
+    plugin = record["environment"]["plugin"]
+    assert plugin["binary"] == "Mini V4"
+    assert plugin["binary_sha256"] == hashlib.sha256(b"the plugin").hexdigest()
+
+
+@pytest.mark.parametrize("files, mode", [
+    ({".DS_Store": b"x"}, None),
+    ({"AAA-helper": b"x"}, None),
+    ({"Mini V4": b"x"}, 0o000),
+], ids=["only-ds-store", "only-another-file", "unreadable"])
+def test_a_missing_or_unreadable_declared_executable_is_refused(
+        monkeypatch, capsys, tmp_path, files, mode):
+    bundle = declared_bundle(tmp_path, files)
+    if mode is not None:
+        exe = bundle / "Contents" / "MacOS" / "Mini V4"
+        exe.chmod(mode)
+        if os.access(exe, os.R_OK):
+            pytest.skip("this user reads a mode-000 file")
+
+    class NeverBuilt:
+        def __init__(self, *a, **k):
+            raise AssertionError("must refuse before the rig is built")
+
+    monkeypatch.setattr(rv, "_Rig", NeverBuilt)
+    monkeypatch.setattr(rv, "PATH_MINIV4", str(bundle))
+    monkeypatch.setattr(rv.check_plugin_version, "__defaults__", (str(bundle),))
+    out = tmp_path / "out"
+    rc = rv.main(["--render", "M1B", "--licence-established", "test",
+                  "--out", str(out)])
+    assert rc == 2 and not out.exists()
+    assert "binary_sha256" in capsys.readouterr().out
 
 
 class PinnedBlockRig:
