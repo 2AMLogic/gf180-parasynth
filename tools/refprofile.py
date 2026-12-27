@@ -947,28 +947,44 @@ def plugin_identity(vst3_path: str) -> dict:
     The binary hashed is the one THIS platform loads (#1980). Only
     `Contents/MacOS` was read before, so a native Linux or Windows build --
     two of the three layouts the spec defines -- had no binary here, and
-    `environment_tuple` then refused a bundle its host had just loaded."""
+    `environment_tuple` then refused a bundle its host had just loaded.
+
+    Under `Contents/MacOS` the binary is the one `Info.plist` declares as
+    `CFBundleExecutable`, and nothing stands in for it when it is missing.
+    Hidden files are never candidates: a Finder `.DS_Store` sorts first, and
+    was hashed as the plugin. A binary that cannot be read leaves no hash (and
+    says why in `binary_error`), so `environment_tuple` refuses it."""
     p = pathlib.Path(vst3_path)
     out = {"path": str(p), "present": p.exists()}
     if not p.exists():
         return out
     info = p / "Contents" / "Info.plist"
+    declared = None
     if info.exists():
         try:
             d = plistlib.loads(info.read_bytes())
             out["bundle_version"] = d.get("CFBundleShortVersionString") or d.get("CFBundleVersion")
             out["bundle_id"] = d.get("CFBundleIdentifier")
+            declared = d.get("CFBundleExecutable")
         except Exception as e:                                   # pragma: no cover
             out["bundle_version_error"] = f"{type(e).__name__}: {e}"
-    binaries: list = []
+    binary = None
     for rel in _binary_dirs():
-        binaries = sorted((p / rel).glob("*")) if (p / rel).is_dir() else []
-        if binaries:
+        if rel == "Contents/MacOS" and declared:
+            candidates = [p / rel / str(declared)]
+        else:
+            candidates = sorted(f for f in (p / rel).glob("*")
+                                if not f.name.startswith("."))
+        binary = next((f for f in candidates if f.is_file()), None)
+        if binary:
             break
-    if binaries:
-        out["binary"] = binaries[0].name
-        out["binary_sha256"] = file_sha256(binaries[0])
-        out["binary_bytes"] = binaries[0].stat().st_size
+    if binary:
+        out["binary"] = binary.name
+        try:
+            out["binary_sha256"] = file_sha256(binary)
+            out["binary_bytes"] = binary.stat().st_size
+        except OSError as e:
+            out["binary_error"] = f"{type(e).__name__}: {e}"
     return out
 
 

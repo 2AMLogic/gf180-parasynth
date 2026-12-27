@@ -54,6 +54,16 @@ tracing wrapper no `except` clause names.  The tree controls below are
 parametrized over every decision now, listed or excluded: undoing any one
 turns --check red naming only that class.  Each exclusion also carries the
 tree fact it rests on, so it is revisited when the fact changes.
+
+Issue #2383.  #2375 listed five family subclasses in REFUSAL_CLASSES --
+`TooShort` (tools/cymbal_low_tail.py), `Unbindable`
+(tools/f1_level_capture.py), `Unverifiable` (tools/holdout.py),
+`ScanRefused` (model/moog_probe.py) and `SourceUnavailable` (two modules)
+-- with no DECISIONS entry, so no tree control ran for any of them: taking
+one out of the set turned only the standing --check red, which is the gate
+the controls exist to characterise.  Each is entered below as LISTED; the
+four single-file names are pinned to their file in ONLY_IN, and
+`SourceUnavailable` takes the derived path `Refusal` does.
 """
 from __future__ import annotations
 
@@ -938,11 +948,23 @@ LISTED, EXCLUDED = "listed", "excluded"
 DECISIONS = {
     "ToleranceUncited": (LISTED, "ToleranceUncited"),
     "Refusal": (LISTED, "Refusal"),
+    "TooShort": (LISTED, "TooShort"),
+    "Unbindable": (LISTED, "Unbindable"),
+    "Unverifiable": (LISTED, "Unverifiable"),
+    "ScanRefused": (LISTED, "ScanRefused"),
+    "SourceUnavailable": (LISTED, "SourceUnavailable"),
     **{name: (EXCLUDED, pair) for name, pair in EXCLUDED_DECISIONS.items()},
 }
-# The one file each single-file LISTED decision is defined in; `Refusal` is
-# defined in several modules and its list is derived from the trees.
-ONLY_IN = {"ToleranceUncited": "tools/tone_stage_schematic.py"}
+# The one file each single-file LISTED decision is defined in; `Refusal` and
+# `SourceUnavailable` (tools/cymbal_vca_drive.py, tools/tone_stage_schematic.py)
+# are each defined in several modules and their lists are derived from the trees.
+ONLY_IN = {
+    "ToleranceUncited": "tools/tone_stage_schematic.py",
+    "TooShort": "tools/cymbal_low_tail.py",
+    "Unbindable": "tools/f1_level_capture.py",
+    "Unverifiable": "tools/holdout.py",
+    "ScanRefused": "model/moog_probe.py",
+}
 
 
 def _revert(monkeypatch, name):
@@ -1214,10 +1236,10 @@ def test_invariant_removing_tolerance_uncited_from_the_set_loses_no_handler_yet(
 def test_control_removing_either_new_name_reinstates_an_unlisted_subclass(scanned_tree,
                                                                          monkeypatch, name):
     """The pass on the repository tree with one decision undone.  For
-    `Refusal`, every module that defines `class Refusal(...)` is reported --
-    the list is derived from the trees, not pinned, so a new definition
-    needs no edit here.  Every other decision is about one class in one
-    file, and exactly that pair is reported: nothing else moves."""
+    `Refusal` and `SourceUnavailable`, every module that defines the class
+    is reported -- the list is derived from the trees, not pinned, so a new
+    definition needs no edit here.  Every other decision is about one class
+    in one file, and exactly that pair is reported: nothing else moves."""
     files, trees, _, _ = scanned_tree
     _revert(monkeypatch, name)
     unlisted = census_mod.unlisted_refusal_subclasses(files, trees)
