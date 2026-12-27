@@ -90,6 +90,18 @@ is a broken instrument, and is reported as one rather than as a pass.
                   exactly the drum section and nothing else.
   --expect-fail   exit 0 only if the comparison gave 1
   --short         a third of the stimulus
+  --voice-only    build the voice alone: synth_top's WITH_DRUMS = 0 (issue #1049),
+                  the selection the ORFS flow synthesises with
+                  VERILOG_TOP_PARAMS. No drum_regs, no drum_kit, the two drum
+                  buses zero and the drum input always ready. Outputs go to
+                  their own files (*_voice_only.txt). A stimulus that writes the
+                  drum page is REFUSED unless --expect-fail is given, because the
+                  voice alone cannot play it: run that way it is the negative
+                  control for "the kit is gone". Two further controls live in
+                  synth_top.v: DRUM_READY_STALL (the drum input never ready: the
+                  master mix waits for a section that is not there -- must fail
+                  on the frame budget) and VOICE_SILENT (a note is driven and
+                  the wire carries silence -- must fail the comparison)
   --frames N      override the run length
   --ensemble CASE a scorecard Ensemble case (E1A, E1B, E2A): the case's bass
                   line on the voice AND its 808 groove on the drum section for
@@ -1170,11 +1182,14 @@ def provenance(srcs) -> dict:
 # had no sample, is not a run whose audio means anything.
 RE_BUSY = re.compile(r"datapath busy at a tick: (\d+).*overrun (\d+); overflow (\d+)")
 RE_STRB = re.compile(r"sample strobed in (\d+) frames, MISSING in (\d+), worst strobe cycle (\d+)")
+RE_TOPSEL = re.compile(r"top selection WITH_DRUMS=(\d)")
 
 
 def simulate(defines, outdir, frames, timeout_s=5400.0, rtl_dir=None,
-             simulator="iverilog", envtrace_path=None):
+             simulator="iverilog", envtrace_path=None, voice_only=False):
     tag = "_".join(d.replace("INJECT_BUG_", "") for d in defines) or "base"
+    if voice_only:
+        tag += "_voice_only"                 # each top selection keeps its own outputs
     out = {k: os.path.join(outdir, f"top_{k}_{tag}.txt") for k in ("i2s", "samp", "wrs")}
     if envtrace_path:
         out["envtrace"] = envtrace_path
@@ -1188,6 +1203,8 @@ def simulate(defines, outdir, frames, timeout_s=5400.0, rtl_dir=None,
             print("verify_synth_top: iverilog/vvp not on PATH (or set OSS_CAD_SUITE)"); return None
         executable = os.path.join(outdir, f"tb_top_bx_{tag}.vvp")
         compile_cmd = [iverilog, "-g2012", "-o", executable] + [f"-D{d}" for d in defines] + srcs
+        if voice_only:
+            compile_cmd.append("-Ptb_top_bx.WITH_DRUMS=0")
     elif simulator == "verilator":
         verilator = shutil.which("verilator")
         if not verilator:
@@ -1198,6 +1215,8 @@ def simulate(defines, outdir, frames, timeout_s=5400.0, rtl_dir=None,
         compile_cmd = [verilator, "--binary", "--timing", "-Wno-fatal",
                        "--top-module", "tb_top_bx", "--Mdir", mdir, "-o", executable]
         compile_cmd += [f"-D{d}" for d in defines] + srcs
+        if voice_only:
+            compile_cmd.append("-Gtb_top_bx.WITH_DRUMS=0")
     else:
         raise ValueError(f"unknown simulator {simulator!r}")
     r = subprocess.run(compile_cmd, cwd=HERE, capture_output=True, text=True)
@@ -1218,6 +1237,8 @@ def simulate(defines, outdir, frames, timeout_s=5400.0, rtl_dir=None,
         print("verify_synth_top: vvp failed:\n" + r.stdout + r.stderr); return None
     out["report"] = report
     out["sources"] = resolved
+    m = RE_TOPSEL.search("\n".join(report))
+    out["top_selection"] = int(m.group(1)) if m else None
     return out
 
 
@@ -1235,6 +1256,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--inject", default=None); ap.add_argument("--expect-fail", action="store_true")
     ap.add_argument("--short", action="store_true"); ap.add_argument("--frames", type=int, default=None)
+    ap.add_argument("--voice-only", action="store_true",
+                    help="build the voice alone (synth_top WITH_DRUMS = 0) and keep its outputs apart")
     ap.add_argument("--osc2x", action="store_true",
                     help="select the measured 2x saw chain in RTL and Python model")
     ap.add_argument("--pulse2x", action="store_true", help="select 2x rectangular oscillators in model and RTL")
@@ -1386,6 +1409,15 @@ def main(argv=None) -> int:
         if not (cover["drum_reset"] and cover["voice_reset"]):
             print("verify_synth_top: REFUSED -- the stimulus does not reset both pages during activity")
             return 2
+    if a.voice_only:
+        # The voice alone has no drum page. A stimulus that writes one cannot
+        # pass, so it is refused rather than run as a verification -- unless the
+        # caller asked for a negative control, in which case it must go red.
+        drum_writes = sum(1 for c in cmds if c[2] == SEC_D)
+        if drum_writes and not a.expect_fail:
+            print(f"verify_synth_top: REFUSED -- --voice-only has no drum page and this stimulus "
+                  f"writes {drum_writes} drum register(s); pass --expect-fail to run it as the "
+                  f"control for a chip that cannot play the kit"); return 2
     write_cmds(os.path.join(a.outdir, "top_bx_cmds.txt"), cmds)
     print(f"verify_synth_top: {len(cmds)} writes over the pins "
           f"({sum(1 for c in cmds if c[2] == SEC_V)} voice, {sum(1 for c in cmds if c[2] == SEC_D)} drum), "
@@ -1444,7 +1476,8 @@ def main(argv=None) -> int:
     config = ("2x saw + causal 2x filter candidate" if a.filter2x else
               "2x saw candidate" if a.osc2x else "legacy single-rate waveform")
     print(f"verify_synth_top: selected {config}; compile defines: {', '.join(defines) or '(none)'}")
-    print(f"verify_synth_top: simulator backend {a.simulator}")
+    print(f"verify_synth_top: simulator backend {a.simulator}; top selection WITH_DRUMS="
+          f"{0 if a.voice_only else 1} ({'the voice alone' if a.voice_only else 'the joined chip'})")
     # The bench closes I2S at the final sample boundary and drops the three
     # serializer periods still in flight.  Give the M5A transport check three
     # drain frames so its *modelled* phrase length remains unchanged while the
@@ -1452,9 +1485,20 @@ def main(argv=None) -> int:
     sim_frames = tail + (3 if focused else 0)
     envtrace_path = os.path.join(a.outdir, "top_envtrace.txt") if a.envtrace else None
     out = simulate(defines, a.outdir, sim_frames, rtl_dir=a.rtl, simulator=a.simulator,
-                   envtrace_path=envtrace_path)
+                   envtrace_path=envtrace_path, voice_only=a.voice_only)
     if out is None:
         return 2
+    # ---- WHICH top selection was built: reported by the bench, checked here ----
+    # The selection reaches the DUT as a named parameter override. A launcher
+    # that dropped it would simulate the joined chip and call it the voice alone.
+    want_sel = 0 if a.voice_only else 1
+    if out["top_selection"] is None:
+        print("verify_synth_top: REFUSED -- the bench did not report which top selection it "
+              "elaborated; it cannot be checked and will not be assumed"); return 2
+    if out["top_selection"] != want_sel:
+        print(f"verify_synth_top: REFUSED -- the bench elaborated WITH_DRUMS={out['top_selection']} "
+              f"and {want_sel} was asked for"); return 2
+    LAST.update(top_selection=out["top_selection"])
 
     # ---- WHICH top level was built, recorded, not inferred -------------------
     pv = provenance(out["sources"])
@@ -1466,7 +1510,7 @@ def main(argv=None) -> int:
           + (f"; {len(swapped_in)} source(s) taken from {a.rtl}: {', '.join(swapped_in)}" if swapped_in
              else "; every source from rtl-sketch/"))
     LAST.update(provenance=pv, cover=cover, rtl_dir=a.rtl,
-                oscillator_config=config, compile_defines=defines)
+                oscillator_config=config, compile_defines=defines, top_selection=out["top_selection"])
 
     # ---- the deadline, the overrun and the strobe: preconditions, asserted ----
     rep = "\n".join(out["report"])
@@ -1704,6 +1748,9 @@ def main(argv=None) -> int:
     if mism == 0 and swap == 0 and width == 0 and core_bad == 0:
         print(f"verify_synth_top: PASS -- {nper} I2S periods decoded from the wire, every one identical "
               f"to the model; both channels agree; every slot 32 BCLK; the core's own stream matches too")
+        if a.voice_only:
+            print(f"verify_synth_top: top selection WITH_DRUMS=0, the voice alone, strobe cycle "
+                  f"{worst} of 256, {missing_s} frame(s) without a sample, busy at {busy} tick(s)")
         if a.m5a:
             print(f"verify_synth_top: {case_id} path verified from SPI pins through the production voice and I2S pins")
         if a.drum_solo:

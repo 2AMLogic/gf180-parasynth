@@ -29,12 +29,18 @@
 //                  frame would move the model with it and the test could never
 //                  see it.
 //   +frames=N      run this many frames after the last write
+//
+// WITH_DRUMS selects which chip the bench builds, by the same named-parameter
+// override the ORFS flow uses (VERILOG_TOP_PARAMS): 1, the default, is the joined
+// chip; 0 is the voice alone (synth_top.v, issue #1049). The bench REPORTS the
+// selection it elaborated, and verify_synth_top.py refuses a run whose report
+// does not name the selection it asked for.
 `timescale 1ns/1ps
-module tb_top_bx;
+module tb_top_bx #(parameter WITH_DRUMS = 1);
     reg clk = 0, rst_n = 0;
     reg sck = 0, mosi = 0, cs_n = 1;
     wire miso, bclk, lrclk, sdata;
-    synth_top dut (.clk(clk), .rst_n_pad(rst_n), .sck(sck), .mosi(mosi), .cs_n(cs_n), .miso(miso),
+    synth_top #(.WITH_DRUMS(WITH_DRUMS)) dut (.clk(clk), .rst_n_pad(rst_n), .sck(sck), .mosi(mosi), .cs_n(cs_n), .miso(miso),
                    .bclk(bclk), .lrclk(lrclk), .sdata(sdata));
     always #40.69 clk = ~clk;                                      // 12.288 MHz
 
@@ -173,6 +179,8 @@ module tb_top_bx;
                  n_strobe, n_nostrobe, worst_cyc);
         $display("tb_top_bx: datapath busy at a tick: %0d (must be 0); overrun %0d; overflow %0d",
                  busy_at_tick, dut.overrun, dut.u_spi.overflow);
+        $display("tb_top_bx: top selection WITH_DRUMS=%0d (%s)", WITH_DRUMS,
+                 WITH_DRUMS ? "the joined chip" : "the voice alone");
         if (i2s_fd) $fclose(i2s_fd);
         if (samp_fd) $fclose(samp_fd);
         if (wr_fd) $fclose(wr_fd);

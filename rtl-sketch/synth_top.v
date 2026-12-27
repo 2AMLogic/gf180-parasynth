@@ -23,6 +23,14 @@
 //   gone; `drum_kit` is the engine verify_drums.py shows bit-exact against
 //   model/drums_fx.py, and drum_regs.v is its control image.
 //
+//   WITH_DRUMS = 0 (issue #1049) selects THE VOICE ALONE at elaboration: no drum
+//   page, `drum_regs` and `drum_kit` absent from the hierarchy, the two drum buses
+//   tied to zero and the drum input reported ready in every cycle, so the master
+//   mix never waits for a section that is not there. Everything else -- link, voice,
+//   ladder, VCA, I2S, the frame schedule -- is the same RTL as the joined chip. The
+//   default is the joined chip and its hierarchy is unchanged apart from living
+//   under `g_drums`.
+//
 //   REAL, verified bit-exact against a model:  ladder_dp_n (inside voice_dp; each channel),
 //                                              modal_dp and drum_dp (inside drum_kit)
 //   REAL, verified through the pins:           spi_ctl (verify_ctl.py: every write of both
@@ -50,6 +58,7 @@ module synth_top #(
     parameter MODES = 16,
     parameter NUMS  = 11,
     parameter STOPS = 11,
+    parameter WITH_DRUMS = 1,         // 1: the joined chip; 0: the voice alone (issue #1049)
     parameter WITH_UART = 0,          // second control front end on the UART pins
     parameter UART_BAUD = 115_200,
     parameter UART_EVQ_DEPTH = 64,
@@ -142,48 +151,72 @@ module synth_top #(
     wire rst_n_dp  = rst_n & ~soft_rst;
 
     // ---- the drum section: its control image and the engine (DR 0008) ----------------
+    // WITH_DRUMS selects it at elaboration (issue #1049). The default is the joined chip.
     wire                  d_soft_rst;
-    wire [STOPS-1:0]      d_stops;
-    wire [STOPS*16-1:0]   d_accent;
-    wire [6*24-1:0]       d_osc;
-    wire [ENVS*27-1:0]    d_ectl;
-    wire [ENVS*24-1:0]    d_peak;
-    wire [ENVS*16-1:0]    d_rate;
-    wire [ENVS*16-1:0]    d_frate;
-    wire [PATHS*25-1:0]   d_path;
-    wire [MODES*26-1:0]   d_a1, d_a2;
-    wire [MODES*16-1:0]   d_amp;
-    wire [MODES*2-1:0]    d_num;
-    wire rst_n_drum = rst_n & ~d_soft_rst;
-    drum_regs #(.ENVS(ENVS), .PATHS(PATHS), .MODES(MODES), .STOPS(STOPS)) u_dregs (
-        .clk(clk), .rst_n(rst_n_drum), .wr_valid(wr_drum), .wr_addr(wr_addr), .wr_data(wr_data),
-        .soft_rst(d_soft_rst),
-        .stops(d_stops), .accent_bus(d_accent), .osc_inc_bus(d_osc),
-        .env_ctl_bus(d_ectl), .env_peak_bus(d_peak), .env_rate_bus(d_rate), .env_frate_bus(d_frate), .path_bus(d_path),
-        .a1_bus(d_a1), .a2_bus(d_a2), .amp_bus(d_amp), .num_bus(d_num));
-
     wire signed [21:0] dmix;                 // the mix bus (15.5), 22 bits, exact:
-                                             // 23 paths x 17 bits needs 22 (revision 10)
+                                              // 23 paths x 17 bits needs 22 (revision 10)
     wire signed [18:0] body;                 // the body bus (15.6), 19 bits Q4.15
     wire               mix_valid, body_valid;
-    drum_kit #(.ENVS(ENVS), .PATHS(PATHS), .MODES(MODES), .NUMS(NUMS), .STOPS(STOPS)) u_drums (
-        .clk(clk), .rst_n(rst_n_drum), .frame_tick(go),
-        .stops(d_stops), .accent_bus(d_accent), .osc_inc_bus(d_osc),
-        .env_ctl_bus(d_ectl), .env_peak_bus(d_peak), .env_rate_bus(d_rate), .env_frate_bus(d_frate), .path_bus(d_path),
-        .a1_bus(d_a1), .a2_bus(d_a2), .amp_bus(d_amp), .num_bus(d_num),
-        .mix_out(dmix), .mix_valid(mix_valid), .body_out(body), .body_valid(body_valid));
-
     // `drum_done` is the handshake of ARCHITECTURE 4.4: cleared at `go`, set only
     // when THIS frame's two buses are on the wires. The master mix waits for it.
-    reg drum_done, drum_run;
-    assign drum_busy = drum_run;
-    always @(posedge clk) begin
-        if (!rst_n_drum) begin drum_done <= 1'b0; drum_run <= 1'b0; end
-        else begin
-            if (go) begin drum_done <= 1'b0; drum_run <= 1'b1; end
-            else if (body_valid) begin drum_done <= 1'b1; drum_run <= 1'b0; end
+    wire               drum_done;
+    wire rst_n_drum = rst_n & ~d_soft_rst;
+    generate if (WITH_DRUMS) begin : g_drums
+        wire [STOPS-1:0]      d_stops;
+        wire [STOPS*16-1:0]   d_accent;
+        wire [6*24-1:0]       d_osc;
+        wire [ENVS*27-1:0]    d_ectl;
+        wire [ENVS*24-1:0]    d_peak;
+        wire [ENVS*16-1:0]    d_rate;
+        wire [ENVS*16-1:0]    d_frate;
+        wire [PATHS*25-1:0]   d_path;
+        wire [MODES*26-1:0]   d_a1, d_a2;
+        wire [MODES*16-1:0]   d_amp;
+        wire [MODES*2-1:0]    d_num;
+        drum_regs #(.ENVS(ENVS), .PATHS(PATHS), .MODES(MODES), .STOPS(STOPS)) u_dregs (
+            .clk(clk), .rst_n(rst_n_drum), .wr_valid(wr_drum), .wr_addr(wr_addr), .wr_data(wr_data),
+            .soft_rst(d_soft_rst),
+            .stops(d_stops), .accent_bus(d_accent), .osc_inc_bus(d_osc),
+            .env_ctl_bus(d_ectl), .env_peak_bus(d_peak), .env_rate_bus(d_rate), .env_frate_bus(d_frate), .path_bus(d_path),
+            .a1_bus(d_a1), .a2_bus(d_a2), .amp_bus(d_amp), .num_bus(d_num));
+        drum_kit #(.ENVS(ENVS), .PATHS(PATHS), .MODES(MODES), .NUMS(NUMS), .STOPS(STOPS)) u_drums (
+            .clk(clk), .rst_n(rst_n_drum), .frame_tick(go),
+            .stops(d_stops), .accent_bus(d_accent), .osc_inc_bus(d_osc),
+            .env_ctl_bus(d_ectl), .env_peak_bus(d_peak), .env_rate_bus(d_rate), .env_frate_bus(d_frate), .path_bus(d_path),
+            .a1_bus(d_a1), .a2_bus(d_a2), .amp_bus(d_amp), .num_bus(d_num),
+            .mix_out(dmix), .mix_valid(mix_valid), .body_out(body), .body_valid(body_valid));
+
+        reg done, run;
+        assign drum_done = done;
+        assign drum_busy = run;
+        always @(posedge clk) begin
+            if (!rst_n_drum) begin done <= 1'b0; run <= 1'b0; end
+            else begin
+                if (go) begin done <= 1'b0; run <= 1'b1; end
+                else if (body_valid) begin done <= 1'b1; run <= 1'b0; end
+            end
         end
-    end
+    end else begin : g_no_drums
+        // The voice alone. The two buses carry no signal, the section is never
+        // busy, and the drum input is ready in EVERY cycle: there is nothing to
+        // wait for, so the master mix finishes each frame on the voice's own cue.
+        // A SEC = 1 write still crosses the link and is dropped -- `wr_drum` has
+        // no reader here.
+        assign d_soft_rst = 1'b0;
+        assign dmix = 22'sd0;
+        assign body = 19'sd0;
+        assign mix_valid = 1'b0;
+        assign body_valid = 1'b0;
+        assign drum_busy = 1'b0;
+`ifdef INJECT_BUG_DRUM_READY_STALL
+        // Negative control: the voice alone with its drum input never reported
+        // ready. The master mix waits in S_YWAIT for a drum section that is not
+        // there: the voice is busy at every tick and no sample is strobed.
+        assign drum_done = 1'b0;
+`else
+        assign drum_done = 1'b1;
+`endif
+    end endgenerate
 
     // ---- the two integration defects this join can have, as negative controls ---------
     // Both produce PLAUSIBLE audio -- a full kit under a note, one frame out of
@@ -216,13 +249,19 @@ module synth_top #(
 `endif
 
     // ---- the voice, the ladder, the master mix -------------------------------------------
-    wire signed [15:0] sample;
+    wire signed [15:0] sample_core;
     wire        sample_valid;
     voice_dp u_voice (.clk(clk), .rst_n(rst_n_dp), .go(go),
                       .wr_valid(wr_voice), .wr_flag(wr_flag), .wr_addr(wr_addr), .wr_data(wr_data),
                       .dmix(dmix_v), .body(body_v), .drum_done(done_v),
-                      .sample(sample), .sample_valid(sample_valid), .busy(voice_busy),
+                      .sample(sample_core), .sample_valid(sample_valid), .busy(voice_busy),
                       .mixed(), .ae(), .fe(), .cut(), .k_eff(), .y19());
+`ifdef INJECT_BUG_VOICE_SILENT
+    // Negative control: a note is driven over SPI and the chip emits silence.
+    wire signed [15:0] sample = 16'sd0;
+`else
+    wire signed [15:0] sample = sample_core;
+`endif
 
     // ---- I2S -------------------------------------------------------------------------------
     i2s_tx u_i2s (.clk(clk), .rst_n(rst_n), .cyc(cyc), .sample_valid(sample_valid), .sample(sample),
