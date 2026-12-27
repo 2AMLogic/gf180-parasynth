@@ -270,7 +270,27 @@ python3 pnr/orfs/collect_voice_only.py --help      # how the evidence directory 
 Step 3's source form reads `rtl-sketch/*.v`, which includes testbenches; the
 hierarchy check only looks at the cells under `synth_top`, so they are ignored.
 
-## 6. What this does not establish
+## 6. What the RTL change touches outside `pnr/`
+
+`synth_top.v` is a compiled source of the Arty image, and the FPGA publication
+path binds its evidence to the exact bytes it compiled. Moving it — as any change
+to a compiled source does — leaves that evidence stale until the release lane
+re-binds it:
+
+- `fpga/reports/arty/xdc-binding/binding.json` was re-run on this tree
+  (`fpga/verify_xdc_binding.py --outdir fpga/reports/arty/xdc-binding`, 0 problems
+  across 9 properties) and is committed here.
+- `arty_a7_top` still binds `fpga/reports/arty/r2-clean/verification.json`, which
+  covers the previous `synth_top.v` (`tools/check_arty_evidence_binding.py` →
+  STALE, naming the file). The remedy it prints is the release lane's: re-run
+  `fpga/verify_uart_bridge.py --scenario phrase` and `--start-red` on this tree,
+  add the record as a new directory, and re-derive the release record — and a
+  release record names an image, so a truthful one needs a Vivado build on the
+  box. None of that was done here; ~35 of `pytest fpga/` fail on this branch for
+  that reason and pass at the parent commit.
+
+## 7. What this does not establish
+
 
 - **No routing, no timing closure, no DRC, no slot commitment.** Placement at 0.78
   density is not a routability claim; the joined chip's routed runs in
