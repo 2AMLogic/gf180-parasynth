@@ -19,9 +19,9 @@ TREE, the files are read from this checkout and REFUSED unless they are byte-ide
 to COMMIT's (so evidence cannot be collected for a run whose inputs have since moved);
 with TREE, the staged inputs, including ROMs, must match COMMIT.
 
-Either way exactly one batch record must match: it pins ORFS_IMAGE to --image,
-and its launcher, work directory, flow variant and the tech-map paths Yosys read
-must agree with the logs. OUT is replaced only by a complete collection. A log larger than --keep-bytes is
+Either way exactly one batch record may be able to write the log directory, and
+that one must pin ORFS_IMAGE to --image, have succeeded, and agree with the logs
+on launcher, work directory, flow variant and the tech-map paths Yosys read. OUT is replaced only by a complete collection. A log larger than --keep-bytes is
 replaced by a receipt of its tool and input-path lines with the full file's sha256 and line count recorded, so a
 reader can tell a receipt from the log.
 
@@ -84,29 +84,59 @@ def batch_records(paths):
     return recs
 
 
+def may_write(command, logdir):
+    """Could this recorded command have written LOGDIR? True unless it provably could not.
+
+    Ownership is decided before the image, the exit status or anything else
+    about a record is judged: a second writer that would be refused on its own
+    still overwrote the files. Only a single run-orfs.sh invocation with one
+    flow variant and an absolute work directory can be ruled out."""
+    if "run-orfs.sh" not in command:
+        return False
+    if any(c in command for c in "$`\n"):
+        return True
+    try:
+        lex = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        args = list(lex)
+    except ValueError:
+        return True
+    if any(a and not a.strip("();<>|&") for a in args):
+        return True
+    if args[:1] == ["env"]:
+        args.pop(0)
+    env = {}
+    while args and "=" in args[0]:
+        key, value = args.pop(0).split("=", 1)
+        env[key] = value
+    variants = [a.split("=", 1)[1] for a in args[2:] if a.startswith("FLOW_VARIANT=")]
+    if len(args) < 2 or not args[0].endswith("run-orfs.sh") or len(variants) != 1:
+        return True
+    work = Path(env.get("ORFS_WORK", Path(ROOT) / Path(args[0]).parent / "work"))
+    if not work.is_absolute():
+        return True
+    return (work / "logs/gf180" / args[1] / variants[0]).resolve() == Path(logdir).resolve()
+
+
 def find_cmd(recs, variant, tree, logdir, image):
     """The ONE batch record that produced LOGDIR; anything else is refused.
 
-    A record matches on flow variant, launcher, work directory, image and what
-    Yosys read back. Two matches share a log directory, so neither can be
-    credited with its files."""
-    hits, reason = [], "no batch record names this flow variant"
-    for rec in recs:
-        if f"FLOW_VARIANT={variant}" not in shlex.split(rec["cmd"]):
-            continue
-        try:
-            check_run(tree, variant, rec["cmd"], Path(logdir) / "1_2_yosys.log", logdir, image)
-        except (OSError, ValueError) as exc:
-            reason = str(exc)
-            continue
-        hits.append(rec)
-    if not hits:
-        raise ValueError(reason)
-    if len(hits) > 1:
-        raise ValueError(f"ambiguous: {len(hits)} batch records could have written {logdir}")
-    if hits[0].get("state") != "PASS" or hits[0].get("rc") != 0:
+    Every record that could have written LOGDIR counts, whatever its image or
+    exit status. Only a sole writer is then qualified: flow variant, launcher,
+    work directory, image, what Yosys read back, and success."""
+    writers = [rec for rec in recs if may_write(rec["cmd"], logdir)]
+    if len(writers) > 1:
+        raise ValueError(f"ambiguous: {len(writers)} batch records could have written {logdir}")
+    named = [rec for rec in recs if f"FLOW_VARIANT={variant}" in shlex.split(rec["cmd"])]
+    if not writers and len(named) == 1:
+        writers = named                  # it cannot pass; check_run says why
+    if not writers or writers[0] not in named:
+        raise ValueError(f"no batch record names this flow variant and could have written {logdir}")
+    rec = writers[0]
+    check_run(tree, variant, rec["cmd"], Path(logdir) / "1_2_yosys.log", logdir, image)
+    if rec.get("state") != "PASS" or rec.get("rc") != 0:
         raise ValueError("the matching run did not complete successfully")
-    return hits[0]
+    return rec
 
 
 def parse_invocation(command, tree, variant, image):
@@ -217,6 +247,9 @@ def main(argv=None) -> int:
     ap.add_argument("--keep-bytes", type=int, default=250_000)
     ap.add_argument("--image", default=IMAGE)
     a = ap.parse_args(argv)
+    if not a.run:
+        print("collect_voice_only: REFUSED -- no --run: an empty collection would replace the evidence")
+        return 2
     sources = {}
     for spec in a.source:
         name, _, rest = spec.partition("=")

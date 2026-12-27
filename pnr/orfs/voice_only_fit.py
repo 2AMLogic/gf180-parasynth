@@ -28,7 +28,8 @@ report    First qualify this batch's sibling control-replay-d1e5068 against the
           archive and its recorded source paths. Only then read placement from
           the run's own stage files (an evidence directory in the layout of
           pnr/orfs/evidence/voice_only/), each matching the digest in that
-          arm's receipt of a successful placement run on the pinned image. It
+          arm's receipt of a successful placement run on the pinned image whose
+          command selected the voice the arm is named for. It
           re-derives every number it prints: rectangles from the floorplan
           log, utilisation from the placed area over the fixed core, headroom
           as the difference. A die that is not the quarter slot, an unexplained
@@ -270,6 +271,43 @@ def _rects_from_log(path: str) -> dict:
     return rects
 
 
+# What each voice arm claims to have synthesised: its flow variant and its defines.
+# Both select the voice alone, by WITH_DRUMS=0.
+SHIP_DEFINES = ["-DVOICE_FILTER_2X", "-DVOICE_OSC_2X"]
+ARMS = {"legacy": ("voice_legacy", []), "ship": ("voice_ship", SHIP_DEFINES)}
+# The only make words a fit run may carry. Anything else (VERILOG_FILES,
+# DESIGN_CONFIG, SYNTH_HIERARCHICAL, ...) could change what was synthesised.
+MAKE_GOALS = {"synth", "floorplan", "place", "finish"}
+MAKE_VARS = {"FLOW_VARIANT", "DIE_AREA", "CORE_AREA", "PLACE_DENSITY", "VERILOG_TOP_PARAMS",
+             "VERILOG_DEFINES"}
+
+
+def check_selection(name: str, flow_variant: str, make_args: list[str]) -> None:
+    """The arm's NAME is what gets quoted, so its recorded run must have built that voice."""
+    claim = re.fullmatch(r"voice-(legacy|ship)-[0-9a-f]+", name)
+    if not claim:
+        raise ValueError(f"{name} does not name a voice-legacy or voice-ship arm")
+    variant, defines = ARMS[claim[1]]
+    if flow_variant != variant:
+        raise ValueError(f"{name} needs flow variant {variant}, not {flow_variant}")
+    values, goals = {}, set()
+    for arg in make_args:
+        key, sep, value = arg.partition("=")
+        if not sep and arg in MAKE_GOALS:
+            goals.add(arg)
+        elif sep and key in MAKE_VARS and key not in values:
+            values[key] = value
+        else:
+            raise ValueError(f"the arm's command carries {arg!r}, which may change the selection")
+    if values.get("VERILOG_TOP_PARAMS", "").split() != ["WITH_DRUMS", "0"]:
+        raise ValueError(f"{name} needs VERILOG_TOP_PARAMS='WITH_DRUMS 0', the voice alone")
+    got = sorted(values.get("VERILOG_DEFINES", "").split())
+    if got != defines:
+        raise ValueError(f"{name} needs VERILOG_DEFINES {defines}, the command has {got}")
+    if not goals & {"place", "finish"}:
+        raise ValueError("the arm's command did not run detailed placement")
+
+
 def report(evidence_dir: str, out=None) -> int:
     """Return a placement verdict only after this batch reproduces the archive."""
     run_dir = Path(evidence_dir)
@@ -325,8 +363,7 @@ def report(evidence_dir: str, out=None) -> int:
         source, prefix = measured["source_tree"], "git archive of the commit, staged at "
         tree = source[len(prefix):] if source.startswith(prefix) else None
         _, targets = parse_invocation(measured["command"], tree, measured["flow_variant"], IMAGE)
-        if not {"place", "finish"} & set(targets):
-            raise ValueError("the arm's command did not run detailed placement")
+        check_selection(measured["name"], measured["flow_variant"], targets)
         for name in ("1_synth.json", "2_1_floorplan.json", "3_5_place_dp.json", "2_1_floorplan.log",
                      "3_5_place_dp.log", "3_3_place_gp.log", "2_3_floorplan_tapcell.log"):
             if measured["files_sha256"].get(name) != sha256(run_dir / name):

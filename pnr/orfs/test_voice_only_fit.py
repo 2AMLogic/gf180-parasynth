@@ -602,3 +602,66 @@ def test_a_refused_collection_keeps_the_previous_one(tmp_path, monkeypatch):
     rc, out = _collect(tmp_path, logs, [command])
     assert rc == 0, out
     assert not previous.exists() and (tmp_path / "collection/test/1_synth.json").is_file()
+
+
+# ----------------------------------------------- selection, writers, empty ----
+def _claim(tmp_path, name, edit):
+    """Legacy's placement under NAME, with its command edited and consistent otherwise."""
+    selection = _copy_evidence(tmp_path)
+    arm = selection.rename(tmp_path / name)
+    path = arm / "run.json"
+    meta = json.loads(path.read_text())
+    meta["name"] = name
+    meta["command"], meta["flow_variant"] = edit(meta["command"])
+    path.write_text(json.dumps(meta))
+    return _cli("report", arm)
+
+
+SHIP_ARG = "VERILOG_DEFINES=-DVOICE_OSC_2X\\ -DVOICE_FILTER_2X"
+
+
+def _as_ship(command, extra=SHIP_ARG):
+    return command.replace("voice_legacy", "voice_ship") + " " + extra, "voice_ship"
+
+
+@pytest.mark.parametrize(("name", "edit", "reason"), [
+    ("voice-ship-afe54f98", lambda c: (c, "voice_legacy"), "needs flow variant voice_ship"),
+    ("voice-ship-afe54f98", lambda c: _as_ship(c, ""), "needs VERILOG_DEFINES"),
+    ("voice-ship-afe54f98", lambda c: _as_ship(c, "VERILOG_DEFINES=-DVOICE_OSC_2X"), "needs VERILOG_DEFINES"),
+    ("voice-legacy-afe54f98", lambda c: (c + " " + SHIP_ARG, "voice_legacy"), "needs VERILOG_DEFINES"),
+    ("voice-legacy-afe54f98", lambda c: (c.replace("WITH_DRUMS\\ 0", "WITH_DRUMS\\ 1"), "voice_legacy"),
+     "WITH_DRUMS 0"),
+    ("voice-legacy-afe54f98", lambda c: (c + " SYNTH_HIERARCHICAL=1", "voice_legacy"), "may change"),
+    ("joined-legacy-afe54f98", lambda c: (c, "voice_legacy"), "does not name"),
+], ids=["mislabeled", "defines-omitted", "one-define", "legacy-with-2x", "drums", "extra-var", "not-voice"])
+def test_report_binds_the_arm_name_to_the_synthesised_voice(tmp_path, name, edit, reason):
+    result = _claim(tmp_path, name, edit)
+    assert result.returncode == 2 and reason in result.stdout, result.stdout
+    assert "FITS AT PLACEMENT" not in result.stdout
+
+
+def test_report_accepts_a_shipping_command_with_both_defines(tmp_path):
+    result = _claim(tmp_path, "voice-ship-afe54f98", _as_ship)
+    assert result.returncode == 0, result.stdout
+
+
+@pytest.mark.parametrize("second", [
+    lambda c: c.replace(collector.IMAGE, "openroad/orfs:latest"),
+    lambda c: c.replace(f"ORFS_IMAGE={collector.IMAGE} ", ""),
+    lambda c: c + " && true",
+], ids=["other-image", "unpinned", "compound"])
+def test_collector_counts_every_writer_before_qualifying_any(tmp_path, monkeypatch, second):
+    logs, command = _checkout_run(tmp_path, monkeypatch, "work")
+    rc, out = _collect(tmp_path, logs, [command, second(command)])
+    assert rc == 2 and "ambiguous" in out, out
+    assert not (tmp_path / "collection").exists()
+
+
+def test_an_empty_collection_keeps_the_previous_receipt(tmp_path):
+    previous = tmp_path / "collection/run.json"
+    previous.parent.mkdir()
+    previous.write_text("previous receipt")
+    result = subprocess.run([sys.executable, Path(HERE) / "collect_voice_only.py", "--out", previous.parent],
+                            capture_output=True, text=True)
+    assert result.returncode == 2 and "no --run" in result.stdout, result.stdout
+    assert previous.read_text() == "previous receipt"

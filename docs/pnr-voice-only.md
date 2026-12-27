@@ -186,15 +186,44 @@ python3 pnr/orfs/collect_voice_only.py --out "$run/collection" --batch "$run/rep
 Keep the collected metrics, log and receipt together when replacing the failed
 replay. The check compares the bundled metrics again before publishing fit.
 
-Both the collector and the report need `ORFS_IMAGE` pinned on the recorded
-command, because `run-orfs.sh` honors an inherited one. The collector also needs
-exactly one batch record per work directory and variant, so run each collected
-arm as one command, or keep the other attempts out of its `--batch` file. The
-voice receipts committed here predate the pin. A passing replay would not by
-itself release their placement: those arms have to be run and collected again.
-The report reads only stage files listed in the arm's own receipt, and refuses a
-placement whose area, utilisation or `check_placement` counts contradict each
-other.
+The collector and the report need `ORFS_IMAGE` pinned on the recorded command,
+because `run-orfs.sh` honors an inherited one. The voice receipts committed here
+predate the pin, so a passing replay alone would not release their placement.
+Those arms have to be run and collected again. Continue in the same shell to do
+that: one staged source, one invocation per arm, and a work directory no other
+command uses. The report reads the control beside each arm, so all three are
+collected together.
+
+```sh
+mkdir "$run/arms"
+git archive -o "$run/arms.tar" 31d01fc0 -- rtl-sketch spec/reference/tables \
+    pnr/orfs/synth_top pnr/orfs/gf180_7t
+tar -xf "$run/arms.tar" -C "$run/arms"
+cp pnr/orfs/run-orfs.sh "$run/arms/pnr/orfs/"
+arm() {  # NAME VARIANT [extra make words, quoted for the recorded command]
+    echo "env ORFS_IMAGE=openroad/orfs:26Q3-296-gda37dce1c@sha256:ebc8142da6d65d1a1e9a528aa2cedcde356243465dd859af8d3ade51075f8cb2 ORFS_WORK='$run/work-$1' '$run/arms/pnr/orfs/run-orfs.sh' synth_top FLOW_VARIANT=$2 'VERILOG_TOP_PARAMS=WITH_DRUMS 0' PLACE_DENSITY=0.78 'DIE_AREA=0 0 1314.88 1317.12' 'CORE_AREA=10.64 11.76 1304.24 1305.36' $3 synth floorplan place"
+}
+python3 tools/run_all.py --serial --json "$run/arms.json" \
+    "$(arm legacy voice_legacy)" \
+    "$(arm ship voice_ship "'VERILOG_DEFINES=-DVOICE_OSC_2X -DVOICE_FILTER_2X'")"
+files=1_synth.json,1_2_yosys.log,2_1_floorplan.json,2_1_floorplan.log,2_3_floorplan_tapcell.log,3_3_place_gp.log,3_5_place_dp.json,3_5_place_dp.log
+python3 pnr/orfs/collect_voice_only.py --out "$run/fit" \
+    --batch "$run/replay.json" --batch "$run/arms.json" \
+    --run "control-replay-d1e5068=$logs:1_synth.json,1_synth.log,1_2_yosys.log" \
+    --source "control-replay-d1e5068=2c7e3b53:$run/staged" --variant control-replay-d1e5068=archived \
+    --run "voice-legacy-31d01fc0=$run/work-legacy/logs/gf180/synth_top/voice_legacy:$files" \
+    --source "voice-legacy-31d01fc0=31d01fc0:$run/arms" --variant voice-legacy-31d01fc0=voice_legacy \
+    --run "voice-ship-31d01fc0=$run/work-ship/logs/gf180/synth_top/voice_ship:$files" \
+    --source "voice-ship-31d01fc0=31d01fc0:$run/arms" --variant voice-ship-31d01fc0=voice_ship
+```
+
+The collector refuses when more than one batch record could have written a log
+directory, whatever image or exit status each had. After a retry, use a new work
+directory. The report takes an arm only if its name matches its command:
+`voice-legacy-*` needs `WITH_DRUMS 0` and no defines, and `voice-ship-*` needs
+`WITH_DRUMS 0` and both 2× defines. It also reads only stage files listed in the
+arm's own receipt, and refuses a placement whose area, utilisation or
+`check_placement` counts contradict each other.
 
 The historical comparison and pin bench use the `WITH_DRUMS` RTL. Revision
 `31d01fc0` contains the bench and tools. Check the synthesis inputs against
