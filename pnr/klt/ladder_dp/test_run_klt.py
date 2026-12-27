@@ -650,6 +650,38 @@ def test_a_docker_that_is_absent_or_failing_reaps_nothing(tmp_path):
     assert run_klt.stop_own_openroad_containers(tmp_path, runner=runner) == []
 
 
+def test_a_docker_binary_that_is_not_installed_reaps_nothing(tmp_path, monkeypatch):
+    # The runner above comes back with exit 127; the real ``subprocess.run``
+    # has no shell and raises for a missing executable. The batch image has
+    # no docker at all, and job rs-20261227T172216Z-076893d6-s00 (#1085)
+    # died on that difference.
+    monkeypatch.setattr(run_klt, "DOCKER", "loom-no-such-docker-binary")
+    assert run_klt.own_openroad_containers(tmp_path) == []
+    assert run_klt.stop_own_openroad_containers(tmp_path) == []
+
+
+def test_a_timeout_on_a_host_without_docker_is_still_no_verdict(tmp_path, monkeypatch):
+    # The default reaper is the real one here. If it raises, the timeout
+    # becomes an exit-1 traceback and run.log is never written -- the stale
+    # committed run.log then travels back as a "found" output.
+    monkeypatch.setattr(run_klt, "DOCKER", "loom-no-such-docker-binary")
+    step = run_klt.run_step(
+        "place-and-route", ["klt", "place-and-route"],
+        tmp_path / "par_response.json", 60.0,
+        here=tmp_path, popen=_popen(timeout=True), grace_s=0.0,
+    )
+    assert step.timed_out
+    assert step.containers_stopped == []
+    assert run_klt.verdict_exit_code([step]) == run_klt.EXIT_NO_VERDICT
+    text = run_klt.format_run_log(
+        klt_version="klt 9.9.9", pdk_root=tmp_path, pdk=PDK, steps=[step],
+        netlist_note="netlist x.v", exit_code=run_klt.EXIT_NO_VERDICT,
+    )
+    assert "exit=timeout" in text
+    assert "openroad containers stopped=0" in text
+    assert "NO-VERDICT" in text
+
+
 # ------------------------------------------------------- the bounded run
 
 def test_the_committed_request_still_asks_for_a_full_route():
