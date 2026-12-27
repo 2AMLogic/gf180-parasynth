@@ -14,12 +14,12 @@ Outcomes, per this repository's exit contract (tools/exit_contract.py):
 
     exit 0  PASS     the case rendered and its record was written
     exit 1  FAIL     the calibration note rendered but its measurement failed
-                     (demo-artefact detector fired): no requested case is
-                     rendered, so nothing at --out is written or replaced
+                     (demo-artefact detector fired). The run skips all cases
+                     and writes only the optional --json run record
     exit 2  REFUSED  a precondition of the apparatus is unmet, so nothing was
                      measured: wrong plugin version, unstated licence, no
-                     plugin host, a rig that renders exact silence, or a rig
-                     that does not sound the pitch that was commanded
+                     plugin host, an unusable run-record path, or a rig that
+                     renders silence or sounds the wrong pitch
 
 REFUSED is first-class and distinct from FAIL on purpose (docs/failure-modes.md):
 a wrong plugin version or an unlicensed bundle is a correct instrument in a
@@ -261,6 +261,11 @@ def host_version() -> str:
         return "unstated"
 
 
+def _case_paths(out_dir: pathlib.Path, case_id: str) -> tuple[pathlib.Path, pathlib.Path]:
+    return (out_dir / f"{case_id}-miniv4-raw.wav",
+            out_dir / f"{case_id}-miniv4-manifest.json")
+
+
 def render_case(case: dict, rig: _Rig, licence: str, out_dir: pathlib.Path) -> dict:
     """Render one case from the suite definition and write its record.
 
@@ -292,7 +297,7 @@ def render_case(case: dict, rig: _Rig, licence: str, out_dir: pathlib.Path) -> d
             f"({case.get('sealing', 'no sealing statement')})")
     y = rig.render_note(int(note), phrase_s)
     out_dir.mkdir(parents=True, exist_ok=True)
-    wav_path = out_dir / f"{case['case_id']}-miniv4-raw.wav"
+    wav_path, rec_path = _case_paths(out_dir, case["case_id"])
     _write_float32_wav(wav_path, y)
     record = {
         "schema": 1,
@@ -314,7 +319,6 @@ def render_case(case: dict, rig: _Rig, licence: str, out_dir: pathlib.Path) -> d
                       ("subject", "split", "batch", "base_midi_note",
                        "patch", "phrase_s", "velocity")},
     }
-    rec_path = out_dir / f"{case['case_id']}-miniv4-manifest.json"
     rec_path.write_text(json.dumps(record, indent=1) + "\n")
     return record
 
@@ -350,6 +354,25 @@ def _list_cases(suite: dict) -> int:
     return OK
 
 
+def _conflicting_case_file(path: pathlib.Path, out_dir: pathlib.Path, suite: dict) -> pathlib.Path | None:
+    """Identify a case file the run record would use, including before it exists."""
+    try:
+        destination = path.resolve(strict=True)
+        exists = True
+    except FileNotFoundError:
+        destination = path.resolve()
+        exists = False
+    names = {path.name.casefold(), destination.name.casefold()}
+    for case in suite["cases"]:
+        for artifact in _case_paths(out_dir, case["case_id"]):
+            # --json can name an earlier render even after --out changes. Reserve
+            # the case filenames on case-insensitive volumes as well.
+            if (artifact.name.casefold() in names or destination == artifact.resolve()
+                    or (exists and artifact.exists() and destination.samefile(artifact))):
+                return artifact
+    return None
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -362,7 +385,8 @@ def main(argv=None) -> int:
     ap.add_argument("--licence-established", default=None, metavar="STATEMENT",
                     help="HOW the licence position was established, recorded verbatim")
     ap.add_argument("--json", default=None, metavar="PATH",
-                    help="write the run record (all outcomes) as JSON here")
+                    help="write the run record here (e.g. run.json inside --out); "
+                         "case WAV and manifest filenames are reserved")
     args = ap.parse_args(argv)
 
     try:
@@ -374,9 +398,20 @@ def main(argv=None) -> int:
     if args.list and not args.render:
         return _list_cases(suite)
 
+    out_dir = ROOT / args.out
+    if args.json:
+        try:
+            conflict = _conflicting_case_file(pathlib.Path(args.json), out_dir, suite)
+        except (OSError, RuntimeError) as why:  # pathlib < 3.13 uses RuntimeError for symlink loops
+            print(f"REFUSED  cannot resolve --json {args.json}: {why}")
+            return REFUSED
+        if conflict:
+            print(f"REFUSED  --json {args.json} conflicts with the case file {conflict.name}; "
+                  "choose a separate run record such as run.json")
+            return REFUSED
+
     run: dict = {"suite": rs.SUITE_V4, "requested": list(args.render),
                  "outcomes": {}, "records": {}}
-    out_dir = ROOT / args.out
     try:
         ident = check_plugin_version(PATH_MINIV4)
         licence = check_licence(args.licence_established)
@@ -394,9 +429,8 @@ def main(argv=None) -> int:
     if n_events > 0:
         why = (f"the calibration note carries {n_events} impulsive transient "
                f"event(s) -- the demo-artefact detector fired. No case was "
-               f"rendered and nothing under {out_dir} was written, so an "
-               f"earlier clean reference there is intact. A licensed plugin "
-               f"should come back clean; investigate before retrying")
+               f"rendered and no case WAV or manifest was written. A licensed "
+               f"plugin should come back clean; investigate before retrying")
         print(f"FAIL     {why}")
         run["outcome"] = "FAIL"
         run["failure"] = why
