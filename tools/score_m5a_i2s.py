@@ -20,7 +20,7 @@ import run_case
 import voice_fx as vf
 
 MEASUREMENT_SOURCES = (
-    "tools/score_m5a_i2s.py", "tools/i2s_transcript.py",
+    "tools/score_m5a_i2s.py", "tools/i2s_transcript.py", "tools/i2s_artifact.py",
     "tools/check_phrase_schedule.py", "rtl-sketch/tb_top_bx_timing.py",
     "tools/verify_m5a_filter2x_i2s.py",
     "tools/mono_m5a_score.py", "model/filter_rate_chain.py",
@@ -133,7 +133,8 @@ def main(argv=None) -> int:
     try:
         report_bytes = verification.read_bytes()
         report_text = report_bytes.decode()
-        wav_sha256 = hashlib.sha256(wav.read_bytes()).hexdigest()
+        wav_bytes = wav.read_bytes()
+        wav_sha256 = hashlib.sha256(wav_bytes).hexdigest()
         controls = validate_integration_report(
             report_text, wav_sha256, pulse_shape=a.pulse_shape,
             case_id=a.case, pulse_2x=a.pulse2x,
@@ -159,7 +160,7 @@ def main(argv=None) -> int:
             pulse_shape=controls["pulse_shape"],
             voice_factory=lambda: _candidate_factory(pulse_2x=controls["oscillator_pulse_oversample_2x"]),
             model_label=f"causal-reconstructed-2x-filter-headroom-{controls['pulse_shape']}-decoded-i2s",
-            output_path=candidate_audio, candidate_wav=wav, case_id=a.case)
+            output_path=candidate_audio, candidate_wav=wav_bytes, case_id=a.case)
     except (m5a.Refused, OSError, ValueError) as exc:
         print(f"score_m5a_i2s: REFUSED -- {exc}")
         return 2
@@ -209,7 +210,7 @@ def main(argv=None) -> int:
          "saw_cutoff_hz": controls["saw_cutoff_hz"],
          "saw_volume_correction_db": controls["saw_volume_correction_db"],
          "candidate_wav_sha256": measured["candidate_i2s_sha256"],
-         "scored_audio_artifact_sha256": hashlib.sha256(candidate_audio.read_bytes()).hexdigest(),
+         "scored_audio_artifact_sha256": measured["scored_audio_artifact_sha256"],
          "measurement_source_sha256": {
              rel: hashlib.sha256((ROOT / rel).read_bytes()).hexdigest()
              for rel in MEASUREMENT_SOURCES}})
@@ -241,7 +242,7 @@ def main(argv=None) -> int:
             "reference_sha256": measured["reference_sha256"],
             "reference_manifest_sha256": measured["manifest_sha256"],
             "decoded_i2s_sha256": wav_sha256,
-            "scored_audio_artifact_sha256": hashlib.sha256(candidate_audio.read_bytes()).hexdigest(),
+            "scored_audio_artifact_sha256": measured["scored_audio_artifact_sha256"],
             "spi_i2s_report_sha256": report_sha256,
             "events": measured["event_diagnostics"],
             "model_segments": measured["model_segments"],

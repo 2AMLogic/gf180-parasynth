@@ -219,18 +219,19 @@ def main(argv=None) -> int:
     ap.add_argument("runs", nargs="+", help="label=outdir (the directory holding top_wrs_*.txt)")
     ap.add_argument("--out", type=pathlib.Path, default=None)
     a = ap.parse_args(argv)
-    results = []
+    results = {}
     try:
         tgt = targets(json.loads(a.manifest.read_text()))
         for spec in a.runs:
             if "=" not in spec:
                 raise Refused(f"run {spec!r} is not label=outdir")
             label, d = spec.split("=", 1)
-            r = judge(tgt, read_log(pathlib.Path(d)))
-            results.append((label, r))
+            if label in results:
+                raise Refused(f"duplicate run label {label!r}")
+            results[label] = judge(tgt, read_log(pathlib.Path(d)))
         if a.out:
             try:
-                a.out.write_text(json.dumps(dict(results), indent=1) + "\n")
+                a.out.write_text(json.dumps(results, indent=1) + "\n")
             except OSError as exc:
                 raise Refused(f"cannot write schedule receipt {a.out}: {exc}") from exc
     except (Refused, OSError, json.JSONDecodeError) as exc:
@@ -242,7 +243,7 @@ def main(argv=None) -> int:
         # verdict the inputs never earned. The type and message are kept.
         print(f"REFUSED: checker error, not a verdict: {type(exc).__name__}: {exc}")
         return 2
-    for label, r in results:
+    for label, r in results.items():
         print(f"{label}: {r['verdict']} -- GATE_ON offsets {r['gate_on_offset_frames']}, "
               f"GATE_OFF offsets {r['gate_off_offset_frames']} frames against the manifest "
               f"(lead-in {r['lead_in_frames']:+d}, drift {r['gate_on_drift_frames']}, "
@@ -250,7 +251,7 @@ def main(argv=None) -> int:
               f"{TOLERANCE_FRAMES})")
         for v in r["violations"]:
             print(f"  {label}: {v}")
-    return int(any(r["verdict"] != "PASS" for _, r in results))
+    return int(any(r["verdict"] != "PASS" for r in results.values()))
 
 
 if __name__ == "__main__":

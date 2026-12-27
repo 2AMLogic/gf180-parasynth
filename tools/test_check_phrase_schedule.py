@@ -465,6 +465,24 @@ def test_unwritable_receipt_refuses_without_announcing_a_verdict(tmp_path, capsy
     assert "PASS" not in diagnostic
 
 
+def test_duplicate_run_labels_cannot_hide_a_failed_run_in_the_receipt(tmp_path, capsys):
+    legacy = RECEIPTS / "m5a-legacy-relative"
+    absolute = RECEIPTS / "m5a-absolute"
+    receipt = tmp_path / "receipt.json"
+    args = ["--manifest", str(M5A), "--out", str(receipt)]
+
+    assert cps.main([*args, f"legacy={legacy}", f"absolute={absolute}"]) == 1
+    previous = receipt.read_bytes()
+    assert {label: result["verdict"] for label, result in json.loads(previous).items()} == {
+        "legacy": "FAIL", "absolute": "PASS",
+    }
+    capsys.readouterr()
+
+    assert cps.main([*args, f"same={legacy}", f"same={absolute}"]) == 2
+    assert capsys.readouterr().out == "REFUSED: duplicate run label 'same'\n"
+    assert receipt.read_bytes() == previous
+
+
 def test_timing_map_refusal_reaches_the_shared_handler():
     with pytest.raises(refusal.Refused, match="timeline"):
         cps.targets({})

@@ -24,6 +24,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "model"))
 sys.path.insert(0, str(ROOT / "tools"))
 import audio_measure as am
+import i2s_artifact
 import voice_fx as vf
 import refusal
 
@@ -194,13 +195,12 @@ def _harmonic_signature(x, f0: float, *, context: str) -> dict:
         raise Refused(f"{context} harmonic_signature refused: {exc}") from exc
 
 
-def _load_i2s_candidate(path, required_samples: int):
+def _load_i2s_candidate(source, required_samples: int):
     """Load only a complete mono signed-int16 I2S phrase at the target rate."""
     from scipy.io import wavfile
 
-    candidate_path = pathlib.Path(path)
     try:
-        candidate_bytes = candidate_path.read_bytes()
+        candidate_bytes = source if isinstance(source, bytes) else pathlib.Path(source).read_bytes()
         digest = hashlib.sha256(candidate_bytes).hexdigest()
         sr, candidate = wavfile.read(io.BytesIO(candidate_bytes))
     except OSError as exc:
@@ -357,7 +357,7 @@ def measure(*, pulse_shape=M5A_PULSE_WAVE, voice_factory=None,
             candidate_wav=None, saw_cutoff_override=None,
             saw_volume_correction_db=None, case_id="M5A", inject="",
             keep_audio=True):
-    from scipy.io import wavfile
+    """Measure a case. An I2S candidate can be a path or a verified byte snapshot."""
     from measure_mono_m5a_reference import envelope_timing
 
     if case_id not in MANIFESTS:
@@ -560,13 +560,13 @@ def measure(*, pulse_shape=M5A_PULSE_WAVE, voice_factory=None,
     # The WAV is the record's artefact and an input to nothing above it: with
     # `keep_audio` off (`--no-audio`) none is written, and the record says so.
     audio_path = "not written (--no-audio)"
+    audio_sha256 = None
     if keep_audio:
         out = (ROOT / f"build/scorecard/{case_id}-model.wav"
                if output_path is None else pathlib.Path(output_path))
         pcm_out = np.clip(combined * 32768.0, -32768, 32767).astype("<i2")
         try:
-            out.parent.mkdir(parents=True, exist_ok=True)
-            wavfile.write(out, SR, pcm_out)
+            audio_sha256 = i2s_artifact.publish_wav(out, SR, pcm_out)
         except OSError as exc:
             raise Refused(f"cannot write the {case_id} model WAV {out}: {exc}") from exc
         try:
@@ -575,6 +575,7 @@ def measure(*, pulse_shape=M5A_PULSE_WAVE, voice_factory=None,
             audio_path = str(out)
     return {"analysis_version": ANALYSIS_VERSIONS[case_id],
             "metrics": metrics, "audio": audio_path,
+            "scored_audio_artifact_sha256": audio_sha256 if candidate_pcm is not None else None,
             "model_configuration": {
                 **engine_profile,
                 **(executed_voice_flags or {}),

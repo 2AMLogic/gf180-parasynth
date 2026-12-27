@@ -108,9 +108,11 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "model"))
 sys.path.insert(0, os.path.join(ROOT, "audition"))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
 import hashlib
 import shutil
 import numpy as np
+import i2s_artifact
 import voice_fx as vf
 import drums_fx as dx
 import synth_top_model as stm
@@ -1631,7 +1633,6 @@ def main(argv=None) -> int:
         # pins' own write log against the manifest -- not against the stimulus
         # that was built from it. A misplaced phrase is not this case's
         # stimulus, whatever the audio comparison says: REFUSED.
-        sys.path.insert(0, os.path.join(ROOT, "tools"))
         import check_phrase_schedule as cps
         try:
             tgt = (cps.targets(m5a["manifest"]) if not m5a["smoke"] else
@@ -1673,12 +1674,12 @@ def main(argv=None) -> int:
                   f"that is no longer {ens['case_id']}'s stimulus")
             return 2
         if a.schedule_out:
-            path = os.path.abspath(a.schedule_out)
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w") as fh:
-                json.dump(ens_schedule, fh, indent=1, sort_keys=True, default=int)
-            with open(path, "rb") as fh:
-                sched_sha = hashlib.sha256(fh.read()).hexdigest()
+            schedule_bytes = json.dumps(ens_schedule, indent=1, sort_keys=True, default=int).encode()
+            try:
+                sched_sha = i2s_artifact.publish_bytes(a.schedule_out, schedule_bytes)
+            except OSError as exc:
+                print(f"verify_synth_top: REFUSED -- cannot publish ensemble schedule: {exc}")
+                return 2
             print(f"verify_synth_top: ensemble schedule written to {a.schedule_out}")
             print(f"verify_synth_top: ensemble schedule sha256 {sched_sha}")
     f1cal_bad_words = 0
@@ -1775,12 +1776,12 @@ def main(argv=None) -> int:
         if not (a.m5a or a.drum_solo or a.ensemble):
             print("verify_synth_top: REFUSED -- --wav-out requires --m5a, --drum-solo or --ensemble")
             return 2
-        from scipy.io import wavfile  # only the WAV output needs SciPy (#1258)
-        os.makedirs(os.path.dirname(os.path.abspath(a.wav_out)), exist_ok=True)
-        wavfile.write(a.wav_out, 48000, wav_samples.astype(np.int16))
+        try:
+            wav_sha256 = i2s_artifact.publish_wav(a.wav_out, 48000, wav_samples.astype(np.int16))
+        except OSError as exc:
+            print(f"verify_synth_top: REFUSED -- cannot publish decoded I2S WAV: {exc}")
+            return 2
         print(f"verify_synth_top: decoded I2S WAV written to {a.wav_out}")
-        with open(a.wav_out, "rb") as fh:
-            wav_sha256 = hashlib.sha256(fh.read()).hexdigest()
         print(f"verify_synth_top: decoded I2S WAV sha256 {wav_sha256}")
     # the DUT's own stream, as a DIAGNOSTIC only
     sm = rows(out["samp"])

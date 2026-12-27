@@ -1,8 +1,10 @@
 import hashlib
+import json
 import os
 import pathlib
 import re
 import subprocess
+from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -212,6 +214,112 @@ def test_main_refuses_the_archived_wav_and_its_actual_transcript(tmp_path, monke
                         "--out", str(out)]) == 2
     assert "REFUSED -- report lacks a verified absolute M5A schedule" in capsys.readouterr().out
     assert not out.exists()
+
+
+@pytest.mark.parametrize("replace", [False, True], ids=["clean", "replaced"])
+def test_verifier_does_not_attest_a_wav_replaced_after_publish(tmp_path, monkeypatch, capsys, replace):
+    import builtins
+
+    import numpy as np
+
+    monkeypatch.syspath_prepend(str(scorer.ROOT / "rtl-sketch"))
+    import verify_synth_top as top
+
+    source = scorer.m5a.MANIFEST.parent / "saw-cutoff-20khz-i2s.wav"
+    receipt = scorer.ROOT / "docs/scorecard/m5-schedule-372/m5a-absolute"
+    pin_log = receipt / "top_wrs_VOICE_OSC_2X.txt"
+    wire, core = tmp_path / "wire.txt", tmp_path / "core.txt"
+    wire.write_text("0 123 123 32 32\n")
+    core.write_text("0 123\n")
+    sim = {"sources": top.resolve_sources(None), "wrs": pin_log, "i2s": wire, "samp": core,
+           "report": ["datapath busy at a tick: 0; overrun 0; overflow 0",
+                      "sample strobed in 1 frames, MISSING in 0, worst strobe cycle 100"]}
+    monkeypatch.setattr(top, "simulate", lambda *_args, **_kw: sim)
+    sample = np.array([123])
+    zero = np.array([0])
+    model = {"i2s": sample, "sample": sample, "dmix": zero, "body": zero, "route": zero}
+    monkeypatch.setattr(top.stm.SynthTopModel, "run", lambda *_args: model)
+
+    wav = tmp_path / "current.wav"
+    swap = tmp_path / "swap.wav"
+    swap.write_bytes(source.read_bytes())
+    published = []
+
+    def swap_at_publication(message):
+        if message == f"verify_synth_top: decoded I2S WAV written to {wav}":
+            published.append(hashlib.sha256(wav.read_bytes()).hexdigest())
+            if replace:
+                swap.replace(wav)
+        builtins.print(message)
+
+    monkeypatch.setattr(top, "print", swap_at_publication, raising=False)
+    assert top.main(["--m5a", "--filter2x", "--frames", "1", "--outdir", str(tmp_path),
+                     "--wav-out", str(wav)]) == 0
+    transcript = capsys.readouterr().out
+    report = tmp_path / "report.txt"
+    report.write_text(transcript)
+    assert len(published) == 1
+    if replace:
+        assert wav.read_bytes() == source.read_bytes()
+    builds = scorer.ROOT / "build"
+    builds.mkdir(exist_ok=True)
+    with TemporaryDirectory(dir=builds) as output_dir:
+        out = tmp_path / "M5A.json"
+        audio = pathlib.Path(output_dir) / "scored.wav"
+        assert scorer.main(["--wav", str(wav), "--verification", str(report),
+                            "--out", str(out), "--audio", str(audio)]) == 2
+        assert not audio.exists() and not out.exists()
+    assert _schedule_record("M5A", published[0]) in transcript
+    diagnostic = capsys.readouterr().out
+    assert ("does not bind" if replace else "WAV is short") in diagnostic
+
+
+@pytest.mark.parametrize("replacement_target", ["candidate", "scored"])
+def test_scorer_binds_the_bytes_it_measures_and_publishes(
+        tmp_path, monkeypatch, replacement_target):
+    archive = scorer.m5a.MANIFEST.parent
+    source = archive / "saw-cutoff-20khz-i2s.wav"
+    candidate = tmp_path / "candidate.wav"
+    candidate.write_bytes(source.read_bytes())
+    source_sha = hashlib.sha256(candidate.read_bytes()).hexdigest()
+    reference_sha = json.loads(scorer.m5a.MANIFEST.read_text())["audio"]["sha256"]
+    report = tmp_path / "report.txt"
+    report.write_text(_report().replace(_HASH, source_sha)
+                      + f"\nverify_synth_top: reference sha256 {reference_sha}\n")
+    out = tmp_path / "score.json"
+    builds = scorer.ROOT / "build"
+    builds.mkdir(exist_ok=True)
+    load_reference = scorer.m5a.load_reference
+    measure = scorer.m5a.measure
+
+    with TemporaryDirectory(dir=builds) as output_dir:
+        audio = pathlib.Path(output_dir) / "scored.wav"
+        replaced = candidate if replacement_target == "candidate" else audio
+        swap = replaced.with_suffix(".replacement")
+        swap.write_bytes(b"replacement")
+
+        def load_and_swap(*args, **kwargs):
+            swap.replace(candidate)
+            return load_reference(*args, **kwargs)
+
+        def measure_and_swap(**kwargs):
+            result = measure(**kwargs)
+            swap.replace(audio)
+            return result
+
+        if replacement_target == "candidate":
+            monkeypatch.setattr(scorer.m5a, "load_reference", load_and_swap)
+        else:
+            monkeypatch.setattr(scorer.m5a, "measure", measure_and_swap)
+        assert scorer.main(["--wav", str(candidate), "--verification", str(report),
+                            "--out", str(out), "--audio", str(audio)]) == 0
+        assert replaced.read_bytes() == b"replacement"
+
+    record = json.loads(out.read_text())
+    expected = hashlib.sha256((archive / "saw-cutoff-20khz-scored.wav").read_bytes()).hexdigest()
+    assert record["diagnostics"]["decoded_i2s_sha256"] == source_sha
+    assert record["diagnostics"]["scored_audio_artifact_sha256"] == expected
+    assert record["provenance"]["config"]["scored_audio_artifact_sha256"] == expected
 
 
 @pytest.mark.parametrize("change,reason", [
