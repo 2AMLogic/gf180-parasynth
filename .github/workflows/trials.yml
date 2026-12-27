@@ -74,7 +74,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     concurrency:
-      group: trials-${{ github.event.pull_request.number || github.ref }}
+      group: trials-deadline-${{ github.event.pull_request.number || github.ref }}
       # Only a PR run is superseded; a started main run is never cancelled.
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:

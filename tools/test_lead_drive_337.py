@@ -188,6 +188,13 @@ def test_unchanged_audio_refused_even_when_metrics_differ():
 # stage of every event measured. That is a statement about those renders, not
 # a proof that no future render has a dead tap, which is why the dispatch now
 # names the class: such a stage is REFUSED, never rendered FAIL.
+#
+# Since #1972 the scorer translates the estimator's refusal at its own call
+# site (`mono_m5a_score._harmonic_signature`) into its `Refused`, naming the
+# stage, so the dead tap reaches the dispatch as `ladder stage
+# harmonic_signature refused: harmonic_signature: silent`. The traceback above
+# is the record as traced before that; the outcome pinned below is the same
+# exit 2 with the stage named.
 SEAM_FAILED = "SEAM FAILED"
 STAGE_FAULT = "unrelated ladder-stage fault"
 SECOND_RENDER = SEAM_FAILED + (": the run reached a second render; "
@@ -255,12 +262,16 @@ ONE_RENDER = (
     "sc.measure = _measure_once\n")
 
 #: names the stage whose window the estimator is handed, read from the
-#: scorer's own loop in `_stage_diagnostics`, so the record says which stage ran
+#: scorer's own loop in `_stage_diagnostics`, so the record says which stage ran.
+#: The scorer calls the estimator through its translating wrapper
+#: `_harmonic_signature` (#1972), so the loop is that frame's caller
 STAGE_LOG = (
     "import sys, numpy as np, audio_measure as am\n"
     "_signature = am.harmonic_signature\n"
     "def _signature_logged(x, sr, **kw):\n"
     "    f = sys._getframe(1)\n"
+    "    if f.f_code.co_name == '_harmonic_signature':\n"
+    "        f = f.f_back\n"
     "    if f.f_code.co_name == '_stage_diagnostics':\n"
     "        print('STAGE', f.f_locals.get('name', '?'), 'peak',\n"
     "              float(np.abs(np.asarray(x)).max()), file=sys.stderr, flush=True)\n"
@@ -304,7 +315,8 @@ def test_dead_ladder_stage_tap_refuses_through_the_dispatch_not_a_traceback():
     p = _run([LADDER_TAP_SILENT, ONE_RENDER, STAGE_LOG])
     text = p.stdout + p.stderr
     assert p.returncode == exit_contract.REFUSED, (p.returncode, text[-1500:])
-    assert "REFUSED: harmonic_signature: silent" in p.stderr, text[-600:]
+    assert ("REFUSED: ladder stage harmonic_signature refused: harmonic_signature: silent"
+            in p.stderr.splitlines()), text[-600:]
     assert "Traceback" not in text and "InsufficientEvidence" not in text, text[-600:]
     # the pitch gate passed on the live output and the stages before the ladder
     # were measured: the refusal is the ladder stage's, from inside the scorer

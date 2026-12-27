@@ -953,12 +953,14 @@ def _check_outcome(*, refs=None, meas=None, require_corpus=False) -> tuple[bool,
         moved = [n for n in PROPERTIES
                  if clean[n]["ok"] is not None and got[n]["ok"] is not None
                  and got[n]["ok"] != clean[n]["ok"]]
-        refused = [n for n in PROPERTIES
-                   if clean[n]["ok"] is not None and got[n]["ok"] is None]
+        # not `refused`: that name is this function's gate outcome, and a
+        # row's list bound to it replaces the outcome with the last row's.
+        no_verdict = [n for n in PROPERTIES
+                      if clean[n]["ok"] is not None and got[n]["ok"] is None]
         lines.append(f"{b:26s} blind by construction -- "
                      + ("verified blind" if not moved else f"MOVED {moved}")
-                     + (f"   [NO VERDICT, refused under the control: {', '.join(refused)}]"
-                        if refused else ""))
+                     + (f"   [NO VERDICT, refused under the control: {', '.join(no_verdict)}]"
+                        if no_verdict else ""))
         if moved:
             failed = True
     return failed, refused, lines

@@ -432,6 +432,12 @@ def test_recompare_report_refuses_a_partial_that_float_cannot_read(repo, capsys,
 # one 13.5 s segment rendered before the first event's estimators, so the
 # controls below keep the real `_stage_diagnostics` in a direct check and stub
 # the `m5a.measure` seam for the `main` / `__main__` dispatch.
+#
+# Since #1972 the scorer translates that refusal at its own call site
+# (`mono_m5a_score._harmonic_signature`): the broken stage tap now leaves
+# `_stage_diagnostics` as `m5a.Refused` naming the stage, which the handler
+# caught before it was widened. The widened handler still serves an
+# `InsufficientEvidence` that reaches `main` un-translated, pinned at the seam.
 
 @pytest.fixture
 def repo_out():
@@ -466,12 +472,15 @@ def test_insufficient_evidence_is_an_assertion_error_not_a_refused():
     assert issubclass(headroom.m5a.Refused, refusal.Refused)
 
 
-def test_broken_stage_tap_raises_insufficient_evidence_out_of_stage_diagnostics():
-    """The raise origin is real and unguarded: with a valid note at the output
-    and one silent stage trace, the real `_stage_diagnostics` hands
-    `harmonic_signature` zeros and it raises the estimator's own class -- not
-    `Refused` -- so no `refusal.Refused` handler can see it."""
+def test_broken_stage_tap_leaves_stage_diagnostics_as_the_scorers_refused():
+    """The raise origin is real: with a valid note at the output and one silent
+    stage trace, the real `_stage_diagnostics` hands `harmonic_signature`
+    zeros and the estimator raises its own class. The scorer re-raises that as
+    `m5a.Refused`, naming the stage and keeping the estimator's reason (#1972),
+    so a `refusal.Refused` handler sees it. Red on the estimator's class: the
+    translation was lost and the refusal is a traceback again."""
     import audio_measure as am
+    import refusal
     import voice_fx as vf
 
     f0 = vf.note_hz(84)
@@ -480,8 +489,12 @@ def test_broken_stage_tap_raises_insufficient_evidence_out_of_stage_diagnostics(
     trace = {"osc": [tone.astype(np.int64)], "mixed": tone.astype(np.int64),
              "ladder": np.zeros(len(tone), dtype=np.int64)}
 
-    with pytest.raises(am.InsufficientEvidence, match=ESTIMATOR_REASON):
+    with pytest.raises(headroom.m5a.Refused) as caught:
         headroom.m5a._stage_diagnostics(trace, tone, 0, len(tone), f0)
+
+    assert isinstance(caught.value, refusal.Refused)
+    assert str(caught.value) == f"ladder stage harmonic_signature refused: {ESTIMATOR_REASON}"
+    assert isinstance(caught.value.__cause__, am.InsufficientEvidence)
 
 
 def _measure_raising(exc):

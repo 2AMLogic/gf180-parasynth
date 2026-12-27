@@ -523,10 +523,17 @@ SITE_VERDICTS = {
            ('direction: a NaN mutant reads caught = False, and the gate needs every mutant '
            'caught (L370-372): red, not green.')),
     ('tools/compare_ladder_candidates.py', 'A',
-     'abs(r["moving_tanh"] - r["held_tanh"]) > 1e-9 for r in good),'):
+     'else any(abs(r["moving_tanh"] - r["held_tanh"]) > 1e-9 for r in good)),'):
         _v(UNREACHABLE,
            ('count: moving_tanh and held_tanh are operation counts out of last_cost, not '
-           'measurements.')),
+           'measurements; and since the line was rewritten the same expression tests '
+           'math.isfinite on both operands of every row first (L367-369), answering None.')),
+    ('model/discrimination_features.py', 'B',
+     'assert coarse.max() > KERNEL_ERROR_BOUND, (taps, coarse.max())'):
+        _v(UNREACHABLE,
+           ('a test control, computed in process from a finite linspace and a closed-form '
+           'kernel; and the direction is safe: a NaN maximum makes `>` False, so the assertion '
+           'fails. Red, not green.')),
     ('tools/measure_m5a_pulse_duty.py', 'A', 'if abs(len(ref_segment) - len(pcm)) > 128:'):
         _v(UNREACHABLE,
            'integer: len() of two arrays.'),
@@ -1436,9 +1443,6 @@ AGGREGATE_VERDICTS: dict[tuple, tuple] = {
         _v(UNDETERMINED,
            ("computed in process: `envelope_peaks(cfg, duty)`'s short-band collector peak (L1249); "
             "property 11's `ok` is `worst >= ENV_PEAK_UNEQUAL_DB`.")),
-    ('tools/holdout.py', 'max', 'check', 'max(worst, FAIL)'):
-        _v(UNREACHABLE,
-           "integer: `OK, FAIL, REFUSED = 0, 1, 2` (L100), and `worst` starts at `OK`."),
     ('tools/lead_drive_337.py', 'max', 'summarise', 'max(abs(e["pitch"]) for e in events)'):
         _v(UNDETERMINED,
            ("computed in process: `pitch_cents_from_midi.model_minus_reference` (`_events`, L105); "
@@ -1506,14 +1510,37 @@ AGGREGATE_VERDICTS: dict[tuple, tuple] = {
     ('tools/measure_saw_alias_after_2x.py', 'min', 'verdict', 'min(r["improvement_db"] for r in alias_rows)'):
         _v(UNREACHABLE,
            "the worst end of the same differences."),
-    ('tools/mono_artifact_probe.py', 'max', 'summarize', 'max(v)'):
+    # --- triaged 2026-12-19 (#2375): sites the merged backlog added ---
+    ('tools/cymbal_low_tail.py', 'min', 'unexpected_refusals', 'min(lengths)'):
         _v(UNDETERMINED,
-           "the other end of the same tallies."),
-    ('tools/mono_artifact_probe.py', 'min', 'summarize', 'min(v)'):
+           ("`record_s` is written by this module from `TooShort.have_s`, a sample count over a "
+            "rate (L679), when `res` is the result `main` has just built, which is the documented "
+            "use. A `res` read back from disk was not analysed.")),
+    ('tools/cymbal_low_tail.py', 'min', 'unexpected_refusals', 'min(WINDOWS_S)'):
+        _v(UNREACHABLE,
+           "constant: `WINDOWS_S = (1.5, 2.0, 3.5)` (L263)."),
+    ('tools/envelope_history_337.py', 'max', 'last_gate_frames', 'max(1, int(round(5.0e-3 * sr)))'):
+        _v(UNREACHABLE,
+           "integer: both arguments are ints; `int()` raises on a NaN before `max` sees it."),
+    ('tools/envelope_history_337.py', 'max', 'last_gate_frames',
+     'max(k, int(round(off_s * sr)) + (k - 1) // 2)'):
+        _v(UNREACHABLE,
+           "integer: the same, one line down."),
+    ('tools/fold_read_profile.py', 'min', 'aggregate', 'min(shares)'):
         _v(UNDETERMINED,
-           ("computed in process: the candidate-less-baseline differences of the probe's measurements "
-            "(`p[prop]`, L737-740) and of the intended level (L741-742), reported as each tally's "
-            "min.")),
+           ("computed in process: `share` is `read_at_s / wall_s` of a timed run, 0.0 when "
+            "`wall_s` is not positive (L461). Whether a timer can hand back a NaN was not "
+            "analysed; the reported `share_min`.")),
+    ('tools/fold_read_profile.py', 'max', 'aggregate', 'max(shares)'):
+        _v(UNDETERMINED,
+           "the other end of the same list; the reported `share_max`."),
+    ('tools/fold_read_profile.py', 'max', 'verify', 'max(shares)'):
+        _v(UNDETERMINED,
+           ("the same `share` values, read in the spread check (L674) and its message. A dropped "
+            "NaN understates the spread.")),
+    ('tools/fold_read_profile.py', 'min', 'verify', 'min(shares)'):
+        _v(UNDETERMINED,
+           "the other end of the same spread."),
     ('tools/mono_m1a_score.py', 'max', 'qualify_envelope_basis', 'max(abs(v - expected) for v in values)'):
         _v(UNDETERMINED,
            ("computed in process: `envelope_timing()`'s `release_t20_ms` off `lead.am.rms_envelope` "

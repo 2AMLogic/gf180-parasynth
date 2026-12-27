@@ -162,10 +162,14 @@ under `refusal.Refused` alone while `measure` reaches
 `audio_measure.harmonic_signature` unguarded -- per event, and inside
 `_stage_diagnostics` on the oscillator / mixer / ladder / output stage taps --
 and `InsufficientEvidence` is an `AssertionError`, not a `Refused`. Injected,
-the escape is real and is at exactly that site: an `InsufficientEvidence`
+the escape was real and was at exactly that site: an `InsufficientEvidence`
 raised at `score.measure`, and a silent oscillator tap beside a live output,
-both leave as exit 1 with the `audio_measure.InsufficientEvidence` traceback
+both left as exit 1 with the `audio_measure.InsufficientEvidence` traceback
 (`_stage_diagnostics` <- `harmonic_signature`, "harmonic_signature: silent").
+Since #1972 the second no longer escapes: `mono_m5a_score._harmonic_signature`
+re-raises the estimator's refusal as `score.Refused`, naming the stage, and
+this tool's `refusal.Refused` handler renders it REFUSED (2). The first, raised
+at the `score.measure` seam above that translation, still exits 1.
 Through the real CLI it is UNREACHABLE, so the tool is unchanged -- the outcome
 the issue names. 21 command lines were run against the unmodified file
 (tools/probes/pulse2x_headroom_insufficient_evidence_trace.py): zero, the
@@ -229,14 +233,19 @@ explicit expectation rather than by reading.
 
 WHAT THE #1908 CONTROLS PIN, so the refutation does not outlive its evidence:
 
-  the escape,     an `InsufficientEvidence` at `score.measure`, and the silent
-  injected        oscillator tap beside a live output, still exit 1 with the
-                  traceback and no REFUSED line: the candidate's start-red,
-                  kept committed. Both are TRUE on this tree and are the reason
+  the escape,     an `InsufficientEvidence` at `score.measure` still exits 1
+  injected        with the traceback and no REFUSED line: the candidate's
+                  start-red, kept committed, TRUE on this tree, and the reason
                   the gates below carry the weight. Should the handler ever be
                   widened to `audio_measure.InsufficientEvidence` (as #1976
-                  does for the sibling `measure_mono_pulse_2x`), these two flip
-                  to exit 2 deliberately, in that diff.
+                  does for the sibling `measure_mono_pulse_2x`), it flips to
+                  exit 2 deliberately, in that diff.
+  the stage tap,  the silent oscillator tap beside a live output was the second
+  injected        start-red (exit 1 at `_stage_diagnostics`). #1972 repaired
+                  that site in the scorer, so the unrepaired shape cannot be
+                  shown on this tree; the row now pins the repair as this tool
+                  sees it: REFUSED, exit 2, the stage named, no traceback, no
+                  report. Red at exit 1 means the translation was lost.
   the gate, on    inside the candidate context `phrases()` itself builds -- its
   a one-note      own `voice_factory`, `candidate()` and `pulse_drive()` -- no
   render          accepted (gain, scope, drive) input leaves a stage tap silent
@@ -668,7 +677,9 @@ def test_unfloored_level_equals_the_retired_floored_expression_on_real_renders(m
 # ---------------------------------------------------------------------------
 # #1908: an estimator InsufficientEvidence beside the Refused-only handler.
 # UNREACHABLE through the CLI (module docstring); these pin the injected escape
-# and the gates that make it so. `measure_pulse2x_headroom.py` is unchanged.
+# at the `score.measure` seam, the stage-tap refusal the scorer now translates
+# (#1972), and the gates that make both unreachable.
+# `measure_pulse2x_headroom.py` is unchanged.
 # ---------------------------------------------------------------------------
 IE_CLASS = "audio_measure.InsufficientEvidence"
 #: Q15 1: the smallest candidate gain that is not digital silence
@@ -787,9 +798,13 @@ def test_1908_injected_insufficient_evidence_at_score_measure_still_exits_1(tmp_
     assert not out.exists()
 
 
-def test_1908_injected_silent_oscillator_tap_beside_a_live_output_exits_1_at_the_census_site(tmp_path):
+def test_1908_injected_silent_oscillator_tap_beside_a_live_output_is_refused_by_the_scorer(tmp_path):
     """The one route to the census site: `trace["osc"][0]` is zeroed after every
-    render while the output stays live, which no command line can do."""
+    render while the output stays live, which no command line can do. It was
+    exit 1 with the estimator's traceback until #1972; the scorer now re-raises
+    the estimator's refusal as its own `Refused` at `_stage_diagnostics`, which
+    this tool's handler has always caught. The first render is the baseline's,
+    so the refusal comes before any score line."""
     out = tmp_path / "phrases.json"
     p = _run_patched(["phrases", "--gains", "0.84", "--out", str(out)],
                      "import numpy as np\n"
@@ -800,11 +815,9 @@ def test_1908_injected_silent_oscillator_tap_beside_a_live_output_exits_1_at_the
                      "    voice.trace['osc'][0] = np.zeros_like(voice.trace['osc'][0])\n"
                      "    return pcm\n"
                      "score.vf.render_mono_fx = _silent_tap\n")
-    assert p.returncode == exit_contract.FAIL, (p.returncode, p.stdout[-200:], p.stderr[-400:])
-    assert "Traceback" in p.stderr, p.stderr[-400:]
-    assert f"{IE_CLASS}: harmonic_signature: silent" in p.stderr, p.stderr[-400:]
-    assert "in _stage_diagnostics" in p.stderr and "in harmonic_signature" in p.stderr, p.stderr[-600:]
-    assert "REFUSED" not in p.stdout and not out.exists()
+    _assert_refused(p, "oscillator stage harmonic_signature refused: harmonic_signature: silent", out)
+    assert IE_CLASS not in p.stdout + p.stderr, p.stderr[-400:]
+    assert BASELINE_LINE not in p.stdout and "wrote" not in p.stdout, p.stdout[-200:]
 
 
 def test_1908_smallest_non_zero_gain_is_refused_by_the_pitch_estimator(tmp_path):

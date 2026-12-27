@@ -44,7 +44,11 @@ THE SITES, AND WHAT THE RUNS FOUND: one path escaped, and it is repaired.
   stopped  a dead CANDIDATE does not reach the stages from compare's main():
            assert_apparatus (2) refuses its bit-exactness first, exit 2. With
            every ladder dead -- both sides of that check -- the stages run and
-           the handlers above record every point: exit 0, no traceback.
+           the handlers above record every point: the report is printed with
+           no traceback. Its exit is 2 since #2036, and for a different
+           reason than this file's: a linear stage that refused every point
+           measured nothing, so the VERDICT is withheld (`REFUSED: no verdict
+           -- ...`) after the report, not the run refused before it.
   stopped  model/probe_rungs_2_4_gaps.py reaches the sites only through
            cc.stage_linear; its own `except lc.Refused` (:73) wraps peak_of,
            which raises only Refused.
@@ -74,7 +78,10 @@ disagreed with what reading predicted):
 
   1. The healthy row was first invoked `--only null` and died in _verdict
      with `KeyError: 'shipped'`: `--only` without `shipped` is not a valid
-     run (filed separately). The row is `--only shipped`.
+     run (filed separately, #1975). The row was then `--only shipped`, which
+     #2036 made exit 2 as well -- no candidate beside the baseline is a
+     vacuous verdict, withheld. The healthy row names a baseline AND a
+     candidate: `--only shipped zdf-explicit`.
   2. The first candidate seam replaced `Candidate.render`, which also owns
      the cost bookkeeping: probe_rungs_2_4_gaps probe 2 died on
      `last_cost = None`.
@@ -278,9 +285,19 @@ def test_a_dead_candidate_is_refused_by_the_bit_exactness_gate_before_any_stage(
 
 
 def test_with_every_ladder_dead_the_stages_record_every_refusal_and_complete():
+    """The stages run to the end on silence: every estimator refusal is
+    recorded by a stage handler, none escapes as a traceback, and the whole
+    report is printed. What follows the report is #2036's, not this file's:
+    a baseline whose every linear point refused has no verdict, so the exit
+    is REFUSED with `no verdict` on stderr -- which is told apart from the
+    apparatus refusals above by the report having been printed first."""
     p = _run(COMPARE, TOTAL_SILENT, "--quick", "--only", "shipped")
-    assert p.returncode == exit_contract.PASS, (p.returncode, p.stderr[-600:])
-    assert "Traceback" not in p.stderr, p.stderr[-600:]
+    assert "Traceback" not in p.stderr and "Traceback" not in p.stdout, p.stderr[-600:]
+    assert "Rungs 2-4: candidate ladders" in p.stdout, p.stdout[:300]
+    assert p.returncode == exit_contract.REFUSED, (p.returncode, p.stderr[-600:])
+    assert p.stderr.startswith("REFUSED: no verdict -- "), p.stderr[-600:]
+    assert "linear 4/4 points refused" in p.stderr, p.stderr[-600:]
+    assert "NO VERDICT" in p.stdout, p.stdout[-600:]
     start_red = _start_red(p.stdout)
     assert re.search(r"linear\s+REFUSED", start_red) and re.search(r"bass\s+REFUSED", start_red), start_red
 
@@ -299,9 +316,11 @@ def test_probe_rungs_reaches_the_sites_only_through_stage_linear():
 # the successful path: the widened handler changed none of it
 # ---------------------------------------------------------------------------
 def test_a_healthy_run_still_completes_with_the_null_core_refused():
-    p = _run(COMPARE, "", "--quick", "--only", "shipped")
+    """No seam, and a list a verdict can be drawn from: the baseline and one
+    candidate (`--only shipped` alone is a withheld verdict since #2036)."""
+    p = _run(COMPARE, "", "--quick", "--only", "shipped", "zdf-explicit")
     assert p.returncode == exit_contract.PASS, (p.returncode, p.stderr[-600:])
-    assert "Traceback" not in p.stderr, p.stderr[-600:]
+    assert "Traceback" not in p.stderr and "REFUSED" not in p.stderr, p.stderr[-600:]
     assert "Rungs 2-4: candidate ladders" in p.stdout, p.stdout[:300]
     start_red = _start_red(p.stdout)
     assert re.search(r"linear\s+REFUSED", start_red) and re.search(r"bass\s+REFUSED", start_red), start_red
