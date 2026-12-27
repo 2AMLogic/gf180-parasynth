@@ -80,7 +80,11 @@ the SPI stimulus is part of the case definition, and so is where it lands.
   `verify_synth_top.py --m5a` runs the same check and REFUSES a phrase that
   misses the map. The scheduler's `legacy-relative` mode (`--m5a-schedule
   legacy-relative`) is the control that must be refused. It was refused on the
-  iverilog smoke bench: `m5-schedule-372/smoke-legacy-relative/`.
+  iverilog smoke bench: `m5-schedule-372/smoke-legacy-relative/`, and on the
+  full M5A phrase in Verilator: `m5-schedule-372/m5a-legacy-relative/`.
+  The full M5A and M5B phrases, with and without the saw overrides, land
+  all 8 gates at an offset of 0 (`m5-schedule-372/README.md`). Those full
+  runs used Verilator on a shared worker, not Icarus on the pinned build box.
 - **Scope: SPI only.** The absolute waits are solved against SPI landing
   (`rtl-sketch/tb_top_bx_timing.py`). The FPGA UART phrase
   (`fpga/uart_host.py --fixture m5a`, `fpga/verify_uart_bridge.py`) reads

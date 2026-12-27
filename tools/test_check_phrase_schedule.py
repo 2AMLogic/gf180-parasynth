@@ -377,3 +377,59 @@ def test_the_legacy_relative_schedule_reproduces_the_receipts_and_is_rejected(
     assert res["verdict"] == "FAIL"
     assert res["worst_early_frames"] < 0 or res["lead_in_frames"] != 0
     assert cps.main(["--manifest", str(M5A), f"run={d}"]) == 1
+
+
+# ---- the committed real-RTL receipts ---------------------------------------
+#
+# docs/scorecard/m5-schedule-372/ holds the bench's own write logs from the
+# full M5A and M5B phrases on real RTL, SPI pins to I2S pins: the absolute
+# schedule with and without the saw overrides, and the legacy-relative
+# control. The pins are a referent the scheduler cannot agree with by
+# construction. Every frame is checked against the hand-derived constants at
+# the top of this file, never against anything the scheduler computed.
+#
+# What defeats this (rule 8): a write log written by hand at the same frames
+# would pass. The test cannot tell a real bench log from a synthetic one; it
+# binds the checker to the receipts, and the receipts to the hand arithmetic.
+
+RECEIPTS = ROOT / "docs/scorecard/m5-schedule-372"
+
+
+@pytest.mark.parametrize("name,manifest,on,off,n_writes", [
+    ("m5a-absolute", M5A, M5A_ON, M5A_OFF, 61),
+    ("m5a-saw-drive-0.35", M5A, M5A_ON, M5A_OFF, 73),
+    ("m5a-saw-cutoff-20khz", M5A, M5A_ON, M5A_OFF, 67),
+    ("m5b-absolute", M5B, M5B_ON, M5B_OFF, 61),
+    ("m5b-saw-cutoff-20khz", M5B, M5B_ON, M5B_OFF, 67),
+])
+def test_the_real_rtl_receipts_land_every_gate_on_the_hand_derived_frames(
+        name, manifest, on, off, n_writes):
+    d = RECEIPTS / name
+    rows = cps.read_log(d)                   # refuses if applied != predicted
+    assert len(rows) == n_writes
+    assert [r[0] for r in rows if r[3] == A_ON] == on
+    assert [r[0] for r in rows if r[3] == A_OFF] == off
+    recorded = json.loads((d / "m5-schedule.json").read_text())
+    assert recorded["applied_on_frames"] == on and recorded["applied_off_frames"] == off
+    assert cps.main(["--manifest", str(manifest), f"run={d}"]) == 0
+
+
+def test_the_real_rtl_legacy_control_is_rejected_at_the_predicted_offsets():
+    d = RECEIPTS / "m5a-legacy-relative"
+    rows = cps.read_log(d)                   # the link itself was exact: 61 of 61
+    assert len(rows) == 61
+    res = cps.judge(cps.targets(json.loads(M5A.read_text())), rows)
+    assert res["verdict"] == "FAIL"
+    # the no-override row of docs/scorecard/mono-m5a-policy.md, written from
+    # the link timing model before this run was taken
+    assert res["gate_on_offset_frames"] == [55, 50, 91, 86]
+    assert res["gate_off_offset_frames"] == [53, 48, 89, 84]
+    assert res["lead_in_frames"] == 55
+    assert res["gate_length_error_frames"] == [-2, -2, -2, -2]
+    assert cps.main(["--manifest", str(M5A), f"run={d}"]) == 1
+
+
+def test_the_two_simulators_wrote_the_same_smoke_log():
+    a = cps.read_log(RECEIPTS / "smoke-absolute")
+    assert a == cps.read_log(RECEIPTS / "smoke-absolute-verilator")
+    assert len(a) == 61

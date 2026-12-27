@@ -1,0 +1,1 @@
+m5b: PASS -- GATE_ON offsets [0, 0, 0, 0], GATE_OFF offsets [0, 0, 0, 0] frames against the manifest (lead-in +0, drift [0, 0, 0, 0], gate length error [0, 0, 0, 0]; permitted 0)

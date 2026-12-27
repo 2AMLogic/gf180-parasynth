@@ -1,0 +1,69 @@
+{
+ "verdict": "FAIL",
+ "tolerance_frames": 0,
+ "wire_delay_periods": 1,
+ "events": 4,
+ "target_on_frames": [
+  4799,
+  273599,
+  662355,
+  931155
+ ],
+ "target_off_frames": [
+  33599,
+  302399,
+  691155,
+  959955
+ ],
+ "applied_on_frames": [
+  4854,
+  273649,
+  662446,
+  931241
+ ],
+ "applied_off_frames": [
+  33652,
+  302447,
+  691244,
+  960039
+ ],
+ "gate_on_offset_frames": [
+  55,
+  50,
+  91,
+  86
+ ],
+ "gate_off_offset_frames": [
+  53,
+  48,
+  89,
+  84
+ ],
+ "lead_in_frames": 55,
+ "gate_on_drift_frames": [
+  0,
+  -5,
+  36,
+  31
+ ],
+ "gate_length_error_frames": [
+  -2,
+  -2,
+  -2,
+  -2
+ ],
+ "worst_early_frames": 0,
+ "worst_late_frames": 91,
+ "violations": [
+  "segment 0 event 0 GATE_ON late by 55 frame(s) (+55)",
+  "segment 0 event 0 GATE_OFF late by 53 frame(s) (+53)",
+  "segment 0 event 1 GATE_ON late by 50 frame(s) (+50)",
+  "segment 0 event 1 GATE_OFF late by 48 frame(s) (+48)",
+  "segment 1 event 0 GATE_ON late by 91 frame(s) (+91)",
+  "segment 1 event 0 GATE_OFF late by 89 frame(s) (+89)",
+  "segment 1 event 1 GATE_ON late by 86 frame(s) (+86)",
+  "segment 1 event 1 GATE_OFF late by 84 frame(s) (+84)"
+ ],
+ "targets_from": "the manifest's timing map",
+ "schedule": "legacy-relative"
+}

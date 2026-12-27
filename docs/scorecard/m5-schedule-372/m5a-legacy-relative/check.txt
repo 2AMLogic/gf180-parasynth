@@ -1,0 +1,10 @@
+m5a: FAIL -- GATE_ON offsets [55, 50, 91, 86], GATE_OFF offsets [53, 48, 89, 84] frames against the manifest (lead-in +55, drift [0, -5, 36, 31], gate length error [-2, -2, -2, -2]; permitted 0)
+  m5a: segment 0 event 0 GATE_ON late by 55 frame(s) (+55)
+  m5a: segment 0 event 0 GATE_OFF late by 53 frame(s) (+53)
+  m5a: segment 0 event 1 GATE_ON late by 50 frame(s) (+50)
+  m5a: segment 0 event 1 GATE_OFF late by 48 frame(s) (+48)
+  m5a: segment 1 event 0 GATE_ON late by 91 frame(s) (+91)
+  m5a: segment 1 event 0 GATE_OFF late by 89 frame(s) (+89)
+  m5a: segment 1 event 1 GATE_ON late by 86 frame(s) (+86)
+  m5a: segment 1 event 1 GATE_OFF late by 84 frame(s) (+84)
+checker_exit=1
