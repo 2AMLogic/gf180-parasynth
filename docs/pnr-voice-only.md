@@ -159,16 +159,19 @@ files and refuses anything but the fixed rectangles:
 |---|---:|---:|---:|---:|
 | synth | 37,187 | 1,132,962 µm² | | |
 | floorplan (die `0 0 1314.88 1317.12`, core `10.64 11.76 1304.24 1305.36`; 1,992 tapcells, 660 endcaps inserted) | 37,187 | 1,132,962 µm² | 67.70 % | +52.40 ns |
-| **place** (density asked 0.78, ended 0.7838 after the routability loop; 35,631 movable + 2,652 fixed cells) | **38,283** | **1,120,280 µm²** (movable 1,108,633 + fixed 11,643) | **66.95 %** | **+46.93 ns** |
+| **place** (density asked 0.78, ended 0.7838 after the routability loop) | **38,283** | **1,120,280 µm²** | **66.95 %** | **+46.93 ns** |
 
 - remaining core area **553,121 µm²** (33.05 % of the core)
 - `detailed_placement`: negotiation legalizer, 38,283 height-1-row cells;
   `check_placement`'s final counts: 0 cells in wrong regions, 0 row-alignment
   problems, 0 site-alignment problems, 0 overlaps; `detailedplace__design__violations = 0`;
   no `[ERROR]` line in any stage log; every stage metrics file records 0 flow errors
-- the place-stage area is *below* the synthesis area because the resizer removed
-  1,556 cells between 3_3 and 3_5; the count rises because the taps and endcaps
-  enter it
+- the count and the area move between the floorplan metrics (37,187 cells,
+  1,132,962 µm²) and the global-placement metrics (38,283, 1,120,280 µm²); the
+  resizer and the detailed placement then leave both unchanged. At detailed
+  placement OpenROAD reports 1,108,633 µm² movable and 11,643 µm² fixed inside the
+  core, and lists 35,631 single-height cells and 2,663 fixed cells (the 1,992
+  tapcells, the 660 endcaps and the I/O buffers)
 
 `evidence/voice_only/voice-legacy-afe54f98/` (`1_synth.json`,
 `2_1_floorplan.{json,log}`, `3_3_place_gp.{json,log}`, `3_4_place_resized.{json,log}`,
@@ -183,7 +186,7 @@ recorded apart.
 A per-block split needs the hierarchy kept, so these two runs synthesise
 hierarchically (`SYNTH_HIERARCHICAL=1`, `FLOW_VARIANT=voice_legacy_hier` and
 `voice_ship_hier`). They are **not** the fit numbers — keeping module boundaries
-disables cross-boundary optimisation and adds 2 % (legacy) to 10 % (shipping)
+disables cross-boundary optimisation and adds 2 % (legacy) to 11 % (shipping)
 against the flat runs of section 1 — and are compared only with each other.
 
 | block, µm² (cells incl. submodules) | legacy voice | shipping voice |
