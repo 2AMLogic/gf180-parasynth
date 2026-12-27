@@ -99,8 +99,14 @@ sys.path.insert(0, os.path.join(HERE, "..", "audition"))
 import audio_measure as am                                          # noqa: E402
 import fixed                                                        # noqa: E402
 import reference_rigs as rr                                         # noqa: E402
+import ring_estimator as re_                                        # noqa: E402
 import voice_fx as vf                                               # noqa: E402
 from dsp import SR                                                  # noqa: E402
+import pathlib  # noqa: E402
+_REFUSAL_TOOLS = str(pathlib.Path(__file__).resolve().parents[1] / "tools")
+if _REFUSAL_TOOLS not in sys.path:
+    sys.path.append(_REFUSAL_TOOLS)
+import refusal  # noqa: E402
 
 OVERSAMPLE = 2
 FS_OS = SR * OVERSAMPLE
@@ -123,7 +129,7 @@ VERDICTS = ("worth pursuing", "available but small", "no further win available",
 _PROFILE = os.path.join(HERE, "..", "docs", "reference-compare-results.json")
 
 
-class Refused(RuntimeError):
+class Refused(refusal.Refused, RuntimeError):
     """A precondition of the measurement is unmet, so nothing was measured.
 
     Distinct from a failed audit: a tool that answers when it cannot is worse
@@ -373,18 +379,16 @@ def refit_tuning(cuts, degree: int, slope: float = None) -> tuple[np.ndarray, fl
 # ===========================================================================
 def _ring_ratio(dev, cut: float, res: float, seconds: float = 0.8) -> float:
     """`f_osc / commanded` from the fixed-point filter's own free ring, by the
-    same rule `model/reference_compare.py`'s tracking stage uses: the
-    zero-crossing frequency when it agrees with the spectral peak inside 2 %,
-    the peak otherwise."""
+    shared sustained-ring policy in `model/ring_estimator.py`: REFUSES a record
+    that is not a sustained ring (a decay, or the fixed-point dead-band limit
+    cycle a below-onset ring ends in) and one on which the zero-crossing and
+    spectral estimates disagree (issue #548). There is no fallback to the
+    spectral peak."""
     y = dev.ring(cut, res, seconds=seconds)
-    e = am.dominant_frequency(y, 20.0, 20000.0, SR)
-    z = am.zero_crossing_frequency(y, SR)
-    if z.ok and e.ok and abs(z.value - e.value) / e.value < 0.02:
-        f = z.value
-    elif e.ok:
-        f = e.value
-    else:
-        raise Refused(f"the ring at {cut:.0f} Hz, res {res} has no measurable frequency")
+    try:
+        f = re_.ring_frequency(y, SR)
+    except re_.Refused as exc:
+        raise Refused(f"the ring at {cut:.0f} Hz, res {res}: {exc}") from exc
     return f / float(cut)
 
 
@@ -503,18 +507,28 @@ def frozen_reference_tracking(device: str, path: str = None) -> dict:
     """One `tracking-*` row out of `docs/reference-compare-results.json`, the
     frozen profile. Never re-rendered: most hosts in this fleet have neither the
     plugins nor `dawdreamer`, and a reference that is re-rendered on demand is
-    not a reference (`tools/refprofile.py`)."""
+    not a reference (`tools/refprofile.py`). A want_hz the row holds in more
+    than one row REFUSES: the profile is keyed by it."""
     path = _PROFILE if path is None else path
     try:
         with open(path) as fh:
             rows = json.load(fh)[f"tracking-{device}"]
     except (OSError, KeyError) as exc:
         raise Refused(f"no frozen tracking row for {device!r} in {path}: {exc}") from exc
-    cuts = [r["want_hz"] for r in rows if r.get("f_osc")]
-    return dict(cuts=cuts,
-                ratio={r["want_hz"]: r["f_osc"] / r["want_hz"] for r in rows if r.get("f_osc")},
-                rms=[r["rms"] for r in rows if r.get("f_osc")],
-                res=rows[0]["res"])
+    measured = [r for r in rows if r.get("f_osc")]
+    ratio = {}
+    for r in measured:
+        # keyed by want_hz, so of two rows at one want_hz only the later would
+        # be read and the earlier never mentioned (#2237): measured on
+        # origin/main, rows at 100/200/100 Hz gave three cuts and two ratios.
+        if r["want_hz"] in ratio:
+            n = sum(1 for other in measured if other["want_hz"] == r["want_hz"])
+            raise Refused(f"the frozen tracking rows hold want_hz {r['want_hz']!r} in {n} rows, "
+                          "and the profile keys them by want_hz: of two only the later would "
+                          "be read")
+        ratio[r["want_hz"]] = r["f_osc"] / r["want_hz"]
+    return dict(cuts=[r["want_hz"] for r in measured], ratio=ratio,
+                rms=[r["rms"] for r in measured], res=rows[0]["res"])
 
 
 # ===========================================================================

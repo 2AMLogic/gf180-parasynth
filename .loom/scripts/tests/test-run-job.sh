@@ -57,6 +57,33 @@ assert_not_contains() {
     if [[ "$1" != *"$2"* ]]; then pass "$3"; else fail "$3" "expected NOT to contain '$2'; got: $(head -c 400 <<<"$1")"; fi
 }
 
+# _tbound <seconds> <cmd...>: bound a harness call WITHOUT requiring coreutils
+# `timeout` (#12045) — stock macOS ships neither `timeout` nor `gtimeout`.
+# Falls back to perl's `alarm`, which survives `exec` (a hung child dies of
+# SIGALRM, rc 142 rather than 124; no assert compares that code). With no
+# mechanism at all it refuses (rc 125, loud on stderr) — never runs unbounded.
+if command -v timeout >/dev/null 2>&1; then
+    _TBOUND=timeout
+elif command -v gtimeout >/dev/null 2>&1; then
+    _TBOUND=gtimeout
+elif command -v perl >/dev/null 2>&1; then
+    _TBOUND=perl
+else
+    _TBOUND=""
+fi
+_tbound() {
+    local secs="$1"
+    shift
+    case "$_TBOUND" in
+        perl) perl -e 'alarm shift; exec @ARGV or die "exec $ARGV[0]: $!\n"' "$secs" "$@" ;;
+        "")
+            echo "test-run-job.sh: no timeout/gtimeout/perl to bound '$1' — refusing to run it unbounded" >&2
+            return 125
+            ;;
+        *) "$_TBOUND" "$secs" "$@" ;;
+    esac
+}
+
 TMP_ROOT="$(mktemp -d)"
 # Canonicalized on purpose: the seam refuses a symlinked mount source (it would
 # break path parity), and on macOS `mktemp -d` hands back a `/var/...` path
@@ -109,6 +136,10 @@ case "$verb" in
   wait)
     name="${1:-}"
     [[ -f "$STATE/$name" ]] || { echo "No such container: $name" >&2; exit 1; }
+    # Lets a test that kills the EXECUTOR out from under this process reap it
+    # itself instead of leaving a 30s time bomb writing into a later test's
+    # state directory (section 16).
+    [[ -n "${FAKE_JOB_WAIT_PIDFILE:-}" ]] && printf '%s\n' "$$" >"$FAKE_JOB_WAIT_PIDFILE"
     sleep "${FAKE_JOB_WAIT_SLEEP:-0}"
     printf 'exited %s\n' "${FAKE_JOB_EXIT:-0}" >"$STATE/$name"
     echo "${FAKE_JOB_EXIT:-0}"
@@ -184,7 +215,7 @@ reset_state() {
     mkdir -p "$FAKE_DOCKER_STATE"
     : >"$FAKE_DOCKER_LOG"
     : >"$FAKE_SSH_LOG"
-    unset FAKE_JOB_EXIT FAKE_JOB_STDOUT FAKE_JOB_STDERR FAKE_JOB_WAIT_SLEEP
+    unset FAKE_JOB_EXIT FAKE_JOB_STDOUT FAKE_JOB_STDERR FAKE_JOB_WAIT_SLEEP FAKE_JOB_WAIT_PIDFILE
     unset FAKE_DOCKER_RUN_RC FAKE_DOCKER_INFO_RC FAKE_DOCKER_INSPECT_SLEEP FAKE_SSH_FAIL
 }
 
@@ -408,6 +439,40 @@ out="$(bash "$EXEC_LIB" run "$(printf '%s' "$sym_evil" | base64 | tr -d '\n')" 2
 assert_eq "78" "$?" "executor independently rejects a symlinked socket mount"
 assert_contains "$out" "host-root-equivalent" "executor-side symlink refusal cites the security rationale"
 assert_not_contains "$(cat "$FAKE_DOCKER_LOG")" "innocent.sock" "no docker run was issued for the smuggled socket mount"
+
+# DANGLING links (#12045): the link's target need not exist on the validating
+# host. BSD `readlink -f` exits 1 there (and prints a truncated prefix), and
+# GNU fails too once the target's PARENT is missing, so `_rj_realpath` used to
+# hand back the innocent spelling and the symlink refusal never fired. These
+# targets are guaranteed absent on every host, so the cases above that lean on
+# whether /var/run/docker.sock happens to exist cannot mask this.
+mkdir -p "$SYMDIR/sockdir"
+ln -sf "$SYMDIR/sockdir/docker.sock" "$SYMDIR/dangling.sock"
+out="$("$RUN_JOB" --dry-run --image alpine --mount "$SYMDIR/dangling.sock" -- true 2>&1)"
+assert_eq "78" "$?" "refuses a DANGLING symlink to a docker socket (target absent on this host)"
+assert_contains "$out" "is a symlink to \"$SYMDIR/sockdir/docker.sock\"" "the dangling-link refusal names the resolved target"
+assert_contains "$out" "host-root-equivalent" "the dangling-link target is matched against the socket refusal"
+nested_target="/run/loom-absent-12045-$$/podman.sock"
+ln -sf "$nested_target" "$SYMDIR/nested.sock"
+out="$("$RUN_JOB" --dry-run --image alpine --mount "$SYMDIR/nested.sock" -- true 2>&1)"
+assert_eq "78" "$?" "refuses a symlink whose target's PARENT is missing too (GNU and BSD both fail to resolve it)"
+assert_contains "$out" "is a symlink to \"$nested_target\"" "the missing-parent refusal names the full target, not a truncated prefix"
+assert_contains "$out" "podman.sock\": a mounted container-runtime socket is host-root-equivalent" "the missing-parent target is matched by name"
+nested_evil="$(jq -nc --arg p "$SYMDIR/nested.sock" \
+    '{schema:"loom.run-job/v1", id:"job-nestedevil", image:"alpine",
+      command:["true"], workdir:"", network:"none",
+      mounts:[{path:$p, mode:"rw"}],
+      env:{}, limits:{cpus:"",memory:""}, timeoutSeconds:0}')"
+out="$(bash "$EXEC_LIB" run "$(printf '%s' "$nested_evil" | base64 | tr -d '\n')" 2>&1)"
+assert_eq "78" "$?" "executor independently rejects a symlink whose target's parent is missing"
+assert_not_contains "$(cat "$FAKE_DOCKER_LOG")" "nested.sock" "no docker run was issued for the missing-parent link"
+ln -sf loop.lnk "$SYMDIR/loop.lnk"
+out="$("$RUN_JOB" --dry-run --image alpine --mount "$SYMDIR/loop.lnk" -- true 2>&1)"
+assert_eq "78" "$?" "refuses a self-referential symlink loop"
+# Unit level: a plain missing NON-symlink path still comes back unchanged, so
+# the fallbacks never invent a symlink refusal for an absent path.
+absent="/loom-absent-12045-$$/sub/leaf"
+assert_eq "$absent" "$(LOOM_RUN_JOB_SOURCE_ONLY=1 bash -c '. "$1"; _rj_realpath "$2"' _ "$EXEC_LIB" "$absent")" "_rj_realpath returns a missing non-symlink path unchanged"
 
 # The executor re-validates independently: a client that skips its own
 # pre-flight (or lies) still cannot talk the executor into a socket mount.
@@ -664,7 +729,7 @@ cat >"$TMP_ROOT/job.json" <<'SPECFILE'
 {
   "schema": "loom.run-job/v1",
   "id": "job-fromfile",
-  "image": "ghcr.io/rjwalters/loom-worker:latest",
+  "image": "ghcr.io/2amlogic/loom-worker:latest",
   "command": ["bash", "-lc", "cargo build --release"],
   "workdir": "/home/loom/workspaces/loom",
   "mounts": [{"path": "/home/loom/workspaces/loom", "mode": "rw"}],
@@ -707,12 +772,12 @@ echo "=== 16. A nonzero --timeout never outlives the job it guards (#7875) ==="
 # Every transport exercised below is PIPE-backed, which is the whole point: a
 # file-backed transport stand-in cannot observe this class of bug at all (a
 # held descriptor on a regular file blocks nobody), which is exactly how a
-# 100%-green suite shipped a broken `--timeout`. `timeout 30` bounds a
+# 100%-green suite shipped a broken `--timeout`. `_tbound 30` bounds a
 # regression to a fast failure instead of a 45s one.
 reset_state
 export FAKE_JOB_EXIT=0
 start=$SECONDS
-timeout 30 "$RUN_JOB" --executor local --id job-to-local --image alpine --timeout 45 -- true >/dev/null 2>&1
+_tbound 30 "$RUN_JOB" --executor local --id job-to-local --image alpine --timeout 45 -- true >/dev/null 2>&1
 rc=$?
 elapsed=$((SECONDS - start))
 assert_eq "0" "$rc" "local transport: a job carrying --timeout 45 still exits 0"
@@ -727,7 +792,7 @@ reset_state
 export FAKE_JOB_EXIT=0
 start=$SECONDS
 LOOM_JOB_EXECUTOR_HOST=to.example \
-    timeout 30 "$RUN_JOB" --executor ssh --id job-to-ssh --image alpine --timeout 40 -- true >/dev/null 2>&1
+    _tbound 30 "$RUN_JOB" --executor ssh --id job-to-ssh --image alpine --timeout 40 -- true >/dev/null 2>&1
 rc=$?
 elapsed=$((SECONDS - start))
 assert_eq "0" "$rc" "ssh transport: a job carrying --timeout 40 still exits 0"
@@ -744,7 +809,7 @@ reset_state
 export FAKE_JOB_EXIT=0
 export FAKE_JOB_WAIT_SLEEP=5
 errfile="$TMP_ROOT/err.16"
-timeout 40 "$RUN_JOB" --executor local --id job-to-fire --image alpine --timeout 1 -- true >/dev/null 2>"$errfile"
+_tbound 40 "$RUN_JOB" --executor local --id job-to-fire --image alpine --timeout 1 -- true >/dev/null 2>"$errfile"
 assert_contains "$(cat "$errfile")" "# LOOM_RUN_JOB_TIMEOUT id=job-to-fire after=1s" "an expired timeout still fires and announces itself"
 assert_contains "$(cat "$FAKE_DOCKER_LOG")" "stop --time" "an expired timeout stops the job GRACEFULLY (never docker kill)"
 assert_not_contains "$(cat "$FAKE_DOCKER_LOG")" "kill loom-job-job-to-fire" "an expired timeout never SIGKILLs the job"
@@ -786,6 +851,145 @@ else
 fi
 unset FAKE_JOB_WAIT_SLEEP
 
+# --- 16b. The watchdog is leased to the executor, not killed by it (#17814) ---
+#
+# The case above can strand its watchdog with none of its visible conditions
+# false: the executor exits 75, the marker is printed, and the pipe still stays
+# open for the whole timeout. Two windows get it there, and a signal sent from
+# outside cannot be aimed into either one on demand:
+#
+#   1. A trap that fires between `) &` and `_RJ_TIMEOUT_PID=$!` finds no PID.
+#      bash blocks SIGTERM across fork() and runs pending traps as soon as the
+#      async subshell is forked, before the next command can read `$!`. On the
+#      PID-only watchdog, a TERM sent 250-350us after the fake `docker run`
+#      writes its state file — the very thing the case above polls for —
+#      stranded the watchdog in 20 of 30 attempts; 200us earlier the trap runs
+#      before the fork (nothing to strand), 400us later the PID is recorded.
+#      The 0.1s poll lands in that window only when it is phase-locked to the
+#      executor's start-up, which fits ci-daily run 51641701258: the first
+#      attempt and its retry both stalled the same 46s.
+#   2. A kill that lands in a fresh subshell's first microseconds, before bash
+#      has reset the inherited trap, is silently DROPPED — PID or no PID.
+#      Measured: 10 of 300 TERMs sent straight after a `( ... ) &` fork neither
+#      killed the subshell nor ran the handler (bash 5.2, Linux).
+#
+# Both leave the same state — the executor is gone and a watchdog it forked was
+# never killed — so that is what these force, each on a real executor path. On
+# the PID-only watchdog both held the pipe for the full 8s and then ran
+# `docker stop` on the job the client had left.
+#
+# _lease_case <job-id> <SIGNAL> <executor-command...>
+#
+# Runs the command with its stderr on a FIFO drained by `tee` (the client's own
+# drain: `wait`ing on the tee IS the client-side hang), waits until the fake
+# `docker wait` is up — by then the executor has forked its watchdog and
+# recorded its PID — delivers <SIGNAL>, and leaves the outcome in L_* globals.
+lease_spec="$(jq -nc '{schema:"loom.run-job/v1", id:"", image:"alpine",
+                command:["sleep","300"], workdir:"", network:"none", mounts:[],
+                env:{}, limits:{cpus:"",memory:""}, timeoutSeconds:8}')"
+_lease_case() {
+    local id="$1" sig="$2"
+    shift 2
+    local fifo="$TMP_ROOT/lease.$id.fifo" cap="$TMP_ROOT/lease.$id.cap"
+    L_WAITPIDFILE="$TMP_ROOT/lease.$id.waitpid"
+    export FAKE_JOB_WAIT_PIDFILE="$L_WAITPIDFILE"
+    rm -f "$fifo" "$cap" "$L_WAITPIDFILE"
+    mkfifo "$fifo"
+    tee "$cap" <"$fifo" >/dev/null &
+    L_TEE=$!
+    local start=$SECONDS
+    "$@" >/dev/null 2>"$fifo" &
+    L_EXEC=$!
+    for _ in $(seq 1 300); do
+        [[ -f "$L_WAITPIDFILE" ]] && break
+        sleep 0.1
+    done
+    kill -"$sig" "$L_EXEC" 2>/dev/null
+    wait "$L_EXEC" 2>/dev/null
+    L_RC=$?
+    wait "$L_TEE" 2>/dev/null # EOF arrives only once NOTHING still holds the pipe
+    L_ELAPSED=$((SECONDS - start))
+    L_CAP="$(cat "$cap" 2>/dev/null)"
+    # The fake `docker wait` outlives a hard-killed executor: reap it here so
+    # it cannot write into a later case's state directory 30s from now.
+    kill "$(cat "$L_WAITPIDFILE" 2>/dev/null)" 2>/dev/null
+}
+
+# (a) SIGKILL: the handler never runs, so nothing is ever killed by PID.
+reset_state
+export FAKE_JOB_EXIT=5 FAKE_JOB_WAIT_SLEEP=30
+_lease_case job-tohardkill KILL \
+    bash "$EXEC_LIB" run "$(printf '%s' "$(jq -c '.id="job-tohardkill"' <<<"$lease_spec")" | base64 | tr -d '\n')"
+assert_eq "137" "$L_RC" "a hard-killed executor dies by the signal (no handler ran)"
+if ((L_ELAPSED < 5)); then
+    pass "a hard-killed executor takes its watchdog with it (pipe drained in ${L_ELAPSED}s, not 8s)"
+else
+    fail "a hard-killed executor takes its watchdog with it" \
+        "the stderr pipe stayed open for ${L_ELAPSED}s after the executor was SIGKILLed — the watchdog outlived the executor that armed it"
+fi
+assert_not_contains "$(cat "$FAKE_DOCKER_LOG")" "stop --time" "the watchdog of a dead executor never stops the job"
+
+# (b) TERM/INT/HUP with the watchdog's kill dropped: the real executor as a
+#     library, with `kill` discarding the signal meant for the watchdog.
+droplog="$TMP_ROOT/lease.dropped"
+dropkill="$TMP_ROOT/lease-dropkill.sh"
+cat >"$dropkill" <<'DRIVER'
+#!/usr/bin/env bash
+# The real executor with ONE change: `kill` drops the signal aimed at the
+# timeout watchdog, as bash drops one that lands in the subshell's first
+# microseconds (#17814). Every other kill is the builtin.
+LOOM_RUN_JOB_SOURCE_ONLY=1
+source "$1" || exit 78
+droplog="$3"
+kill() {
+    if [[ "${!#}" == "$_RJ_TIMEOUT_PID" ]]; then
+        printf '%s\n' "$_RJ_TIMEOUT_PID" >>"$droplog"
+        return 0
+    fi
+    builtin kill "$@"
+}
+_rj_main run "$2"
+DRIVER
+# _reset_int_exec <command...>
+#
+# exec <command> with SIGINT back at its default. A background job of a
+# non-interactive shell inherits SIGINT ignored (POSIX), `run-ci-suites.sh`
+# starts this suite as exactly that, and bash refuses to trap a signal that was
+# ignored on entry — so an INT sent from here reaches no handler unless some
+# non-shell program resets the disposition first. `exec` keeps the caller's
+# `$!` pointing at the executor.
+_reset_int_exec() {
+    exec perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV or die "exec $ARGV[0]: $!\n"' -- "$@"
+}
+
+for sig in TERM INT HUP; do
+    id="job-todropkill-$(printf '%s' "$sig" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$sig" == INT ]] && ! command -v perl >/dev/null 2>&1; then
+        echo "  SKIP: the INT drain case needs perl to reset the inherited SIGINT ignore"
+        continue
+    fi
+    reset_state
+    export FAKE_JOB_EXIT=5 FAKE_JOB_WAIT_SLEEP=30
+    rm -f "$droplog"
+    launch=(bash "$dropkill" "$EXEC_LIB" "$(printf '%s' "$(jq -c --arg id "$id" '.id=$id' <<<"$lease_spec")" | base64 | tr -d '\n')" "$droplog")
+    if [[ "$sig" == INT ]]; then
+        _lease_case "$id" "$sig" _reset_int_exec "${launch[@]}"
+    else
+        _lease_case "$id" "$sig" "${launch[@]}"
+    fi
+    drops="$(wc -l <"$droplog" 2>/dev/null | tr -d '[:space:]')"
+    assert_eq "75" "$L_RC" "a $sig drain whose watchdog kill is dropped still exits 75"
+    assert_contains "$L_CAP" "LOOM_RUN_JOB_DETACHED id=$id" "a $sig drain whose watchdog kill is dropped still announces the detach"
+    if ((L_ELAPSED < 5)); then
+        pass "a $sig drain whose kill the watchdog never receives does not strand it (${drops:-0} dropped; pipe drained in ${L_ELAPSED}s, not 8s)"
+    else
+        fail "a $sig drain whose kill the watchdog never receives does not strand it" \
+            "the stderr pipe stayed open for ${L_ELAPSED}s although the executor had exited — the watchdog was released by nothing but the kill"
+    fi
+    assert_not_contains "$(cat "$FAKE_DOCKER_LOG")" "stop --time" "the watchdog a dropped $sig kill missed never stops the detached job"
+done
+unset FAKE_JOB_WAIT_PIDFILE
+
 echo ""
 echo "=== 17. A malformed invocation errors out; it never spins (#7875) ==="
 # `shift 2` with only one positional left does NOT shift — bash leaves the
@@ -796,15 +1000,15 @@ echo "=== 17. A malformed invocation errors out; it never spins (#7875) ==="
 # is a far worse failure shape than an error.
 reset_state
 for flag in --spec --image --mount --workdir --env --cpus --memory --network --timeout --id --executor; do
-    out="$(timeout 10 "$RUN_JOB" "$flag" 2>&1)"
+    out="$(_tbound 10 "$RUN_JOB" "$flag" 2>&1)"
     rc=$?
     assert_eq "78" "$rc" "'run-job.sh $flag' with no value exits 78 (it does not spin)"
     assert_contains "$out" "'$flag' requires a value" "'$flag' with no value names the offending flag"
 done
-out="$(timeout 10 "$RUN_JOB" --nonesuch 2>&1)"
+out="$(_tbound 10 "$RUN_JOB" --nonesuch 2>&1)"
 assert_eq "78" "$?" "an unknown option still exits 78"
 assert_contains "$out" "unknown option" "an unknown option is named as such"
-out="$(timeout 10 "$RUN_JOB" attach 2>&1)"
+out="$(_tbound 10 "$RUN_JOB" attach 2>&1)"
 assert_eq "78" "$?" "'attach' with no job id exits 78 (it does not spin)"
 assert_contains "$out" "requires a job id" "'attach' with no id says a job id is required"
 
@@ -846,11 +1050,14 @@ exempt_files=(
     "$SCRIPTS_DIR/spawn-claude.sh"
     "$SCRIPTS_DIR/spawn-codex.sh"
     "$SCRIPTS_DIR/tests/test-spawn-codex.sh"
-    # Sibling of test-spawn-codex.sh (split out by the file-size ratchet,
-    # #8518): asserts the session-exec argv shape, so `docker exec` appears
-    # only inside its expected-string literals, exactly like its parent.
+    # Sibling of test-spawn-codex.sh (split out by #8518): asserts the
+    # session-exec argv shape, so `docker exec` appears only inside its
+    # expected-string literals, exactly like its parent.
     "$SCRIPTS_DIR/tests/test-spawn-codex-session-exec.sh"
     "$SCRIPT_DIR/test-run-job.sh"
+    # Host-side, opt-in live test (#10830): drives a session container directly
+    # and never runs inside a worker container.
+    "$SCRIPTS_DIR/tests/test-roll-pause-resume-live.sh"
 )
 _is_exempt() {
     local candidate="$1" ex

@@ -294,12 +294,20 @@ def test_the_changelog_records_the_commits_that_actually_moved_the_locks():
     introduced the table (#51), bf13fdd added the power-centroid lock (#251),
     and 50d7aaf / 80b3756 are the two re-locks #242 traced with drift_probe.py."""
     by = {ev["recorded_by"]: ev for ev in sr.LOCK_CHANGELOG}
-    assert set(by) == {"28dfd55", "bf13fdd", "50d7aaf", "80b3756"}
+    assert set(by) == {"28dfd55", "bf13fdd", "50d7aaf", "80b3756", "b572b7fc"}
     assert list(by["bf13fdd"]["locks"]) == [("SD", "brightness (power centroid)")]
     assert list(by["50d7aaf"]["locks"]) == [("LADDER", "corner ratio drift")]
+    assert list(by["b572b7fc"]["locks"]) == [("LADDER", "corner ratio drift")]
     assert list(by["80b3756"]["locks"]) == [("LT", "attack")]
     assert all(was is None for was, _ in by["28dfd55"]["locks"].values()), (
         "nothing was pinned before 28dfd55, so every entry there is a first lock")
+
+
+def test_empty_lock_table_and_empty_history_check_nothing(monkeypatch, capsys):
+    monkeypatch.setattr(sr, "LOCKS", {})
+    monkeypatch.setattr(sr, "LOCK_CHANGELOG", [{"locks": {}}])
+    assert sr.main(["--check-locks"]) == 2
+    assert "no locks" in capsys.readouterr().out
 
 
 def test_check_locks_exits_nonzero_when_the_record_disagrees(monkeypatch):
@@ -443,3 +451,153 @@ def test_the_nightly_gate_decides_on_the_reports_exit_status_not_on_its_text():
     for decide_by_grep in ("grep -q", "grep -iq", "if grep", "if ! grep"):
         assert decide_by_grep not in step, (
             f"the gate decides with `{decide_by_grep}` over the report text")
+
+
+# ===========================================================================
+# #600: a bug in a measurement must not print as "the estimator refused"
+# ===========================================================================
+REFUSED = "the estimator refused"
+
+
+def _noise_share_only(monkeypatch, signal):
+    """Run the real harness (`sr.run`) over ONLY the SD noise-share property,
+    with the drum render replaced by `signal` so this costs milliseconds.
+    Returns that property's Result."""
+    props = [p for p in sr.build_properties()
+             if p.voice == "SD" and p.name == "noise share"]
+    assert len(props) == 1, "the SD noise-share property was renamed or removed"
+    monkeypatch.setattr(sr, "build_properties", lambda: props)
+    monkeypatch.setattr(sr, "_solo", lambda ctx, voice: signal)
+    out, _ = sr.run()
+    assert len(out) == 1
+    return out[0]
+
+
+def _damped_hit(seconds=0.4, seed=0):
+    t = np.arange(int(seconds * SR)) / SR
+    rng = np.random.default_rng(seed)
+    body = np.exp(-t / 0.05) * (np.sin(2 * np.pi * 175 * t) + 0.5 * np.sin(2 * np.pi * 340 * t))
+    return 0.5 * (body + 0.3 * np.exp(-t / 0.03) * rng.standard_normal(len(t)))
+
+
+def test_a_crashing_noise_share_reports_the_exception_not_a_refusal(monkeypatch):
+    """The control #600 asked for. `m_noise_share` used to wrap the call in
+    `except Exception: return None`, which pre-empted the harness's own
+    `type(e).__name__: e` branch -- so an ImportError, a changed signature or a
+    bad `bands` argument all printed `NOT MEASURABLE -- the estimator refused`,
+    indistinguishable from a real refusal on a degenerate hit."""
+    import drum_fit
+
+    def broken(*a, **k):
+        raise TypeError("injected: noise_share() got an unexpected argument")
+
+    monkeypatch.setattr(drum_fit, "noise_share", broken)
+    r = _noise_share_only(monkeypatch, _damped_hit())
+    assert r.measured is None and not r.ok
+    assert "TypeError" in r.why, f"the exception type was swallowed: why={r.why!r}"
+    assert r.why != REFUSED, "a crash in the measurement printed as a refusal"
+    assert "NOT MEASURABLE -- TypeError" in r.sentence()
+
+
+def test_noise_share_measures_a_real_hit(monkeypatch):
+    """The positive leg: the property, through the same harness and the same
+    stub render, yields a finite percentage -- so the test above is reaching
+    the code that ships, not a path that always fails."""
+    r = _noise_share_only(monkeypatch, _damped_hit())
+    assert r.measured is not None, f"no value on a clean hit: {r.why!r}"
+    assert np.isfinite(r.measured) and 0.0 <= r.measured <= 100.0
+    assert r.why != REFUSED
+
+
+def test_a_silent_hit_is_a_refusal_not_a_nan_value(monkeypatch):
+    """The legitimate refusal. `drum_fit.noise_share` signals a window with no
+    energy by returning share=NaN; that is the estimator declining, and must
+    print as such rather than reaching the lock comparison as a NaN that fails
+    every tolerance with no reason given."""
+    r = _noise_share_only(monkeypatch, np.zeros(int(0.4 * SR)))
+    assert r.measured is None, f"a silent hit was reported as a value: {r.measured!r}"
+    assert r.why == REFUSED
+
+
+# ===========================================================================
+# #1479: an empty sound report is a refusal (exit 2), not 0 failures (exit 0)
+# ===========================================================================
+def test_plain_report_refuses_empty_rows_and_preserves_nonempty_outcomes(monkeypatch, capsys):
+    p1 = sr.Prop("BD", "p1", "ms", "lock", 10.0, 1.0, "test", lambda ctx: None)
+    p2 = sr.Prop("SD", "p2", "ms", "lock", 20.0, 1.0, "test", lambda ctx: None)
+    ok_row = sr.Result(p1, 10.2, True, "", 0.2)
+    bad_row1 = sr.Result(p1, 15.0, False, "", 5.0)
+    bad_row2 = sr.Result(p2, 25.0, False, "", 5.0)
+
+    # empty: refuses with explicit diagnostic and exits 2
+    monkeypatch.setattr(sr, "run", lambda: ([], set()))
+    rc = sr.main([])
+    out = capsys.readouterr().out
+    assert rc == 2, f"empty sound report must exit 2, got {rc}"
+    assert "REFUSED" in out and "0 properties" in out, out
+    assert "Traceback" not in out
+    assert sr.print_report([], "test") is None
+    capsys.readouterr()
+
+    # nonempty, all in tolerance: failure count 0 and exit 0
+    monkeypatch.setattr(sr, "run", lambda: ([ok_row], set()))
+    assert sr.main([]) == 0
+    out_ok = capsys.readouterr().out
+    assert "0 properties outside tolerance" in out_ok
+    assert sr.print_report([ok_row], "test") == 0
+    capsys.readouterr()
+
+    # nonempty, violations: failure count preserved and exit 1
+    monkeypatch.setattr(sr, "run", lambda: ([bad_row1, bad_row2], set()))
+    assert sr.main([]) == 1
+    out_bad = capsys.readouterr().out
+    assert "2 properties outside tolerance" in out_bad
+    assert sr.print_report([bad_row1, bad_row2], "test") == 2
+    capsys.readouterr()
+
+
+# ===========================================================================
+# #2258: `--changed ""` is a ref for cmd_changed to refuse, not "no --changed"
+# ===========================================================================
+# `main()` dispatched on `if a.changed:`, so the empty ref argparse accepts
+# (`--changed ""`, `--changed=`) is falsy, skipped `cmd_changed`, and fell
+# through to the FULL measurement `run()`. The evidence is which function was
+# called, never the exit code: the swallowed path also exits 2 (the empty
+# report's refusal, #1479), so `rc == 2` alone is green on the defect too.
+def test_changed_empty_ref_reaches_cmd_changed_and_never_the_run(monkeypatch):
+    run_calls, changed_calls = [], []
+    sentinel = 3  # an exit code no real path of main() produces
+
+    def fake_run():
+        run_calls.append(1)
+        return [], set()
+
+    def fake_cmd_changed(ref):
+        changed_calls.append(ref)
+        return sentinel
+
+    monkeypatch.setattr(sr, "run", fake_run)
+    monkeypatch.setattr(sr, "cmd_changed", fake_cmd_changed)
+
+    # the defect: an empty ref must reach cmd_changed and must not measure anything
+    for argv in (["--changed", ""], ["--changed="]):
+        run_calls.clear()
+        changed_calls.clear()
+        rc = sr.main(argv)
+        assert changed_calls == [""], f"{argv}: never reached cmd_changed"
+        assert run_calls == [], f"{argv}: started the full measurement run() instead"
+        assert rc == sentinel, f"{argv}: main() must return cmd_changed's exit code, got {rc}"
+
+    # a real ref still reaches cmd_changed with its value intact
+    run_calls.clear()
+    changed_calls.clear()
+    assert sr.main(["--changed", "HEAD~1"]) == sentinel
+    assert changed_calls == ["HEAD~1"], changed_calls
+    assert run_calls == [], run_calls
+
+    # with no --changed at all the measurement is still what runs -- and this
+    # is what shows the run recorder above can record
+    run_calls.clear()
+    changed_calls.clear()
+    assert sr.main([]) == 2
+    assert run_calls == [1] and changed_calls == [], (run_calls, changed_calls)

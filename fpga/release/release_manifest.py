@@ -43,6 +43,12 @@ for _p in ("fpga/release", "fpga", "model", "audition", "tools", "rtl-sketch"):
     if str(ROOT / _p) not in sys.path:
         sys.path.insert(0, str(ROOT / _p))
 
+import record_compare as rc                      # noqa: E402
+_REFUSAL_TOOLS = str(Path(__file__).resolve().parents[2] / "tools")
+if _REFUSAL_TOOLS not in sys.path:
+    sys.path.append(_REFUSAL_TOOLS)
+import refusal  # noqa: E402
+
 MANIFEST = HERE / "baseline-2025.1.json"
 PUB_DIR = ROOT / "fpga/reports/arty/integrated-baseline-2025.1"
 ROLLBACK_DIR = ROOT / "fpga/reports/arty/vivado-2025.1"
@@ -54,6 +60,55 @@ PRESETS = ("default", "m5a-saw", "m5a-pulse")
 # published image (voice_dp.v a1575257...). #252 (per-oscillator drift) then
 # changed voice_dp.v on main; the published bitstream was not rebuilt.
 IMAGE_SOURCE_COMMIT = "d089c678e661d8ba7cf54841036fea89d864aaf9"
+# The published image's populations, declared here rather than read back from
+# publication.json: a publication that describes its own membership can be
+# emptied or shrunk (entry and file deleted together) and still verify.
+IMAGE_PUBLISHED_FILES = frozenset({
+    "arty.bit",
+    "build.tcl",
+    "clocks.rpt",
+    "drc.rpt",
+    "report.json",
+    "timing.rpt",
+    "utilization.rpt",
+})
+IMAGE_EVIDENCE_FILES = frozenset({
+    "MANIFEST.sha256",
+    "drc_dpreg_names.txt",
+    "drc_rpt.sha256",
+    "dsp-opmode-analysis.json",
+    "dsp_cells_dump.txt",
+    "dsp_dpreg_extract.tcl",
+    "routed_dcp.sha256",
+    "vivado_extract.log",
+})
+IMAGE_SOURCE_FILES = frozenset({
+    "fpga/boards/arty-a7-100.xdc",
+    "fpga/rtl/arty_a7_top.v",
+    "rtl-sketch/decimate_2x_tm_sym.v",
+    "rtl-sketch/drum_dp.v",
+    "rtl-sketch/drum_kit.v",
+    "rtl-sketch/drum_regs.v",
+    "rtl-sketch/i2s_tx.v",
+    "rtl-sketch/ladder_dp_n.v",
+    "rtl-sketch/modal_dp.v",
+    "rtl-sketch/osc_2x_saw_bank.v",
+    "rtl-sketch/osc_2x_saw_path.v",
+    "rtl-sketch/osc_substep_pair.v",
+    "rtl-sketch/polyblep_saw_pair.v",
+    "rtl-sketch/rate_conv_2x.v",
+    "rtl-sketch/recip_div.v",
+    "rtl-sketch/spi_ctl.v",
+    "rtl-sketch/synth_top.v",
+    "rtl-sketch/tanh16.hex",
+    "rtl-sketch/tanh256.hex",
+    "rtl-sketch/uart_bridge.v",
+    "rtl-sketch/voice_dp.v",
+    "spec/reference/tables/exp_rom65.hex",
+    "spec/reference/tables/g_rom128.hex",
+    "spec/reference/tables/k_rom32.hex",
+    "spec/reference/tables/sine_q256.hex",
+})
 
 # The supported player-facing commands: (name, argv after `uart_host.py`,
 # evidence). Each one's exact bytes are captured by the shipped CLI (dry run)
@@ -75,7 +130,7 @@ COMMANDS = (
 ROLLING = ("demo", "bar808-full")
 
 
-class Refused(RuntimeError):
+class Refused(refusal.Refused, RuntimeError):
     """Selected artifacts disagree, or an input is missing."""
 
 
@@ -90,8 +145,7 @@ def sha_json(obj) -> str:
 def _rel(p: Path) -> str:
     """Repo-relative for the committed manifest; a path outside the tree (a
     test's substituted copy) stays absolute rather than crashing the check."""
-    p = Path(p).resolve()
-    return str(p.relative_to(ROOT)) if p.is_relative_to(ROOT) else str(p)
+    return rc.rel(p, ROOT)
 
 
 def _need(path: Path) -> Path:
@@ -100,12 +154,22 @@ def _need(path: Path) -> Path:
     return Path(path)
 
 
+def _require_population(what: str, got, expected) -> None:
+    got, expected = set(got), set(expected)
+    if got != expected:
+        raise Refused(f"{what} are not the expected set: missing {sorted(expected - got)}, "
+                      f"extra {sorted(got - expected)}")
+
+
 # ---- the image --------------------------------------------------------------
 def image_identity() -> dict:
     pub = json.loads(_need(PUB_DIR / "publication.json").read_text())
     rep = json.loads(_need(PUB_DIR / "report.json").read_text())
     if pub["configuration"] != CONFIG:
         raise Refused(f"publication configuration {pub['configuration']} is not {CONFIG}")
+    _require_population("published files", pub["published_sha256"], IMAGE_PUBLISHED_FILES)
+    _require_population("DSP evidence files", pub["published_evidence_sha256"], IMAGE_EVIDENCE_FILES)
+    _require_population("image sources", pub["source_sha256"], IMAGE_SOURCE_FILES)
     bit = sha(_need(PUB_DIR / "arty.bit"))
     if bit != pub["bitstream_sha256"]:
         raise Refused(f"arty.bit hashes to {bit}, the publication names {pub['bitstream_sha256']}")
@@ -461,20 +525,20 @@ def build() -> dict:
     }
 
 
-def _diff(a, b, path=""):
-    if isinstance(a, dict) and isinstance(b, dict):
-        out = []
-        for k in sorted(set(a) | set(b)):
-            out += _diff(a.get(k), b.get(k), f"{path}.{k}" if path else k)
-        return out
-    return [] if a == b else [path]
+#: the shared staleness comparison -- fpga/record_compare.py (#785) carries the
+#: divergence table, the type-strictness decision and the inputs that defeat
+#: it. A module-level NAME, because check() calls it as a global and
+#: fpga/release/test_stale_controls.py patches it there.
+_diff = rc.diff
 
 
 def check(manifest_path: Path = MANIFEST) -> tuple:
     """(verdict, detail)."""
     try:
         fresh = json.loads(json.dumps(build()))
-    except Refused as exc:
+    except refusal.Refused as exc:      # any module's refusal, by class (#1681):
+        # rm.presets() is called outside the capture loop's handler, and a
+        # sibling it raises is not this module's Refused
         return "REFUSED", str(exc)
     if not Path(manifest_path).exists():
         return "REFUSED", f"no manifest at {manifest_path}"
@@ -502,7 +566,7 @@ def main(argv=None) -> int:
     if a.write:
         try:
             m = build()
-        except Refused as exc:
+        except refusal.Refused as exc:  # any module's refusal, by class (#1681), as check()
             print(f"release_manifest: REFUSED -- {exc}")
             return 2
         a.manifest.write_text(json.dumps(m, indent=2, sort_keys=False) + "\n")

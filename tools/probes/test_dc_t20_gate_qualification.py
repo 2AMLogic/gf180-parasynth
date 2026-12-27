@@ -4,6 +4,7 @@ Four assertions and one pin. The fourth is the one that distinguishes a repair
 from a goalpost: the repaired gate must still go red on a decay that really
 did get faster.
 """
+import json
 import pathlib
 import sys
 
@@ -84,3 +85,34 @@ def test_the_qualification_refuses_rather_than_reports_when_its_premise_fails():
     not print a number that looks like a qualification."""
     assert q.main(["--json", "/dev/null"]) == 0        # the real case qualifies
     assert q.main(["--pedestal-frac", "1e-12"]) == 1   # premise removed
+
+
+def _record(tmp_path, argv):
+    path = tmp_path / "record.json"
+    rc = q.main([*argv, "--json", str(path)])
+    assert path.exists(), path
+    return rc, json.loads(path.read_text())
+
+
+def test_the_json_record_states_the_verdict_on_a_qualified_run(tmp_path):
+    rc, record = _record(tmp_path, [])
+    assert rc == 0
+    assert record["qualified"] is True
+    assert record["qualified"] == (rc == 0)
+
+
+def test_the_json_record_states_the_verdict_on_a_refused_run(tmp_path):
+    rc, record = _record(tmp_path, ["--pedestal-frac", "1e-12"])
+    assert rc == 1
+    assert record["qualified"] is False
+    assert record["qualified"] == (rc == 0)
+    assert abs(record["global_error_pct"]) < 10.0
+
+
+def test_the_json_record_carries_both_clip_invariance_legs(tmp_path):
+    _, record = _record(tmp_path, [])
+    assert record["clip_invariance_fits"] == q.clip_invariance(q.TRUE_T20_MS)
+    assert record["clip_invariance_truncated"] == q.clip_invariance(
+        q.TRUNCATED_T20_MS)
+    assert record["clip_invariance_fits"]["invariant"] == 1.0
+    assert record["clip_invariance_truncated"]["invariant"] == 0.0

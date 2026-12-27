@@ -317,7 +317,8 @@ def main(argv: list[str] | None = None) -> int:
           if ok else "NOT QUALIFIED")
     if a.json:
         with open(a.json, "w") as fh:
-            json.dump(r, fh, indent=2)
+            json.dump({**r, "qualified": ok, "clip_invariance_fits": fits,
+                       "clip_invariance_truncated": trunc}, fh, indent=2)
     return 0 if ok else 1
 
 

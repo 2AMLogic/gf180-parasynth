@@ -66,6 +66,7 @@ import drum_verify as dv                                            # noqa: E402
 import drums_fx as dx                                               # noqa: E402
 import drums_fx_render as dr                                        # noqa: E402
 import reference_rigs as rr                                         # noqa: E402
+import ring_estimator                                               # noqa: E402
 
 SR = rr.SR
 
@@ -129,7 +130,12 @@ def _ladder_curves(ctx):
 
 def _corner(ctx, cut):
     g = _ladder_curves(ctx)[cut]
-    e = am.corner_from_curve(FREQS, g, ref_band=(FREQS[0], max(100.0, cut * 0.25)))
+    # DC-plateau reference (#546, tools/probes/corner_reference_convention.py):
+    # the median of this moving band read +82 % / +25 % / +6 % high at 100 / 200
+    # / 400 Hz on an ideal 4-pole. Cutoffs where the plateau refuses (100, 200
+    # Hz here) return None and are left out of the spread, not measured badly.
+    e = am.corner_dc_referenced(FREQS, g, ref_band=(FREQS[0], max(100.0, cut * 0.25)),
+                                scale_hz=cut)
     return e.value if e.ok else None
 
 
@@ -199,10 +205,10 @@ def m_track_spread(ctx):
     errs = []
     for c in (200.0, 800.0, 3200.0, 6400.0):
         y = lad.ring(c, 1.05, seconds=0.6)
-        z = am.zero_crossing_frequency(y, SR)
-        d = am.dominant_frequency(y, c * 0.4, c * 2.2, SR)
-        f = z.value if (z.ok and d.ok and abs(z.value - d.value) / d.value < 0.03) else \
-            (d.value if d.ok else None)
+        try:
+            f = ring_estimator.ring_frequency(y, SR)
+        except ring_estimator.Refused:
+            f = None
         if f:
             errs.append((f / c - 1) * 100)
     return (max(errs) - min(errs)) if len(errs) >= 3 else None
@@ -262,13 +268,17 @@ def m_noise_share(voice, bands):
     """Share of the hit that is NOT the fitted damped modes, as a percentage.
     `drum_fit.noise_share` -- validated against known truth, and the
     replacement for the withdrawn windowed energy split (drum-verification 8.0,
-    which read 1.2 % where the truth was 18.6 %)."""
+    which read 1.2 % where the truth was 18.6 %).
+
+    No `try` here, deliberately (#600). An exception -- an ImportError of
+    drum_fit, a changed signature, a bad `bands` -- propagates to `run()`,
+    which records it as `type(e).__name__: e`. The one legitimate refusal is
+    drum_fit's own: a window with no energy returns share=NaN, and that, and
+    only that, becomes None ("the estimator refused")."""
     def f(ctx):
         import drum_fit
-        try:
-            return 100.0 * drum_fit.noise_share(_solo(ctx, voice), SR, bands)["share"]
-        except Exception:
-            return None
+        share = drum_fit.noise_share(_solo(ctx, voice), SR, bands)["share"]
+        return None if not np.isfinite(share) else 100.0 * share
     return f
 
 
@@ -438,13 +448,17 @@ LOCK = "28dfd55"
 #   (voice, property) -> (commit that moved it, the value before it, why)
 RELOCKS = {
     ("LADDER", "corner ratio drift"): (
-        "50d7aaf", 9.40462,
-        "DR 0011 baked CUT_TRIM * Huovilainen's fcr() into voice_fx.make_g_rom(), "
-        "so the shipped cutoff ROM is the TUNED one. The cutoff scaling got more "
-        "uniform, 9.40 % -> 4.21 %. This property IS the defect contract 17.12 "
-        "records and DR 0011 is its identified fix, so the lock falling is the fix "
-        "landing, not a regression: the sibling 'self-oscillation tuning spread' "
-        "target fell 7.92 -> 0.51 pp in the same commit"),
+        "b572b7fc", 4.21473,
+        "#546: the corner is now read against the DC-plateau reference, not the "
+        "median of a band that moves with the cutoff. On an ideal 4-pole (truth "
+        "0.4343 of the pole at every cutoff) the median read +82 / +25 / +6 % high "
+        "at 100 / 200 / 400 Hz, which is estimator drift reading as cutoff-control "
+        "drift (tools/probes/corner_reference_convention.py). The plateau refuses "
+        "at 100 and 200 Hz, so the spread is now over the five cutoffs 400-6400 Hz "
+        "and 4.21 % -> 2.75 %; on those same five cutoffs the old reference gave "
+        "2.34 %, so this is a coverage change, not a better ladder. Earlier move: "
+        "50d7aaf, DR 0011 baked CUT_TRIM * Huovilainen's fcr() into "
+        "voice_fx.make_g_rom() (9.40 % -> 4.21 %), the fix for contract 17.12"),
     ("LT", "attack"): (
         "80b3756", 16.625,
         "the toms' pitch drop was corrected from the inferred x1.7 to the x1.06 "
@@ -543,8 +557,8 @@ def build_properties():
 # the rest are untouched at their 28dfd55 values on purpose.
 LOCKS = {
     ("LADDER", "corner at 800 Hz / commanded"): 0.786039,
-    # re-locked from 9.40462 in #242; see RELOCKS above (50d7aaf, DR 0011)
-    ("LADDER", "corner ratio drift"): 4.21473,
+    # re-locked from 9.40462 in #242 and from 4.21473 in #546; see RELOCKS above
+    ("LADDER", "corner ratio drift"): 2.74577,
     ("LADDER", "h3 at self-oscillation (res 1.3)"): -45.3762,
     ("LADDER", "h5-h3 at self-oscillation (res 1.3)"): -13.7836,
     ("BD", "T20"): 307.979,
@@ -658,6 +672,19 @@ LOCK_CHANGELOG = [
             ("LT", "attack"): (16.625, 6.27083),
         },
     },
+    {
+        "at": "50d7aaf",
+        "recorded_by": "b572b7fc",
+        "issue": 546,
+        "reason": "_corner reads the -3 dB point against the DC-plateau reference "
+                  "instead of the moving-band median (+82 / +25 / +6 % high at 100 / "
+                  "200 / 400 Hz on an ideal 4-pole) and refuses where the plateau "
+                  "does (100, 200 Hz), so the spread covers 400-6400 Hz only -- see "
+                  "RELOCKS above for the full rationale.",
+        "locks": {
+            ("LADDER", "corner ratio drift"): (4.21473, 2.74577),
+        },
+    },
 ]
 
 
@@ -744,10 +771,14 @@ def run(inject=None):
     return out, touched
 
 
-def print_report(results, title):
+def print_report(results, title) -> int | None:
     print("=" * 94)
     print(title)
     print("=" * 94)
+    results = list(results)
+    if not results:
+        print("\nREFUSED: 0 properties measured across 0 voices -- nothing to report.")
+        return None
     voices = []
     for r in results:
         if r.prop.voice not in voices:
@@ -807,13 +838,50 @@ def cmd_inject(name):
 
 
 def cmd_changed(ref):
-    files = subprocess.run(["git", "diff", "--name-only", ref, "--"],
-                           capture_output=True, text=True).stdout.split()
+    """Sound-model files changed against REF, and the voices whose
+    measurements they could move.
+
+    The list is NUL-delimited (#2250): without `-z`, git prints a path with
+    a space as it is and C-quotes one with a quote, a tab, a newline, a CR or
+    a non-ASCII byte, and `str.split()` tore `model/a b.py` into `model/a`
+    and `b.py` -- the `model/` + `.py` filter dropped both fragments and
+    every quoted name, so a commit that changed the sound model was reported
+    as not changing it.  A reader that is wrong only on a name the tree does
+    not hold today passes every test written against the tree;
+    `tools/test_git_path_lists_diff_grep.py` builds one.  A byte that is not
+    UTF-8 comes back from `os.fsdecode` as a lone surrogate, which `print`
+    refuses, so it is shown as `\\xNN`.
+
+    A ref git cannot resolve is REFUSED, not reported (#2254).  `git diff`
+    exits non-zero with EMPTY stdout for one, and this function read only
+    stdout, so `--changed nosuchref` printed "(none -- this commit does not
+    change the sound; no report needed)" and returned 0: an unknown rendered
+    in the place where a result belongs.  Now git's stderr is printed, a
+    REFUSED line follows and the exit is 2.  `--end-of-options` is here for
+    the input that defeats a returncode check alone (rule 8): a ref git
+    parses as an OPTION is never resolved and exits 0, so `--changed=--cached`
+    answered "the index against HEAD" and said "(none --" when nothing was
+    staged (measured, git 2.43.0; argparse itself refuses the space form,
+    `--changed --cached`).  With it git reports `fatal: bad revision
+    '--cached'`; outside a repository it reports `error: Could not access
+    '<ref>'`, exit 1, where it said `warning: Not a git repository`, 129,
+    without it.  The controls are in `tools/test_git_path_lists_diff_grep.py`."""
+    r = subprocess.run(["git", "diff", "--name-only", "-z", "--end-of-options", ref, "--"],
+                       capture_output=True)
+    if r.returncode != 0:
+        # As git wrote it; a byte that is not UTF-8 (a ref from a non-UTF-8
+        # argv) is shown as \xNN rather than raised at this print.
+        if r.stderr:
+            print(r.stderr.decode("utf-8", "backslashreplace").rstrip())
+        print(f"REFUSED: `git diff --name-only {ref!r} --` exited {r.returncode}: the "
+              f"changed-file list was not read, so there is no verdict on the sound")
+        return 2
+    files = [os.fsdecode(p) for p in r.stdout.split(b"\0") if p]
     sound = [f for f in files if f.startswith(("model/", "audition/"))
              and f.endswith(".py") and not os.path.basename(f).startswith("test_")]
     print("sound-model files changed against", ref)
     for f in sound:
-        print("   ", f)
+        print("   ", os.fsencode(f).decode("utf-8", "backslashreplace"))
     if not sound:
         print("    (none -- this commit does not change the sound; no report needed)")
         return 0
@@ -850,8 +918,12 @@ def main(argv=None) -> int:
         if problems:
             print("A bound that moved without a reason is how a test goes green "
                   "without the model improving.")
-        return 1 if problems else 0
-    if a.changed:
+            return 1
+        if not LOCKS:
+            print("REFUSED: no locks to check")
+            return 2
+        return 0
+    if a.changed is not None:
         return cmd_changed(a.changed)
     if a.inject:
         return cmd_inject(a.inject)
@@ -885,7 +957,10 @@ def main(argv=None) -> int:
         print("        },")
         print("    },")
         return 0
-    return 1 if print_report(res, "SOUND REPORT -- per voice, per property") else 0
+    nfail = print_report(res, "SOUND REPORT -- per voice, per property")
+    if nfail is None:
+        return 2
+    return 1 if nfail else 0
 
 
 if __name__ == "__main__":

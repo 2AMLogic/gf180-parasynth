@@ -3,8 +3,8 @@
 
 For listening only; the measurements decide promotion. Each file is
 808, shipped, 808, candidate (0.25 s gaps), every hit matched to the 808's
-K-weighted loudness (tools/ab_808_loud.py's BS.1770 K filter and gating), then
-scaled together to -1 dBFS peak. Raw renders are written alongside.
+K-weighted loudness (tools/perceptual_gate.py's BS.1770 K filter and gating),
+then scaled together to -1 dBFS peak. Raw renders are written alongside.
 """
 from __future__ import annotations
 
@@ -22,23 +22,11 @@ import drums_fx as dx  # noqa: E402
 import run_case as rc  # noqa: E402
 import cymbal_candidate as cc  # noqa: E402
 import cymbal_candidate_eval as ev  # noqa: E402
+import perceptual_gate as pg  # noqa: E402
+import refusal  # noqa: E402
+from exit_contract import REFUSED  # noqa: E402  -- 2: the declared refusal status
 
 SR = 48000
-
-
-def _kweight(x):
-    from scipy.signal import lfilter
-    b1, a1 = [1.53512485958697, -2.69169618940638, 1.19839281085285], [1.0, -1.69065929318241, 0.73248077421585]
-    b2, a2 = [1.0, -2.0, 1.0], [1.0, -1.99004745483398, 0.99007225036621]
-    return lfilter(b2, a2, lfilter(b1, a1, x))
-
-
-def _loud(x):
-    y = _kweight(x)
-    blk = int(0.05 * SR)
-    e = np.array([np.mean(y[i:i + blk] ** 2) for i in range(0, len(y) - blk, blk // 2)])
-    g = e >= e.max() * 10 ** (-2)
-    return 10 * np.log10(np.mean(e[g]) + 1e-20)
 
 
 def _trim(x):
@@ -52,18 +40,38 @@ def main(argv=None):
     ap.add_argument("--refs", default=str(rc.configured_refs()))
     ap.add_argument("--out", type=pathlib.Path, required=True)
     a = ap.parse_args(argv)
-    cal = ev.calibrate()
-    ref, rsr = cb._load(pathlib.Path(a.refs) / "cy8" / "CY5025.WAV")
-    if rsr != SR:
-        from scipy.signal import resample_poly
-        ref = resample_poly(ref, SR, rsr)
-    ship, _ = rc.render_drum_solo("CY")
+    # The corpus is the precondition, asserted BEFORE calibration (#1160):
+    # a silent reference is a missing precondition (it made _trim die in an
+    # IndexError after the calibration had already run), and cb._load raises
+    # its own module's Refused once #1117's width guard lands -- both must
+    # exit REFUSED (2), never 1 as a traceback.
+    try:
+        ref, rsr = cb._load(pathlib.Path(a.refs) / "cy8" / "CY5025.WAV")
+        if rsr != SR:
+            from scipy.signal import resample_poly
+            ref = resample_poly(ref, SR, rsr)
+        if not np.any(ref):
+            raise refusal.Refused(f"{a.refs}/cy8/CY5025.WAV is silent; there is no "
+                                  "reference loudness to match the pack to")
+    except refusal.Refused as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return REFUSED
+    try:
+        cal = ev.calibrate()      # raises the base class since #1160
+    except refusal.Refused as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return REFUSED
+    try:
+        ship, _ = rc.render_drum_solo("CY")
+    except refusal.Refused as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return REFUSED
     cand, _ = cc.render(ev.kit_with_levels(cal["amps"]), "CY")
     a.out.mkdir(parents=True, exist_ok=True)
     clips = {"808": _trim(ref), "shipped": _trim(ship), "candidate": _trim(cand)}
-    lr = _loud(clips["808"])
+    lr = pg.loudness_db(clips["808"])
     for k in ("shipped", "candidate"):
-        clips[k] = clips[k] * 10 ** ((lr - _loud(clips[k])) / 20)
+        clips[k] = clips[k] * 10 ** ((lr - pg.loudness_db(clips[k])) / 20)
     pk = max(np.abs(v).max() for v in clips.values())
     for k in clips:
         clips[k] = clips[k] * (10 ** (-1 / 20) / pk)
@@ -76,7 +84,7 @@ def main(argv=None):
         "CY5025-AB-808-shipped-808-candidate.wav: 808, shipped, 808, candidate; each matched to the\n"
         "808's K-weighted loudness, then scaled together to -1 dBFS peak. Listening only; the\n"
         "measurements decide promotion (docs/scorecard/cymbal-369/candidate/). Other TONE/DECAY\n"
-        "settings wait for the knob-law repair (the knob render is not the instrument, #371).\n")
+        "settings wait for the knob-law repair (the knob render was not the instrument, #413; repaired path: docs/scorecard/cymbal-369/knob-render/).\n")
     print("wrote", sorted(p.name for p in a.out.iterdir()))
     return 0
 

@@ -14,6 +14,14 @@ reference gives up the one thing the hardware corpus could never give --
 is a controlled experiment, which sound-matching against unlabelled recordings
 could never be.
 
+Exit status follows `tools/exit_contract.py`: 0 when the devices ran, 2
+(REFUSED, one `REFUSED:` line on stderr) when a precondition was not met for a
+device -- no plugin host, a rig that refuses, a render that is not audio. The
+line names the devices already written, because that output is partial. A
+stage that cannot answer is NOT a precondition refusal: it stays a
+`not_answerable` report row, and the run exits 0 unless EVERY requested stage
+did so (the all-stages-refused status below, #1857).
+
 What this does NOT claim, and the label goes on every result: agreeing with
 these three means "consistent with high-quality emulations", not "sounds like
 a Minimoog". None of the three is a Minimoog. Two of them are commercial
@@ -49,6 +57,15 @@ Method, and why each choice:
     quoted, and three deliberately-broken ladders are carried through the
     same measurements so the comparison is known to have power.
 
+EXIT STATUS follows `tools/exit_contract.py` (#1857). A run exits 0 when at
+least one requested stage of one device answered, and 2 (REFUSED, one
+`REFUSED:` line on stdout, after every file is written) when every stage was
+`not_answerable` -- and for `--stage validate`, which is offered here and
+dispatched by no stage, and for `--devices ""`. `--report` exits 2 when no
+stage file under `--out` holds a row that answered. A stage whose rig
+RENDERED and whose estimator then refused every row counts as answered;
+that boundary is the estimator-refusal shape, out of scope on purpose.
+
 The structural fingerprint, and the one thing to understand about it: h5
 relative to h3 at self-oscillation. h2 is useless because `tanh` is odd, so
 both candidate structures have none. But h5 - h3 is NOT settings-independent
@@ -70,10 +87,14 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "audition"))
+sys.path.append(os.path.join(HERE, "..", "tools"))
 
 import audio_measure as am                                          # noqa: E402
 import reference_rigs as rr                                         # noqa: E402
+import rig_qualification as rq                                      # noqa: E402
+import ring_estimator                                               # noqa: E402
 import voice_fx as vf                                               # noqa: E402
+from exit_contract import PASS, REFUSED                             # noqa: E402
 
 SR = rr.SR
 
@@ -186,37 +207,6 @@ def stage_selfosc(dev, name, cut_setting, cut_hz):
     return rows
 
 
-def selfosc_summary(rows):
-    """h5 - h3 at each device's maximum resonance, and interpolated at the
-    matched h3 of MATCH_H3_DB so the comparison is at equal drive."""
-    out = {}
-    for name in sorted({r["device"] for r in rows}):
-        rs = [r for r in rows if r["device"] == name and r.get("ok")]
-        live = [r for r in rs if r.get("h3") is not None and r.get("h5") is not None]
-        top = max(rs, key=lambda r: r["res"]) if rs else None
-        d = dict(device=name, n_points=len(rs), n_with_h5=len(live))
-        if top:
-            d["max_res"] = top["res"]
-            d["max_res_h3"] = top.get("h3")
-            d["max_res_h5"] = top.get("h5")
-            d["max_res_h7"] = top.get("h7")
-            d["max_res_h2"] = top.get("h2")
-            d["max_res_rms"] = top["rms"]
-            d["max_res_f0"] = top.get("f0")
-            if top.get("h3") is not None and top.get("h5") is not None:
-                d["max_res_spread"] = top["h5"] - top["h3"]
-        if len(live) >= 2:
-            h3s = np.array([r["h3"] for r in live])
-            sp = np.array([r["h5"] - r["h3"] for r in live])
-            o = np.argsort(h3s)
-            h3s, sp = h3s[o], sp[o]
-            if h3s[0] <= MATCH_H3_DB <= h3s[-1]:
-                d["spread_at_matched_h3"] = float(np.interp(MATCH_H3_DB, h3s, sp))
-            d["h3_range"] = [float(h3s[0]), float(h3s[-1])]
-        out[name] = d
-    return out
-
-
 # ===========================================================================
 # stage: the measured response -- corner, slope, resonant peak
 # ===========================================================================
@@ -224,6 +214,17 @@ def response_curve(dev, name, cut_setting, res, amp=0.25):
     if name == "diva":
         return dev.noise_curve(FREQS, cut_setting, res, level=amp)
     return dev.tone_gain_db(FREQS, cut_setting, res, amp)
+
+
+def _measure_response(dev, name, cut_setting, cut_hz, res, amp=0.25):
+    try:
+        gain = response_curve(dev, name, cut_setting, res, amp)
+    except am.InsufficientEvidence as exc:
+        # `unacquired`: the rig returned no curve at all -- distinct from an
+        # estimator refusing a curve that was rendered (#1857, `_answered`).
+        return dict(device=name, cut_setting=cut_setting, cut_hz=cut_hz, res=res,
+                    ok=False, why=str(exc), unacquired=True)
+    return response_row(FREQS, np.asarray(gain), cut_hz, name, res, cut_setting)
 
 
 # The resonance at which each device's free ring stops decaying, MEASURED in
@@ -252,11 +253,14 @@ def stage_peakdrive(dev, name, cut_setting, cut_hz):
     res = 0.9 * ONSET_RES[name]
     for lv in (-60.0, -48.0, -36.0, -24.0, -12.0):
         amp = 10 ** (lv / 20.0)
-        g = np.asarray(response_curve(dev, name, cut_setting, res, amp))
-        r = response_row(FREQS, g, cut_hz, name, res, cut_setting)
+        r = _measure_response(dev, name, cut_setting, cut_hz, res, amp)
         r.update(level_dbfs=lv, onset_res=ONSET_RES[name])
         rows.append(r)
-        print(f"  {name:12s} in {lv:+6.1f} dBFS res {res:.3f}  peak "
+        point = f"  {name:12s} in {lv:+6.1f} dBFS res {res:.3f}"
+        if r.get("ok") is False:
+            print(f"{point}  REFUSED {r['why']}", flush=True)
+            continue
+        print(f"{point}  peak "
               f"{r['peak_db'] and round(r['peak_db'], 1)} dB  Q "
               f"{r['peak_q'] and round(r['peak_q'], 2)}  corner "
               f"{r['corner_hz'] and round(r['corner_hz'], 1)}", flush=True)
@@ -293,10 +297,20 @@ def response_row(freqs, g, cut_hz, name, res, cut_setting):
     ref_band = (freqs[0], max(freqs[0] * 2.5, (cut_hz or 400.0) * 0.25))
     row = dict(device=name, res=res, cut_setting=cut_setting, cut_hz=cut_hz,
                freqs=[float(f) for f in freqs], gain_db=[float(v) for v in g])
-    c = am.corner_from_curve(freqs, g, ref_band=ref_band)
+    # DC-plateau reference, not the median of a band that moves with the
+    # cutoff (#546, tools/probes/corner_reference_convention.py): the median
+    # read the corner +82 % / +25 % / +6 % high at 100 / 200 / 400 Hz on an
+    # ideal 4-pole. Where the plateau refuses (cutoff below ~250 Hz on this
+    # grid) there is no corner and so no slope band to place -- the slope is
+    # refused with the reason rather than fitted over a band placed from the
+    # commanded cutoff, which is not where the corner is.
+    c = am.corner_dc_referenced(freqs, g, ref_band=ref_band, scale_hz=(cut_hz or 400.0))
     row["corner_hz"] = c.value if c.ok else None
     row["corner_why"] = None if c.ok else c.reason
-    ref = c.value if c.ok else cut_hz
+    ref = c.value if c.ok else None
+    if not c.ok:
+        row["slope_db_oct"], row["slope_band"] = None, None
+        row["slope_resid_db"], row["slope_why"] = None, "no measured corner: " + c.reason
     if ref:
         # Cap the stopband fit where the measurement's own floor starts: below
         # about -70 dB of the passband the stepped-tone projection is reading
@@ -326,12 +340,14 @@ def stage_response(dev, name, points):
     rows = []
     for cut_setting, cut_hz, res in points:
         t0 = time.time()
-        g = response_curve(dev, name, cut_setting, res)
-        r = response_row(FREQS, np.asarray(g), cut_hz, name, res, cut_setting)
+        r = _measure_response(dev, name, cut_setting, cut_hz, res)
         r["secs"] = round(time.time() - t0, 2)
         rows.append(r)
-        print(f"  {name:12s} cut {str(cut_hz or cut_setting):>8s} res {res:5.2f}  "
-              f"corner {r['corner_hz'] and round(r['corner_hz'], 1)}  "
+        point = f"  {name:12s} cut {str(cut_hz or cut_setting):>8s} res {res:5.2f}"
+        if r.get("ok") is False:
+            print(f"{point}  REFUSED {r['why']}", flush=True)
+            continue
+        print(f"{point}  corner {r['corner_hz'] and round(r['corner_hz'], 1)}  "
               f"slope {r['slope_db_oct'] and round(r['slope_db_oct'], 1)}  "
               f"peak {r['peak_db'] and round(r['peak_db'], 1)} dB "
               f"Q {r['peak_q'] and round(r['peak_q'], 2)}", flush=True)
@@ -374,9 +390,39 @@ KIND = {"ours": "ours", "ours-tanh256": "probe", "ours-huovtune": "probe",
         "ours-skew30": "INJECTED DEFECT"}
 
 
+# Every key `main` writes as `<key>-<device>.json`.
+STAGE_KEYS = ("selfosc", "response", "peak", "tracking", "drive", "peakdrive", "bigdrive")
+
+
 def _load(out, stage, dev):
     p = os.path.join(out, f"{stage}-{dev}.json")
-    return json.load(open(p)) if os.path.exists(p) else None
+    if not os.path.exists(p):
+        return None
+    with open(p) as f:
+        return json.load(f)
+
+
+def _answered(rows) -> bool:
+    """Whether a stage's rows hold anything that was acquired: not written by
+    `guard` as `not_answerable`, and not a response whose rig returned no
+    curve (`unacquired`). A rig that rendered and whose estimator then refused
+    has answered. The same predicate serves a run (its stages) and `--report`
+    (one stage file at a time)."""
+    return any("not_answerable" not in r and not r.get("unacquired") for r in rows)
+
+
+def _stage_files(out) -> list:
+    """[(stage, device)] for every `<stage>-<device>.json` under `out`.
+    `report()` prints from five of the seven stages `main` writes; the
+    status keys on what the directory HOLDS, not on what it shows."""
+    if not os.path.isdir(out):
+        return []
+    # Device names contain hyphens (`ours-tanh256`), stage names never do:
+    # split at the FIRST hyphen and require both halves to be registered.
+    split = (fname[:-5].partition("-") for fname in sorted(os.listdir(out))
+             if fname.endswith(".json"))
+    return [(stage, device) for stage, _, device in split
+            if stage in STAGE_KEYS and device in KIND]
 
 
 def _f(v, n=1, w=8):
@@ -397,6 +443,11 @@ def ideal_4pole_slope(band, fp):
 
 
 def report(out):                                                  # noqa: C901
+    files = _stage_files(out)
+    if not any(_answered(_load(out, stage, device) or []) for stage, device in files):
+        print(f"REFUSED: --report measured nothing: 0 of {len(files)} stage file(s) under {out} "
+              f"hold a row that answered", flush=True)
+        return REFUSED
     print("=" * 96)
     print("OUR LADDER AGAINST THREE SOFTWARE MINIMOOG-LINEAGE FILTERS")
     print("48 kHz throughout (our own SR; nothing resampled). Every number below is a RATIO,")
@@ -413,6 +464,8 @@ def report(out):                                                  # noqa: C901
         live = [r for r in rows if r.get("ok")]
         osc = [r for r in live if r.get("h3") is not None or r["rms"] > 2e-3]
         onset = min((r["res"] for r in osc), default=None)
+        # h5 - h3 at each device's maximum resonance, and interpolated at the
+        # matched h3 of MATCH_H3_DB so the comparison is at equal drive.
         top = max(live, key=lambda r: r["res"])
         pairs = sorted((r["h3"], r["h5"] - r["h3"]) for r in live
                        if r.get("h3") is not None and r.get("h5") is not None)
@@ -460,6 +513,9 @@ def report(out):                                                  # noqa: C901
             continue
         for r in rows:
             c, k, sl = r.get("cut_hz"), r.get("corner_hz"), r.get("slope_db_oct")
+            if r.get("why"):
+                print(f"{d:14s} {c:7.0f} REFUSED {r['why']}")
+                continue
             ideal = (ideal_4pole_slope(r["slope_band"], k / 0.435)
                      if (sl is not None and k) else None)
             print(f"{d:14s} {c:7.0f} {_f(k, 1, 8)} {_f(k / c if k and c else None, 3, 6)} "
@@ -479,6 +535,9 @@ def report(out):                                                  # noqa: C901
             continue
         cells = []
         for r in rows:
+            if r.get("why"):
+                cells.append(f"REFUSED ({r['why']})")
+                continue
             pk, q = r.get("peak_db"), r.get("peak_q")
             cells.append(f"{_f(pk, 1, 5)}/{'  --' if not (q and np.isfinite(q)) else '%4.1f' % q}")
         print(f"{d:14s} {rows[0]['res']:6.3f}   " + "  ".join(cells))
@@ -537,18 +596,34 @@ def report(out):                                                  # noqa: C901
 def calibrate_knob(dev, name, want_hz, lo=0.05, hi=0.98, iters=9, res=None):
     """For a device whose cutoff control has no units (Mini V3), find the knob
     position whose SELF-OSCILLATION lands at `want_hz`. Bisection on a
-    measured frequency, not a guess at the taper."""
+    measured frequency, not a guess at the taper. A step whose ring is refused
+    (`ring_estimator`: decaying, dead-band, too short) RAISES `Refused` -- it
+    used to count as 0 Hz and bias the bisection toward a higher knob."""
     res = res_grid(name)[-1] if res is None else res
     for _ in range(iters):
         mid = 0.5 * (lo + hi)
         y = dev.ring(mid, res, seconds=0.5)
-        e = am.dominant_frequency(y, 25.0, 15000.0, SR)
-        f = e.value if e.ok else 0.0
+        try:
+            f = ring_estimator.ring_frequency(y, SR)
+        except ring_estimator.Refused as exc:
+            raise ring_estimator.Refused(
+                f"calibrate_knob({name}, {want_hz:.1f} Hz): the ring at knob {mid:.4f} "
+                f"is not a measurement ({exc})") from exc
         if f > want_hz:
             hi = mid
         else:
             lo = mid
     return 0.5 * (lo + hi)
+
+
+def _tracking_f_osc(y):
+    """f_osc of one tracking-stage ring through `ring_estimator.ring_frequency`
+    (#703), or None where it refuses: a decay or a below-onset dead-band limit
+    cycle is not a ring and is not reported as a pitch."""
+    try:
+        return ring_estimator.ring_frequency(y, SR)
+    except ring_estimator.Refused:
+        return None
 
 
 def cut_setting_for(dev, name, hz, cache):
@@ -571,6 +646,24 @@ def cut_setting_for(dev, name, hz, cache):
     raise KeyError(name)
 
 
+def stages_exit(asked, stage) -> int:
+    """The run's exit status (`tools/exit_contract.py`).
+
+    `asked` is [(device, stage, rows)] for every stage the run asked of every
+    device. PASS if any stage answered: a partly refused sweep is a result,
+    its `not_answerable` records written beside the measurements. REFUSED when
+    none did (#1857). The files have been written by then, but they hold no
+    measurement, and a status of 0 would read as a RESULT. `--stage validate`
+    and `--devices ""` ask nothing of anyone and arrive with no stages."""
+    deaf = [f"{device}/{key}" for device, key, rows in asked if not _answered(rows)]
+    if len(deaf) < len(asked):
+        return PASS
+    tail = f"; not answerable: {', '.join(deaf)}" if deaf else "; nothing was asked of any device"
+    print(f"REFUSED: --stage {stage} measured nothing: 0 of {len(asked)} requested stage(s) "
+          f"answered{tail}", flush=True)
+    return REFUSED
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -588,77 +681,109 @@ def main(argv=None) -> int:
     devices = [d for d in a.devices.split(",") if d]
     stages = ["selfosc", "response", "tracking", "drive"] if a.stage == "all" else [a.stage]
     cache_path = os.path.join(a.out, "knobs.json")
-    cache = json.load(open(cache_path)) if os.path.exists(cache_path) else {}
+    cache = {}
+    if os.path.exists(cache_path):
+        with open(cache_path) as f:
+            cache = json.load(f)
 
-    for name in devices:
-        print(f"\n===== {name} =====", flush=True)
-        dev = build(name)
-        out = {}
-        def guard(key, fn):
+    # The devices whose stages this run has put in `--out`. A refusal has to
+    # name them because that output is partial; the directory cannot be listed
+    # to find them, since `--out` is reused between runs.
+    written = []
+    # Every (device, stage, rows) asked, for the answered-or-refused status (#1857).
+    asked = []
+    try:
+        for name in devices:
+            print(f"\n===== {name} =====", flush=True)
+            dev = build(name)
+            out = {}
+            def guard(key, fn):
+                try:
+                    out[key] = fn()
+                except NotImplementedError as e:
+                    out[key] = [dict(device=name, ok=False, not_answerable=str(e))]
+                    print(f"  {name}: {key} NOT ANSWERABLE -- {e}", flush=True)
+
             try:
-                out[key] = fn()
-            except NotImplementedError as e:
-                out[key] = [dict(device=name, ok=False, not_answerable=str(e))]
-                print(f"  {name}: {key} NOT ANSWERABLE -- {e}", flush=True)
-
-        try:
-            cs258, hz258 = cut_setting_for(dev, name, 261.6, cache)
-            if "selfosc" in stages:
-                print(" -- self-oscillation fingerprint", flush=True)
-                guard("selfosc", lambda: stage_selfosc(dev, name, cs258, hz258 or 261.6))
-            if "response" in stages:
-                print(" -- measured response: corner and slope", flush=True)
-                pts = []
-                for hz in CUTOFFS_HZ:
-                    cs, chz = cut_setting_for(dev, name, hz, cache)
-                    pts.append((cs, chz if chz is not None else hz, res_lo(name)))
-                guard("response", lambda: stage_response(dev, name, pts))
-                print(" -- measured response: resonant peak versus resonance", flush=True)
-                cs, chz = cut_setting_for(dev, name, 800.0, cache)
-                pk = [(cs, chz if chz is not None else 800.0, r)
-                      for r in ([0.2, 0.4, 0.6, 0.8, 0.9] if not name.startswith("ours")
-                                else [0.3, 0.5, 0.7, 0.85, 0.95])]
-                guard("peak", lambda: stage_response(dev, name, pk))
-            if "tracking" in stages:
-                print(" -- self-oscillation pitch versus cutoff", flush=True)
-                rows = []
-                res = res_grid(name)[-1]
-                for hz in CUTOFFS_HZ:
-                    cs, chz = cut_setting_for(dev, name, hz, cache)
-                    y = dev.ring(cs, res, seconds=0.8)
-                    e = am.dominant_frequency(y, 20.0, 20000.0, SR)
-                    z = am.zero_crossing_frequency(y, SR)
-                    f = z.value if (z.ok and e.ok and abs(z.value - e.value) / e.value < 0.02) \
-                        else (e.value if e.ok else None)
-                    rows.append(dict(device=name, commanded_hz=chz, want_hz=hz,
-                                     cut_setting=cs, res=res, f_osc=f,
-                                     rms=float(am.rms(y))))
-                    print(f"  {name:12s} cut {hz:7.0f} (cmd {chz}) -> f_osc "
-                          f"{f if f is None else round(f, 1)}", flush=True)
-                out["tracking"] = rows
-            if "peakdrive" in stages:
-                print(" -- resonant peak versus drive, at 0.9 of each filter's own onset",
-                      flush=True)
-                cs, chz = cut_setting_for(dev, name, 800.0, cache)
-                guard("peakdrive", lambda: stage_peakdrive(dev, name, cs, chz or 800.0))
-            if "bigdrive" in stages:
-                print(" -- where the saturation engages", flush=True)
-                cs, chz = cut_setting_for(dev, name, 800.0, cache)
-                guard("bigdrive", lambda: stage_bigdrive(dev, name, cs, chz or 800.0))
-            if "drive" in stages:
-                print(" -- drive", flush=True)
-                cs, chz = cut_setting_for(dev, name, 800.0, cache)
-                res = 0.6 if not name.startswith("ours") else 0.7
-                guard("drive", lambda: stage_drive(dev, name, cs, chz or 800.0, res, 200.0,
-                                                   [-48, -36, -24, -18, -12, -6, -3, 0]))
-        finally:
-            del dev
-        for k, v in out.items():
-            with open(os.path.join(a.out, f"{k}-{name}.json"), "w") as f:
-                json.dump(v, f, indent=1, default=str)
-        json.dump(cache, open(cache_path, "w"), indent=1)
-    print(f"\nwritten to {a.out}", flush=True)
-    return 0
+                cs258, hz258 = cut_setting_for(dev, name, 261.6, cache)
+                if "selfosc" in stages:
+                    print(" -- self-oscillation fingerprint", flush=True)
+                    guard("selfosc", lambda: stage_selfosc(dev, name, cs258, hz258 or 261.6))
+                if "response" in stages:
+                    print(" -- measured response: corner and slope", flush=True)
+                    pts = []
+                    for hz in CUTOFFS_HZ:
+                        cs, chz = cut_setting_for(dev, name, hz, cache)
+                        pts.append((cs, chz if chz is not None else hz, res_lo(name)))
+                    guard("response", lambda: stage_response(dev, name, pts))
+                    print(" -- measured response: resonant peak versus resonance", flush=True)
+                    cs, chz = cut_setting_for(dev, name, 800.0, cache)
+                    pk = [(cs, chz if chz is not None else 800.0, r)
+                          for r in ([0.2, 0.4, 0.6, 0.8, 0.9] if not name.startswith("ours")
+                                    else [0.3, 0.5, 0.7, 0.85, 0.95])]
+                    guard("peak", lambda: stage_response(dev, name, pk))
+                if "tracking" in stages:
+                    print(" -- self-oscillation pitch versus cutoff", flush=True)
+                    rows = []
+                    res = res_grid(name)[-1]
+                    for hz in CUTOFFS_HZ:
+                        cs, chz = cut_setting_for(dev, name, hz, cache)
+                        y = dev.ring(cs, res, seconds=0.8)
+                        f = _tracking_f_osc(y)
+                        rows.append(dict(device=name, commanded_hz=chz, want_hz=hz,
+                                         cut_setting=cs, res=res, f_osc=f,
+                                         rms=float(am.rms(y))))
+                        print(f"  {name:12s} cut {hz:7.0f} (cmd {chz}) -> f_osc "
+                              f"{f if f is None else round(f, 1)}", flush=True)
+                    out["tracking"] = rows
+                if "peakdrive" in stages:
+                    print(" -- resonant peak versus drive, at 0.9 of each filter's own onset",
+                          flush=True)
+                    cs, chz = cut_setting_for(dev, name, 800.0, cache)
+                    guard("peakdrive", lambda: stage_peakdrive(dev, name, cs, chz or 800.0))
+                if "bigdrive" in stages:
+                    print(" -- where the saturation engages", flush=True)
+                    cs, chz = cut_setting_for(dev, name, 800.0, cache)
+                    guard("bigdrive", lambda: stage_bigdrive(dev, name, cs, chz or 800.0))
+                if "drive" in stages:
+                    print(" -- drive", flush=True)
+                    cs, chz = cut_setting_for(dev, name, 800.0, cache)
+                    res = 0.6 if not name.startswith("ours") else 0.7
+                    guard("drive", lambda: stage_drive(dev, name, cs, chz or 800.0, res, 200.0,
+                                                       [-48, -36, -24, -18, -12, -6, -3, 0]))
+            finally:
+                del dev
+            asked.extend((name, k, v) for k, v in out.items())
+            for k, v in out.items():
+                with open(os.path.join(a.out, f"{k}-{name}.json"), "w") as f:
+                    json.dump(v, f, indent=1, default=str)
+            if out:
+                written.append(name)
+            with open(cache_path, "w") as f:
+                json.dump(cache, f, indent=1)
+    except ImportError as exc:
+        # The plugin host and nothing else: any other module that fails to
+        # import is a bug here, and a bug must crash rather than be reported
+        # as a precondition that happened to be unmet.
+        # Exact name, not the package prefix: `dawdreamer.<anything>` failing
+        # means the host imported and then broke inside itself, a bug.
+        if exc.name != "dawdreamer":
+            raise
+        reason = f"the plugin host is not importable ({exc})"
+    except rq.RigRefusal as exc:
+        reason = str(exc)
+    except am.InsufficientEvidence as exc:
+        reason = str(exc)
+    else:
+        print(f"\nwritten to {a.out}", flush=True)
+        return stages_exit(asked, a.stage)
+    # One line on stderr is the contract: a multi-line reason is joined, not cut.
+    reason = " ".join(part.strip() for part in str(reason).splitlines() if part.strip())
+    state = (f"already written to {a.out} in this run: {', '.join(written)} "
+             f"-- that output is partial, not a result" if written
+             else f"nothing was written to {a.out} in this run")
+    print(f"REFUSED: {reason} at device {name}; {state}", file=sys.stderr)
+    return REFUSED
 
 
 if __name__ == "__main__":

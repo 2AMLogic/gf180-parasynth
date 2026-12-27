@@ -47,6 +47,11 @@ import numpy as np
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import audio_measure as am                                            # noqa: E402
+_REFUSAL_TOOLS = str(pathlib.Path(__file__).resolve().parents[1] / "tools")
+if _REFUSAL_TOOLS not in sys.path:
+    sys.path.append(_REFUSAL_TOOLS)
+import exit_contract  # noqa: E402
+import refusal  # noqa: E402
 
 SR_EXPECTED = 44100
 MIN_SETTLED = 8          # clean periods needed in the settled window
@@ -135,13 +140,22 @@ PITCH_DROP_DOMAIN = am.register_domain(am.ValidatedDomain(
 
 # ------------------------------------------------------------------ io ------
 
+class Refused(refusal.Refused, ValueError):
+    """A WAV this probe cannot read: absent, not RIFF, a directory, or a
+    sample format it does not handle (#1861). Also a `ValueError`, which the
+    format refusal it carries was before."""
+
+
 def read_wav(path: str) -> tuple[int, np.ndarray]:
     """WAV to float in [-1, 1). 24-bit arrives from scipy as int32 (left
     aligned), 16-bit as int16; stereo is averaged. Nothing is resampled."""
     from scipy.io import wavfile
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        sr, raw = wavfile.read(path)
+        try:
+            sr, raw = wavfile.read(path)
+        except (OSError, ValueError) as exc:
+            raise Refused(f"{path}: unreadable WAV ({exc})") from exc
     if raw.dtype == np.int32:
         x = raw.astype(np.float64) / 2.0 ** 31
     elif raw.dtype == np.int16:
@@ -149,7 +163,7 @@ def read_wav(path: str) -> tuple[int, np.ndarray]:
     elif raw.dtype in (np.float32, np.float64):
         x = raw.astype(np.float64)
     else:
-        raise ValueError(f"{path}: unsupported sample format {raw.dtype}")
+        raise Refused(f"{path}: unsupported sample format {raw.dtype}")
     if x.ndim > 1:
         x = x.mean(axis=1)
     return int(sr), x
@@ -519,22 +533,29 @@ def neighbour_db(x: np.ndarray, sr: int, f0: float, t0: float,
 
 
 def _out_of_band_db(x: np.ndarray, sr: int, f0: float, onset: float,
-                    span_s: float = 0.100) -> float:
+                    span_s: float = 0.100) -> float | None:
     """Energy outside [0.8, 1.25] x f0 over the first span_s, in dB."""
     """Energy outside [0.8, 1.25] x f0 relative to energy inside, over the first
     `span_s` after the onset, in dB. The synthetic controls in
-    test_tom_pitch_probe.py tie this number to an error bound."""
+    test_tom_pitch_probe.py tie this number to an error bound.
+
+    Returns None when the segment has no in-band energy (exact silence, or a
+    non-finite sample): the in-band energy is the reference, and with none the
+    ratio is 0/0. Until #1743 both sides carried a 1e-30 floor, so silence read
+    0.0 dB -- out-of-band energy "equal to" in-band energy."""
     i0 = int(onset * sr)
     seg = x[i0:i0 + int(span_s * sr)]
     if len(seg) < 64:
-        return float("nan")
+        return None             # too short to measure: the documented missing value, not NaN
     nfft = 1 << 17
     S = np.abs(np.fft.rfft(seg * np.hanning(len(seg)), nfft)) ** 2
     fr = np.fft.rfftfreq(nfft, 1.0 / sr)
     inb = (fr >= 0.8 * f0) & (fr <= 1.25 * f0)
     out = (fr > 1.25 * f0) & (fr <= 8000.0) | ((fr < 0.8 * f0) & (fr >= 20.0))
     ei, eo = float(S[inb].sum()), float(S[out].sum())
-    return 10 * math.log10(max(eo, 1e-30) / max(ei, 1e-30))
+    if not (math.isfinite(ei) and ei > 0.0 and math.isfinite(eo)):
+        return None
+    return 10 * math.log10(eo / ei) if eo > 0.0 else float("-inf")
 
 
 def _fit_exponential(t: np.ndarray, exc: np.ndarray) -> dict:
@@ -561,44 +582,50 @@ def _fit_exponential(t: np.ndarray, exc: np.ndarray) -> dict:
     tf, ef = t[:lim], exc[:lim]
     out["n_fit"] = int(lim)
     from scipy.optimize import curve_fit
+    # Only curve_fit's own failures are a "no fit" (#600): RuntimeError when it
+    # exhausts maxfev, ValueError for a degenerate input (LinAlgError is one).
+    # Anything else is a bug and propagates, rather than returning the same
+    # all-None dict a legitimate non-convergence does.
+    FIT_FAILED = (RuntimeError, ValueError)
     try:
         p, _ = curve_fit(lambda tt, e0, tau: e0 * np.exp(-tt / max(tau, 1e-5)), tf, ef,
                          p0=[max(e_start, 1e-4), 0.025],
                          bounds=([-1.0, 1e-3], [3.0, 1.0]), maxfev=20000)
-        out["e0"], out["tau_ms"] = float(p[0]), float(p[1] * 1e3)
-        # e0 at a bound is a failed measurement. tau at a bound with e0 ~ 0 is
-        # not: it is the degenerate fit of an exponential to a flat trajectory,
-        # which is what a tom with NO drop correctly produces, and refusing it
-        # would refuse the null control.
-        out["e0_at_bound"] = bool(abs(p[0] + 1.0) < 1e-3 or abs(p[0] - 3.0) < 1e-3)
-        out["tau_at_bound"] = bool(abs(p[1] - 1e-3) < 1e-6 or abs(p[1] - 1.0) < 1e-6)
-        # An extrapolation that runs far past the data is not a measurement.
-        # Every degenerate fit seen on this corpus has the same shape: one high
-        # first period, the rest flat, explained by e0 -> the bound with a
-        # tau of ~1.8 ms. Guard on the gain from the largest OBSERVED excess.
-        obs = float(np.max(np.abs(ef))) if len(ef) else 0.0
-        out["extrap_gain"] = float(abs(p[0]) / obs) if obs > 0 else float("inf")
-        # A relaxation shorter than one period of the carrier is below what a
-        # per-period estimator can resolve; the fit is then describing the single
-        # first point, not a trajectory.
-        span = float(tf[-1] - tf[0]) if len(tf) > 1 else 0.0
-        one_period = span / max(len(tf) - 1, 1)
-        out["tau_unresolvable"] = bool(p[1] < one_period)
-        out["at_bound"] = bool(out["e0_at_bound"] or out["extrap_gain"] > EXTRAP_MAX
-                               or out["tau_unresolvable"])
-        out["rms_exp"] = float(np.sqrt(np.mean((ef - p[0] * np.exp(-tf / p[1])) ** 2)))
-    except Exception:
+    except FIT_FAILED:
         return out
+    out["e0"], out["tau_ms"] = float(p[0]), float(p[1] * 1e3)
+    # e0 at a bound is a failed measurement. tau at a bound with e0 ~ 0 is
+    # not: it is the degenerate fit of an exponential to a flat trajectory,
+    # which is what a tom with NO drop correctly produces, and refusing it
+    # would refuse the null control.
+    out["e0_at_bound"] = bool(abs(p[0] + 1.0) < 1e-3 or abs(p[0] - 3.0) < 1e-3)
+    out["tau_at_bound"] = bool(abs(p[1] - 1e-3) < 1e-6 or abs(p[1] - 1.0) < 1e-6)
+    # An extrapolation that runs far past the data is not a measurement.
+    # Every degenerate fit seen on this corpus has the same shape: one high
+    # first period, the rest flat, explained by e0 -> the bound with a
+    # tau of ~1.8 ms. Guard on the gain from the largest OBSERVED excess.
+    obs = float(np.max(np.abs(ef))) if len(ef) else 0.0
+    out["extrap_gain"] = float(abs(p[0]) / obs) if obs > 0 else float("inf")
+    # A relaxation shorter than one period of the carrier is below what a
+    # per-period estimator can resolve; the fit is then describing the single
+    # first point, not a trajectory.
+    span = float(tf[-1] - tf[0]) if len(tf) > 1 else 0.0
+    one_period = span / max(len(tf) - 1, 1)
+    out["tau_unresolvable"] = bool(p[1] < one_period)
+    out["at_bound"] = bool(out["e0_at_bound"] or out["extrap_gain"] > EXTRAP_MAX
+                           or out["tau_unresolvable"])
+    out["rms_exp"] = float(np.sqrt(np.mean((ef - p[0] * np.exp(-tf / p[1])) ** 2)))
     try:
         q, _ = curve_fit(lambda tt, e0, T: e0 * np.maximum(0.0, 1.0 - tt / max(T, 1e-5)), tf, ef,
                          p0=[max(e_start, 1e-4), 0.060],
                          bounds=([-1.0, 1e-3], [3.0, 1.0]), maxfev=20000)
+    except FIT_FAILED:
+        q = None
+    if q is not None:
         out["rms_lin"] = float(np.sqrt(np.mean(
             (ef - q[0] * np.maximum(0.0, 1.0 - tf / q[1])) ** 2)))
         out["lin_T_ms"] = float(q[1] * 1e3)
         out["lin_e0"] = float(q[0])
-    except Exception:
-        pass
     if out["rms_exp"] is not None and out["rms_lin"] is not None:
         out["shape"] = "exponential" if out["rms_exp"] < out["rms_lin"] else "linear"
     return out
@@ -672,27 +699,31 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--no-band", action="store_true", help="skip the band-pass (validation only)")
     a = ap.parse_args(argv)
     rows = []
-    for p in a.wav:
-        sr, x = read_wav(p)
-        r = measure(x, sr, label=pathlib.Path(p).name, band=not a.no_band)
-        rows.append(r)
-        if a.json:
-            continue
-        print(f"{r['label']}  {r['verdict']}")
-        if r["verdict"] == "REFUSED":
-            print(f"    {r['why']}")
-            continue
-        print(f"    settled {r['f_settled_hz']:.2f} Hz  floor {r['floor_hz']:.3f} Hz "
-              f"({100*r['floor_frac']:.2f} %)  n={r['n_settled']}  file floor {r['floor_dbfs']:.1f} dBFS")
-        print(f"    first period {r['f_first_hz']:.2f} Hz at {1e3*r['t_first_s']:.1f} ms "
-              f"-> x{r['ratio_first_period']:.4f};  excess {r['peak_excess_hz']:+.2f} Hz "
-              f"= {r['excess_sigma']:.1f} sigma")
-        if r.get("ratio_at_onset"):
-            print(f"    fit: onset x{r['ratio_at_onset']:.4f}  tau {r['fit_tau_ms']:.1f} ms  "
-                  f"shape {r['fit_shape']} (rms exp {r['fit_rms_exp']:.5f} vs lin {r['fit_rms_lin']:.5f})")
-        if a.traj:
-            for tt, ff, dd, dr in r["traj"][:20]:
-                print(f"      {1e3*tt:7.2f} ms  {ff:8.2f} Hz  {dd:7.1f} dBFS  {dr}")
+    try:
+        for p in a.wav:
+            sr, x = read_wav(p)
+            r = measure(x, sr, label=pathlib.Path(p).name, band=not a.no_band)
+            rows.append(r)
+            if a.json:
+                continue
+            print(f"{r['label']}  {r['verdict']}")
+            if r["verdict"] == "REFUSED":
+                print(f"    {r['why']}")
+                continue
+            print(f"    settled {r['f_settled_hz']:.2f} Hz  floor {r['floor_hz']:.3f} Hz "
+                  f"({100*r['floor_frac']:.2f} %)  n={r['n_settled']}  file floor {r['floor_dbfs']:.1f} dBFS")
+            print(f"    first period {r['f_first_hz']:.2f} Hz at {1e3*r['t_first_s']:.1f} ms "
+                  f"-> x{r['ratio_first_period']:.4f};  excess {r['peak_excess_hz']:+.2f} Hz "
+                  f"= {r['excess_sigma']:.1f} sigma")
+            if r.get("ratio_at_onset"):
+                print(f"    fit: onset x{r['ratio_at_onset']:.4f}  tau {r['fit_tau_ms']:.1f} ms  "
+                      f"shape {r['fit_shape']} (rms exp {r['fit_rms_exp']:.5f} vs lin {r['fit_rms_lin']:.5f})")
+            if a.traj:
+                for tt, ff, dd, dr in r["traj"][:20]:
+                    print(f"      {1e3*tt:7.2f} ms  {ff:8.2f} Hz  {dd:7.1f} dBFS  {dr}")
+    except refusal.Refused as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return exit_contract.REFUSED
     if a.json:
         print(json.dumps(rows, indent=1))
     return 0

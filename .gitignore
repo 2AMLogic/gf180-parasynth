@@ -9,6 +9,9 @@ refaudio/cache/
 rtl-sketch/build/
 pnr/orfs/work/
 pnr/klt/*/.klt/
+# run_klt.py binds the committed par_request template to the netlist klt
+# synthesize reports; the bound copy is derived, not evidence (#765).
+pnr/klt/*/par_request.resolved.json
 fpga/build/
 pnr/orfs/collect.out
 pnr/orfs/collect.sh
@@ -39,6 +42,8 @@ pnr/shuttle/librelane/density.yaml
 # .json beside it; tools/r0_capture.py refuses an altered one. Physical capture
 # takes (captures/) stay ignored: they are archived with their hashes (#208).
 !fpga/release/evidence/r0-reference/*.wav
+# ...and R1's (#324), rendered on the build box from R1's frozen sources.
+!fpga/release/evidence/r1-reference/*.wav
 # ...and a second, for the same reason. docs/scorecard/drum-d02a-i2s/ is the
 # evidence that D02A's board row was measured on the chip rather than the model,
 # and the record's own `decoded_i2s_sha256` binds this artefact -- a hash with no
@@ -90,10 +95,15 @@ refprofile/cache/
 .loom/retry-state/
 .loom/exit-codes/
 .loom/sweep-checkpoint/
+.loom/private-jobs/
 .loom/sweep-run/
+.loom/targets/
+.loom/target*/
+.cargo-target*/
+.loom-target/
+/target-*/
 .loom/state/*
 !.loom/state/detect-unlabeled-epics-dismissed
-.loom/concierge/
 .loom/stats/
 .loom/diagnostics/
 .loom/guide-docs-state.json
@@ -117,6 +127,8 @@ refprofile/cache/
 .loom/api-keys-*/
 .loom/account-health.json
 .loom/account-health.lock
+.loom/account-ranking.codex
+.loom/codex-quota-releases.json
 .loom/CANARY
 .loom/*.log
 .loom/*.sock
@@ -125,13 +137,16 @@ refprofile/cache/
 .loom/.install.lock
 .loom/logs/
 .loom/.resync-in-progress
+.loom/.*-*-started
 .loom/gh-config/
 .loom/gh-config.*/
 .loom/gh-config-*/
 .loom/gh-config-by-owner/
 .loom/gh-config-by-owner.*/
 .loom/gh-config-by-owner-*/
-.loom-local/
+/.loom-local/
+/node_modules/
+/pnpm-lock.yaml
 # <<< loom-managed <<<
 
 # Repo Skills machine-local install metadata (absolute source path + timestamp)
@@ -140,3 +155,6 @@ refprofile/cache/
 # repo-remote / build-box machine-local config (may hold credentials)
 .env
 .env.local
+
+# Repo Skills Codex-side machine-local install metadata (never committed)
+.agents/skills/repo/.install-local.json

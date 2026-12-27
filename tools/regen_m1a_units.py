@@ -24,9 +24,18 @@ ROOT = __import__("os").path.dirname(HERE)
 sys.path.insert(0, HERE)
 
 import mono_m1a_score as bass                       # noqa: E402
+import refusal                                      # noqa: E402
 import run_case                                     # noqa: E402
+import run_all                                      # noqa: E402
 
 RECORD = bass.ROOT / "docs/scorecard/results/M1A.json"
+
+
+def write_json(path, obj, default=None) -> None:
+    """Atomic replace (#882): a kill mid-write leaves the previous record
+    standing. This record is read back by the gates (check_m1a_selection,
+    capability_pack), so a truncated write strands them on it."""
+    run_all.write_json_atomic(str(path), obj, default=default)
 
 
 def numeric(node, prefix=""):
@@ -52,10 +61,26 @@ def keep_audio_check(new, old) -> bool:
     return not (new_hash and old_hash and new_hash == old_hash)
 
 
+def carry_scoring_stamps(new: dict, old: dict) -> None:
+    """Fields the scoring layer (tools/run_case.py) stamps AFTER bass.run()
+    returns; the raw run() output lacks them. outcome_code is carried over
+    -- justified here because the gate above proved the published numbers
+    exact; command names THIS tool honestly rather than pretending
+    run_case ran."""
+    old_provenance = old.get("provenance") or {}
+    if "outcome_code" in old_provenance:
+        new["provenance"]["outcome_code"] = old_provenance["outcome_code"]
+    new["provenance"]["command"] = "tools/regen_m1a_units.py (cached-audio reanalysis)"
+
+
 def main() -> int:
     old = json.loads(RECORD.read_text())
     case = next(c for c in run_case.load_cases() if c["case_id"] == "M1A")
-    new = bass.run(case, keep_audio=True, cached_record=old)
+    try:
+        new = bass.run(case, keep_audio=True, cached_record=old)
+    except refusal.Refused as exc:
+        print(f"REFUSED: {exc}")
+        return 2
 
     # THE GATE. Published numbers -- metrics and diagnostic properties --
     # must be EXACT: this repair may not move a single figure a reader can
@@ -97,21 +122,14 @@ def main() -> int:
               "the published one", file=sys.stderr)
         return 1
 
-    # Fields the scoring layer (tools/run_case.py) stamps AFTER bass.run()
-    # returns; the raw run() output lacks them. outcome_code is carried over
-    # -- justified here because the gate above proved the published numbers
-    # exact; command names THIS tool honestly rather than pretending
-    # run_case ran.
-    if "outcome_code" in old.get("provenance", {}):
-        new["provenance"]["outcome_code"] = old["provenance"]["outcome_code"]
-    new["provenance"]["command"] = "tools/regen_m1a_units.py (cached-audio reanalysis)"
+    carry_scoring_stamps(new, old)
 
     changed_labels = []
     for name, prop in new["diagnostics"]["properties"].items():
         if prop.get("units") != old["diagnostics"]["properties"][name].get("units"):
             changed_labels.append(f"{name}: {old['diagnostics']['properties'][name]['units']}"
                                   f" -> {prop['units']}")
-    RECORD.write_text(json.dumps(new, indent=2) + "\n")
+    write_json(RECORD, new)
     print("regen_m1a_units: wrote", RECORD.relative_to(bass.ROOT))
     print("  metrics+properties: exact (", len([k for k in old_n if any(z in k for z in exact_zones)]),
           "published numeric fields )")

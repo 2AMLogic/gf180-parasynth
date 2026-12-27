@@ -67,6 +67,19 @@ still REFUSES today because ONE of its four preconditions is unmet -- the VCA
 drives. That refusal is verified to be non-vacuous in both directions: it names
 `vca-drive` and no longer names `schematic-vr4`, and handed a complete
 synthetic precondition set it answers.
+
+WHAT THE GATE ANSWERS, IN THREE WORDS AND NOT TWO (#1852). `--check` prints
+each property as `PASS` or `FAIL`, and a property that could not run as
+`REFUSED` with its own reason: `rule-bind` reads the kit's registers and the
+balance's energies through readers that refuse when a record is absent or
+unreadable, and "the registers cannot be checked against the energies" is not
+the statement "they do not reproduce them". The gate line and the exit status
+follow: `FAIL` (1) something MEASURED wrong, which outranks everything else so
+a missing record can never hide it; `REFUSED` (2, this tool's own refusal
+status) nothing did but a property refused; `PASS` (0). Every row is still
+evaluated on every run. Before #1852 the refusal printed as `FAIL rule-bind`
+under `gate: FAIL` and exited 1, while `--report` and `--json` on the same
+input refused with 2.
 """
 from __future__ import annotations
 
@@ -86,6 +99,8 @@ import cymbal_tone_realisation as ct        # noqa: E402
 import tone_stage_schematic as ts           # noqa: E402
 import werner_fig4 as wf                    # noqa: E402
 import werner_fig9 as w9                    # noqa: E402
+import exit_contract                        # noqa: E402
+from finite_number import is_finite_number  # noqa: E402
 
 Refused = ct.Refused
 BANDS = ct.BANDS
@@ -185,9 +200,9 @@ def band_filter_db(band, hz, *, defect=None):
 # file: an empty file at that path satisfied it. `filter_record` opens it,
 # re-derives each peak and pass band from the digitised curves the same way
 # `tools/werner_fig4.py --fit` does, and REFUSES if the file is absent,
-# unreadable, missing a curve, or if what it says disagrees with the pinned
-# constants `band_filter_db` actually applies -- a schema-mismatched or
-# drifted artifact is a REFUSAL, not a pass.
+# unreadable, missing a curve, carries a non-finite ordinate (#1837), or if
+# what it says disagrees with the pinned constants `band_filter_db` actually
+# applies -- a schema-mismatched or drifted artifact is a REFUSAL, not a pass.
 # ---------------------------------------------------------------------------
 
 _FILTER_CACHE: dict = {}
@@ -200,11 +215,28 @@ _FILTER_CACHE: dict = {}
 FILTER_TOL_DB = 0.05
 
 
+def _first_non_finite(arr):
+    """`(index, value)` of the first ordinate of `arr` that is not a finite
+    number, or None when every one is. An array `np.isfinite` cannot read --
+    the object dtype `np.array` gives a JSON `null`, a string -- is its first
+    ordinate: the caller refuses it either way and must not crash in the guard.
+    """
+    a = np.asarray(arr).reshape(-1)
+    try:
+        bad = ~np.isfinite(a)
+    except TypeError:
+        bad = np.ones(a.size, dtype=bool)
+    if not bad.any():
+        return None
+    i = int(np.argmax(bad))
+    return i, a[i]
+
+
 def filter_record(path: pathlib.Path | None = None) -> dict:
     """`werner-fig4.json`'s band-pass peaks and high-pass pass bands, read and
     cross-checked against the pinned constants `band_filter_db` applies -- or a
-    REFUSAL naming the command that writes the artifact, or the value that
-    disagrees with it.
+    REFUSAL naming the command that writes the artifact, the curve carrying a
+    non-finite ordinate, or the value that disagrees with it.
     """
     p = path or wf.ARTIFACT
     key = str(p)
@@ -215,10 +247,6 @@ def filter_record(path: pathlib.Path | None = None) -> dict:
             curves, _blob = wf.from_artifact(p)
         except wf.Refused as exc:
             raise Refused(f"{p} is not a readable werner_fig4 record: {exc}") from None
-        except (json.JSONDecodeError, UnicodeDecodeError, KeyError, TypeError,
-               AttributeError) as exc:
-            raise Refused(f"{p} is not a readable werner_fig4 record "
-                          f"({type(exc).__name__}: {exc})") from None
         need = {"Hbp1", "Hbp2", "Hh1", "Hh2", "Hh3"}
         missing = need - set(curves)
         if missing:
@@ -229,6 +257,15 @@ def filter_record(path: pathlib.Path | None = None) -> dict:
                 raise Refused(
                     f"{p} curve {k!r} has {len(hz)} hz / {len(db)} db points; "
                     "too few (or mismatched) to read a peak or pass band from")
+            # #1837: `wf.peak` answers a NaN ordinate with a NaN peak and raises
+            # nothing, and `abs(nan - want) > tol` is False, so the cross-check
+            # below cannot see it. Every ordinate is a finite number first.
+            for axis, arr in (("hz", hz), ("db", db)):
+                if (bad := _first_non_finite(arr)) is not None:
+                    raise Refused(
+                        f"{p} curve {k!r} has a non-finite {axis} ordinate: "
+                        f"{axis}[{bad[0]}] = {bad[1]!r}; a peak or pass band "
+                        "cannot be read from it")
         try:
             peak_db = {"low": wf.peak(*curves["Hbp1"])[1],
                       "high": wf.peak(*curves["Hbp2"])[1]}
@@ -238,6 +275,19 @@ def filter_record(path: pathlib.Path | None = None) -> dict:
         except Exception as exc:                       # noqa: BLE001
             raise Refused(f"{p}'s curves could not be read as band-pass peaks "
                           f"/ high-pass pass bands: {exc}") from None
+        # #1837: finite ordinates can still overflow the reader (a parabola
+        # through three huge values), so the levels themselves are asserted
+        # too, before the comparison a NaN walks straight through.
+        for what, levels, read_from in (
+                ("band-pass peak", peak_db, {"low": "Hbp1", "high": "Hbp2"}),
+                ("high-pass pass band", pass_db,
+                 {"low": "Hh1", "decay": "Hh2", "short": "Hh3"})):
+            for k, v in levels.items():
+                if not math.isfinite(v):
+                    raise Refused(
+                        f"{p} curve {read_from[k]!r} reads a non-finite {what} "
+                        f"for the {k} band ({v!r} dB) although every ordinate "
+                        "is finite")
         want_peak = dict(cc.BP_PEAK_DB)
         want_pass = {"low": cc.HH1_PASS_DB, "decay": cc.HH2_PASS_DB,
                     "short": cc.HH3_PASS_DB}
@@ -290,6 +340,9 @@ def _bound_cached(band, hz, db, f):
     return _BOUND_CACHE[key]
 
 
+FIGURE_TERM_FIELDS = ("hz", "db", "lo_db", "hi_db", "width_db")
+
+
 def figure_tone_term(band, fig9, *, at_hz=None, defect=None):
     """The tone stage's contribution to this band's level FROM FIGURE 9, with
     its bound -- the route #396 excludes, kept because the exclusion has to be
@@ -300,6 +353,11 @@ def figure_tone_term(band, fig9, *, at_hz=None, defect=None):
     fit -- evaluated AT THE BAND'S OWN CENTRE. The 9 dB / 18 dB figures quoted
     in #396 and reference §18 are the same bound at 7.1 kHz for all three
     bands, which is not where two of the three bands are levelled.
+
+    REFUSES, naming the band and the field, when any number it returns is not
+    a finite number (#1928). These come from `extrapolation_bound`, not from a
+    record a loader guards, and a NaN returned here is False in every
+    comparison downstream -- it would be reported as a level and as a bound.
     """
     f = float(at_hz if at_hz is not None else CENTRE_HZ[band])
     if defect == "TONE_AT_7100_FOR_ALL":
@@ -308,18 +366,50 @@ def figure_tone_term(band, fig9, *, at_hz=None, defect=None):
     b = _bound_cached(band, hz, db, f)
     nominal = float(tone_db(band, np.array([f]), fig9)[0])
     if defect == "NO_TONE_TERM":
-        return {"hz": f, "db": 0.0, "lo_db": 0.0, "hi_db": 0.0, "width_db": 0.0,
+        term = {"hz": f, "db": 0.0, "lo_db": 0.0, "hi_db": 0.0, "width_db": 0.0,
                 "measured": True, "n_alternatives": 0, "route": ROUTE_FIGURE}
-    return {
-        "hz": f,
-        "db": nominal,
-        "lo_db": float(b["lo_db"]),
-        "hi_db": float(b["hi_db"]),
-        "width_db": float(b["hi_db"] - b["lo_db"]),
-        "measured": bool(hz.min() <= f <= hz.max()),
-        "n_alternatives": int(b["n_alternatives"]),
-        "route": ROUTE_FIGURE,
-    }
+    else:
+        term = {
+            "hz": f,
+            "db": nominal,
+            "lo_db": float(b["lo_db"]),
+            "hi_db": float(b["hi_db"]),
+            "width_db": float(b["hi_db"] - b["lo_db"]),
+            "measured": bool(hz.min() <= f <= hz.max()),
+            "n_alternatives": int(b["n_alternatives"]),
+            "route": ROUTE_FIGURE,
+        }
+    if bad := [f"{k} = {term[k]!r}" for k in FIGURE_TERM_FIELDS
+               if not is_finite_number(term[k])]:
+        raise Refused(f"the figure route's {band} band at {f:.1f} Hz carries a "
+                      "non-finite value: " + ", ".join(bad)
+                      + "; a tone term that is not a number is not a level")
+    return term
+
+
+def _non_finite(values: dict) -> list[str]:
+    """`"<field> = <value>"` for every value that is not a finite number.
+
+    IEEE comparisons with NaN are always False (#134), so a NaN passes the
+    guards written to catch bad values: `abs(x - want) > tol` is False, and so
+    is `width > bound`. The record readers below assert finiteness BEFORE
+    anything compares a value and name every offending field -- +-inf with
+    the NaNs, which `isnan` alone would let through.
+    """
+    nums = {k: float(v) for k, v in values.items()}
+    return [f"{k} = {v!r}" for k, v in nums.items() if not math.isfinite(v)]
+
+
+def _outside_bound(width_db) -> bool:
+    """Is `width_db` too wide for a balance to be applied within
+    `BALANCE_BOUND_DB`?
+
+    Written `width_db > BALANCE_BOUND_DB` this is False for a NaN, so a
+    non-finite width read as INSIDE the bound. `not (w <= bound)` is True for
+    one: a width that is not a finite number is not known to be within any
+    tolerance, which is the refusing direction.
+    """
+    return not (width_db <= BALANCE_BOUND_DB)
 
 
 # ---------------------------------------------------------------------------
@@ -328,6 +418,9 @@ def figure_tone_term(band, fig9, *, at_hz=None, defect=None):
 # recomputed on the fly, so the precondition below is load-bearing at the point
 # of use rather than a token the tool checks and then ignores.
 # ---------------------------------------------------------------------------
+
+SCHEMATIC_TERM_FIELDS = ("hz", "db", "lo_db", "hi_db", "bound_db",
+                         "residual_db", "alpha_db")
 
 _SCHEMATIC_CACHE: dict = {}
 
@@ -359,9 +452,12 @@ def schematic_tone_term(band, *, at_hz=None, defect=None, path=None):
     network is solved at whatever frequency it is asked about.
 
     REFUSES for a frequency the record does not carry rather than interpolating
-    one, and REFUSES if the record's frequency for this band is no longer the
+    one, REFUSES if the record's frequency for this band is no longer the
     frequency the band's level is set at -- a record that quietly answered for
-    the wrong third would look exactly like a record that answered.
+    the wrong third would look exactly like a record that answered -- and
+    REFUSES, naming the band and the field, when any value it reads off the
+    entry is not a finite number (#1870): a NaN walks through the frequency
+    comparison below, and every value would be returned as if it were a level.
     """
     f = float(at_hz if at_hz is not None else CENTRE_HZ[band])
     if defect == "TONE_AT_7100_FOR_ALL":
@@ -378,6 +474,11 @@ def schematic_tone_term(band, *, at_hz=None, defect=None, path=None):
             f"{SCHEMATIC_ARTIFACT.name} solves the {band} band at "
             f"{', '.join(have) or 'no frequency'} Hz, not at {f:.1f} Hz; "
             "re-emit it with tools/tone_stage_schematic.py --emit") from None
+    bad = _non_finite({k: entry[k] for k in SCHEMATIC_TERM_FIELDS})
+    if bad:
+        raise Refused(f"{SCHEMATIC_ARTIFACT.name}: bands.{band}.at_hz[{f:.1f}] "
+                      "carries a non-finite value: " + ", ".join(bad)
+                      + "; re-emit it with tools/tone_stage_schematic.py --emit")
     if at_hz is None and defect != "TONE_AT_7100_FOR_ALL" \
             and abs(entry["hz"] - CENTRE_HZ[band]) > 1e-6:
         raise Refused(f"{SCHEMATIC_ARTIFACT.name} records the {band} band at "
@@ -511,6 +612,13 @@ def shipped_rule_levels(path: pathlib.Path | None = None, *, defect=None) -> dic
                for b in BANDS}
     except (KeyError, TypeError) as exc:
         raise Refused(f"{p} carries no levels.per_band[*] with shipped_abs/unit_abs/amp") from exc
+    # #1207: these feed log10 ratios; a zero or negative entry is a corrupt
+    # record, not a level.
+    for b in BANDS:
+        for k, v in out[b].items():
+            if not (math.isfinite(v) and v > 0.0):
+                raise Refused(f"{p}: levels.per_band[{b!r}].{k} = {v!r} is not a positive "
+                              f"finite number")
     if defect == "SHIPPED_RULE_IS_FLAT":
         for b in BANDS:
             out[b]["shipped_abs"] = out["low"]["shipped_abs"]
@@ -529,7 +637,8 @@ def shipped_rule_relative_db(path: pathlib.Path | None = None, *,
                              ref="low", defect=None) -> dict:
     """The shipped-kit level rule's band balance, in dB relative to `ref`."""
     lv = shipped_rule_levels(path=path, defect=defect)
-    return {b: round(10.0 * math.log10(lv[b]["shipped_abs"] / lv[ref]["shipped_abs"]), 2)
+    ref_log = math.log10(lv[ref]["shipped_abs"])
+    return {b: round(10.0 * (math.log10(lv[b]["shipped_abs"]) - ref_log), 2)
             for b in BANDS}
 
 
@@ -577,8 +686,10 @@ _VCA_CACHE: dict = {}
 def vca_drive_record(path: pathlib.Path | None = None) -> dict:
     """`vca-drive.json`'s per-band VCA term (`vca_term_db.chain_db` /
     `.bound_db`, the shape `tools/cymbal_vca_drive.py` emits), read and
-    schema-validated -- or a REFUSAL naming why. Read, not applied: see the
-    section comment above for why `balance_gains` does not fold this in yet.
+    schema-validated -- or a REFUSAL naming why: the file is absent or
+    unreadable, or a term is not a finite number (#1870), which is named by
+    band and field and never cached. Read, not applied: see the section
+    comment above for why `balance_gains` does not fold this in yet.
     """
     p = path or VCA_ARTIFACT
     key = str(p)
@@ -599,6 +710,13 @@ def vca_drive_record(path: pathlib.Path | None = None) -> dict:
             raise Refused(
                 f"{p} carries no readable vca_term_db.chain_db/bound_db per "
                 f"band ({type(exc).__name__}: {exc})") from None
+        bad = ([f"chain_db.{s}" for s in _non_finite(chain_db)]
+               + [f"bound_db.{s}" for s in _non_finite(bound_db)])
+        if bad:
+            raise Refused(f"{p}: vca_term_db carries a non-finite value: "
+                          + ", ".join(bad)
+                          + "; a VCA drive term is a number of dB or it is "
+                          "not a measurement")
         _VCA_CACHE[key] = {"chain_db": chain_db, "bound_db": bound_db}
     return _VCA_CACHE[key]
 
@@ -694,15 +812,21 @@ def figure_route_gains(fig9, corner_hz, *, defect=None) -> dict:
 
     It lives here so the exclusion is a measurement rather than a decree. The
     bound is `relative_db`'s propagated extrapolation spread, and it is wider
-    than `BALANCE_BOUND_DB` in more than one band, so this refuses.
+    than `BALANCE_BOUND_DB` in more than one band, so this refuses. A width
+    that is not a finite number refuses as well (#1870): `w > bound` is False
+    for a NaN, which used to let a balance bounded by one through.
     """
     rel = relative_db(fig9, corner_hz, defect=defect, route=ROUTE_FIGURE)
-    wide = {b: v["width_db"] for b, v in rel.items() if v["width_db"] > BALANCE_BOUND_DB}
+    wide = {b: v["width_db"] for b, v in rel.items()
+            if _outside_bound(v["width_db"])}
     if wide:
+        unbounded = sorted(b for b, v in wide.items() if not math.isfinite(v))
         raise Refused(
             "the figure route gives the balance only to "
             + ", ".join(f"{b} +-{v / 2:.1f} dB" for b, v in sorted(wide.items()))
-            + f", outside the {BALANCE_BOUND_DB} dB bound")
+            + f", outside the {BALANCE_BOUND_DB} dB bound"
+            + (f"; a non-finite width bounds nothing ({', '.join(unbounded)})"
+               if unbounded else ""))
     return {b: v["db"] for b, v in rel.items()}
 
 
@@ -736,9 +860,27 @@ def rebalance(cal: dict, fig9, corner_hz) -> dict:
 
     The anchor is the largest common scale that keeps every band inside its
     registers -- the ratios are the claim, the absolute level is not.
+
+    REFUSES, naming the band and the field, when a level the anchor is taken
+    over is not a finite number (#2014). `min()` drops a NaN that is not its
+    first argument, so a non-finite DECAY or SHORT level used to leave the
+    anchor to the other two bands, and the band then passed both ceiling
+    checks below (False for a NaN) and was returned as NaN. `calibrate()`
+    cannot emit one -- its render is the fixed-point model's int16 clip cast
+    to float -- but this function takes `cal` as a dict and `gap_db()` as it
+    comes.
     """
     gaps = gap_db(fig9, corner_hz)
     per = cal["per_band"]
+    bad = [f"{b} band {field} = {value!r}" for b in BANDS
+           for field, value in (("shipped_abs", per[b]["shipped_abs"]),
+                                ("unit_abs", per[b]["unit_abs"]),
+                                ("gap_db", gaps[b]["gap_db"]))
+           if not is_finite_number(value)]
+    if bad:
+        raise Refused("the ablation cannot take its anchor over a level that is not a "
+                      "finite number: " + ", ".join(bad)
+                      + "; a level is a number or it is not a measurement")
     want, ceiling = {}, {}
     for b in BANDS:
         base_gain = math.sqrt(per[b]["shipped_abs"] / per[b]["unit_abs"])
@@ -830,15 +972,19 @@ def properties(fig9, corner_hz, *, defect=None) -> dict:
     #    alone would now be satisfied by a tone term that had resolved nothing.
     figrel = relative_db(fig9, corner_hz, defect=defect, route=ROUTE_FIGURE)
     rel = relative_db(fig9, corner_hz, defect=defect, route=ROUTE_SCHEMATIC)
-    wide = [b for b in BANDS if figrel[b]["width_db"] > BALANCE_BOUND_DB]
-    loose = [b for b in BANDS if rel[b]["width_db"] > BALANCE_BOUND_DB]
+    wide = [b for b in BANDS if _outside_bound(figrel[b]["width_db"])]
+    loose = [b for b in BANDS if _outside_bound(rel[b]["width_db"])]
+    unbounded = [f"{route} {b}"
+                 for route, r in ((ROUTE_FIGURE, figrel), (ROUTE_SCHEMATIC, rel))
+                 for b in BANDS if not math.isfinite(r[b]["width_db"])]
     out["tone-bound"] = (
-        bool(wide) and not loose,
+        bool(wide) and not loose and not unbounded,
         "figure route "
         + "  ".join(f"{b} +-{figrel[b]['width_db'] / 2:.1f}" for b in BANDS)
         + f" dB re low ({len(wide)} outside {BALANCE_BOUND_DB} dB); schematic route "
         + "  ".join(f"{b} {rel[b]['db']:+.1f} +-{rel[b]['width_db'] / 2:.3f}" for b in BANDS)
-        + f" dB re low ({len(loose)} outside)")
+        + f" dB re low ({len(loose)} outside)"
+        + (f"; NON-FINITE width: {', '.join(unbounded)}" if unbounded else ""))
 
     # 3. centre-bound-tighter: #396's own arithmetic error, kept as a live
     #    assertion because it is what sent the chain after the wrong factor. At
@@ -873,11 +1019,24 @@ def properties(fig9, corner_hz, *, defect=None) -> dict:
         lv = shipped_rule_levels(defect=defect)
         g = gap_db(fig9, corner_hz, defect=defect)
         figg = gap_db(fig9, corner_hz, defect=defect, route=ROUTE_FIGURE)
+        if bad := [f"{route} {b} {field} = {v[field]!r}"
+                   for route, gaps, field in ((ROUTE_SCHEMATIC, g, "gap_db"),
+                                              (ROUTE_FIGURE, figg, "bound_db"))
+                   for b, v in gaps.items() if not is_finite_number(v[field])]:
+            raise Refused(
+                "the worst gap cannot be compared with the widest tone bound: "
+                "max() drops a NaN that is not its first argument and returns "
+                "an infinity as the widest, so a value that is not a finite "
+                "number must not reach it -- " + ", ".join(bad))
         worst_bind, at = 0.0, ""
         for b in BANDS:
-            want = math.sqrt(lv[b]["shipped_abs"] / lv[b]["unit_abs"]) * UNIT_AMP
-            got = lv[b]["amp"] * lv[b]["env_gain"]
-            d = abs(20.0 * math.log10(got / want))
+            # Combine the positive finite factors in dB. Their linear products
+            # and ratios can overflow or underflow even when the dB error is finite.
+            level = lv[b]
+            want_db = (20.0 * math.log10(UNIT_AMP)
+                       + 10.0 * (math.log10(level["shipped_abs"]) - math.log10(level["unit_abs"])))
+            got_db = 20.0 * (math.log10(level["amp"]) + math.log10(level["env_gain"]))
+            d = abs(got_db - want_db)
             if d > worst_bind:
                 worst_bind, at = d, b
         biggest = max(abs(v["gap_db"]) for v in g.values())
@@ -888,7 +1047,11 @@ def properties(fig9, corner_hz, *, defect=None) -> dict:
             + "  ".join(f"{b} {v['gap_db']:+.1f}" for b, v in g.items())
             + f" dB re low; worst |gap| {biggest:.1f} vs widest FIGURE tone bound {widest:.1f}")
     except Refused as exc:
-        out["rule-bind"] = (False, f"REFUSED: {exc}")
+        # Not `(False, ...)`: a reader that refused has not said the registers
+        # disagree with the energies, only that they could not be compared
+        # (#1852). `None` is the third outcome -- `check()` prints it REFUSED
+        # with this reason and still evaluates every row below.
+        out["rule-bind"] = (None, str(exc))
 
     # 5. refusal-live: the refusal must fire on the real tree AND must lift on
     #    a complete precondition set, AND the excluded figure route must refuse
@@ -901,6 +1064,10 @@ def properties(fig9, corner_hz, *, defect=None) -> dict:
     #    "it still refuses" is no longer enough on its own -- a refusal that
     #    had gone on naming the resolved input would be reporting a state of
     #    the repository that stopped being true.
+    # Both `present` tables below key `preconditions()` by name, blind. Every
+    # value is the same constant True, so a name `preconditions()` listed twice
+    # would collapse to one entry and every lookup would answer the same:
+    # last-wins is harmless here (#2237).
     fired = lifted = excluded = False
     fired_why = lifted_why = ""
     try:
@@ -932,16 +1099,43 @@ def properties(fig9, corner_hz, *, defect=None) -> dict:
     return out
 
 
-def check(fig9, corner_hz) -> tuple[bool, list[str]]:
+def _row_status(good) -> int:
+    """A property's verdict as an `exit_contract` status: PASS when it held,
+    FAIL when it measured wrong, REFUSED when it could not run (`rule-bind`
+    carries `None` for that)."""
+    if good is None:
+        return exit_contract.REFUSED
+    return exit_contract.PASS if good else exit_contract.FAIL
+
+
+_OUTCOME = {exit_contract.PASS: "PASS", exit_contract.FAIL: "FAIL",
+            exit_contract.REFUSED: "REFUSED"}
+
+
+def _worst(*outcomes: int) -> int:
+    """The outcome a set of checks adds up to: FAIL, else REFUSED, else PASS.
+    Something measured wrong is a result, so a refusal elsewhere in the gate
+    must not hide it, and a refusal is not a pass. (`max` would rank REFUSED,
+    exit 2, above FAIL.)"""
+    if exit_contract.FAIL in outcomes:
+        return exit_contract.FAIL
+    return exit_contract.REFUSED if exit_contract.REFUSED in outcomes else exit_contract.PASS
+
+
+def check(fig9, corner_hz) -> tuple[int, list[str]]:
+    """The gate: its `exit_contract` status and its lines. Every property is
+    evaluated on every run, so a refusal in one row cannot hide a measured
+    failure in another; the defect controls run only on a clean PASS, and
+    their own verdict is PASS or FAIL."""
     lines = []
     clean = properties(fig9, corner_hz)
-    ok = all(v[0] for v in clean.values())
+    status = _worst(*(_row_status(clean[p][0]) for p in PROPERTIES))
     for name in PROPERTIES:
         good, detail = clean[name]
-        lines.append(f"  {'PASS' if good else 'FAIL'}  {name:20s} {detail}")
-    if not ok:
+        lines.append(f"  {_OUTCOME[_row_status(good)]}  {name:20s} {detail}")
+    if status != exit_contract.PASS:
         lines.append("the clean run does not pass; the controls below mean nothing")
-        return False, lines
+        return status, lines
     lines.append("")
     lines.append(f"  {'defect':22s} " + " ".join(f"{p:>20s}" for p in PROPERTIES))
     caught, blind_ok = [], []
@@ -964,7 +1158,8 @@ def check(fig9, corner_hz) -> tuple[bool, list[str]]:
     lines.append(f"  {sum(caught)}/{len(DEFECTS)} controls turned at least one property red; "
                  f"{sum(blind_ok)}/{len(BLIND_BY_CONSTRUCTION)} blind-by-construction "
                  "controls stayed blind")
-    return all(caught) and all(blind_ok), lines
+    return (exit_contract.PASS if all(caught) and all(blind_ok)
+            else exit_contract.FAIL), lines
 
 
 # ---------------------------------------------------------------------------
@@ -1029,7 +1224,7 @@ def report(fig9, corner_hz) -> list[str]:
 
 
 def record(fig9, corner_hz) -> dict:
-    ok, lines = check(fig9, corner_hz)
+    status, lines = check(fig9, corner_hz)
     try:
         applied = balance_gains(fig9, corner_hz)
         refusal = None
@@ -1056,7 +1251,8 @@ def record(fig9, corner_hz) -> dict:
         "preconditions": preconditions(),
         "applied": applied,
         "refused": refusal,
-        "gate": {"pass": bool(ok), "lines": lines},
+        "gate": {"status": status, "outcome": _OUTCOME[status],
+                 "pass": status == exit_contract.PASS, "lines": lines},
     }
 
 
@@ -1071,24 +1267,24 @@ def main(argv=None) -> int:
     try:
         fig9 = w9.from_artifact()[0]
         corner = ct.level_corner_hz()
+        rc = exit_contract.PASS
+        if a.report:
+            print("\n".join(report(fig9, corner)))
+        if a.check:
+            status, lines = check(fig9, corner)
+            print("\n".join(lines))
+            print("gate:", _OUTCOME[status])
+            rc = status
+        if a.json:
+            rec = record(fig9, corner)
+            a.json.parent.mkdir(parents=True, exist_ok=True)
+            a.json.write_text(json.dumps(rec, indent=1, default=float) + "\n")
+            print(f"wrote {a.json}")
+            rc = _worst(rc, rec["gate"]["status"])
+        return rc
     except (w9.Refused, Refused) as exc:
         print(f"REFUSED: {exc}")
-        return 2
-    rc = 0
-    if a.report:
-        print("\n".join(report(fig9, corner)))
-    if a.check:
-        ok, lines = check(fig9, corner)
-        print("\n".join(lines))
-        print("gate:", "PASS" if ok else "FAIL")
-        rc = 0 if ok else 1
-    if a.json:
-        a.json.parent.mkdir(parents=True, exist_ok=True)
-        rec = record(fig9, corner)
-        a.json.write_text(json.dumps(rec, indent=1, default=float) + "\n")
-        print(f"wrote {a.json}")
-        rc = rc or (0 if rec["gate"]["pass"] else 1)
-    return rc
+        return exit_contract.REFUSED
 
 
 if __name__ == "__main__":

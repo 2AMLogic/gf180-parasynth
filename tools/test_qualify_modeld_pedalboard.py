@@ -294,6 +294,119 @@ def test_a_failing_run_refuses_to_write_a_wav(monkeypatch, capsys, bundle, tmp_p
 
 
 # ===========================================================================
+# the record refuses after the rig qualified (#1980)
+# ===========================================================================
+_PLIST = (b'<?xml version="1.0"?><!DOCTYPE plist><plist version="1.0"><dict>'
+          b'<key>CFBundleShortVersionString</key><string>1.2.3</string>'
+          b'<key>CFBundleIdentifier</key><string>com.moog.modeld</string>'
+          b'</dict></plist>')
+
+
+def _bundle_at(root, binary_dir):
+    """A Model D bundle whose only binary, if any, sits in `binary_dir` under
+    `Contents/`. `None` is a bundle with nothing hashable anywhere."""
+    b = root / "Model D.vst3"
+    (b / "Contents").mkdir(parents=True)
+    (b / "Contents" / "Info.plist").write_bytes(_PLIST)
+    if binary_dir is not None:
+        (b / "Contents" / binary_dir).mkdir()
+        (b / "Contents" / binary_dir / "Model D").write_bytes(b"not a real binary")
+    return b
+
+
+@pytest.mark.parametrize("asked_for_wav", [False, True], ids=["json only", "json and wav"])
+def test_a_rig_that_qualifies_with_no_hashable_binary_is_REFUSED_not_a_traceback(
+        monkeypatch, capsys, tmp_path, asked_for_wav):
+    """Issue #1980. `report(dev, qual)` sat in main()'s `else:` clause, which
+    the `except rp.Refused` above it does not cover, and `report` refuses
+    through `rp.environment_tuple` when `plugin_identity` finds no binary to
+    hash. That refusal left main() uncaught: exit 1 by traceback, no --json
+    record, after the rig had QUALIFIED.
+
+    The fake host loads anything, so a bundle with no binary at all reaches
+    the record step -- and the record must come back as a REFUSAL, with the
+    sweep table still on stdout because the rig DID qualify. With `--wav`, no
+    clip is written: one nobody can attribute to a binary is not evidence, and
+    the reason given must be THAT, not "the rig did not qualify"."""
+    with_host(monkeypatch, _bundle_at(tmp_path, None))
+    out, wav = tmp_path / "rec.json", tmp_path / "clip.wav"
+    argv = ["--json", str(out)] + (["--wav", str(wav)] if asked_for_wav else [])
+    code = qmp.main(argv)
+    text = capsys.readouterr().out
+    assert code == rp.REFUSED
+    assert "REFUSED  " in text and "no binary hash" in text
+    rec = json.loads(out.read_text())
+    assert rec["outcome"] == "REFUSED"
+    assert "no binary hash" in rec["why"]
+    assert "environment" not in rec and "qualification" not in rec
+    # The table is the evidence of the attempt and must not be lost with the
+    # record -- but nothing that follows a QUALIFICATION may be printed.
+    assert "QUALIFIED" in text
+    assert "NEXT:" not in text
+    assert "the clip that qualified" not in text
+    # ...and #122 must not reopen: the plugin was measured and did fine. What
+    # was refused is the RECORD, and this file's third note says so.
+    assert "REOPENS" not in text
+    assert "NO-VERDICT" in text
+    assert not wav.exists()
+    if asked_for_wav:
+        assert "NOT writing --wav" in text
+        assert "record was refused" in text
+        assert "did not qualify" not in text
+
+
+def test_a_plain_AssertionError_out_of_report_still_escapes(
+        monkeypatch, capsys, bundle, tmp_path):
+    """The control for the guard above: it is `except rp.Refused` and nothing
+    wider. A bug in `report` must surface as a bug, not be filed as a
+    refusal -- a guard that swallowed it would hide the next defect of this
+    class behind a clean exit 2."""
+    with_host(monkeypatch, bundle)
+
+    def broken(*a, **kw):
+        raise AssertionError("a bug in report, not a precondition")
+    monkeypatch.setattr(qmp, "report", broken)
+    with pytest.raises(AssertionError, match="a bug in report"):
+        qmp.main(["--json", str(tmp_path / "rec.json")])
+
+
+@pytest.mark.parametrize("platform, platforms_own, in_the_bundle, exits", [
+    ("linux", "x86_64-linux", "x86_64-linux", rp.OK),
+    ("win32", "x86_64-win", "x86_64-win", rp.OK),
+    ("darwin", "MacOS", "x86_64-linux", rp.REFUSED),
+], ids=["linux build on linux", "windows build on windows",
+        "linux build on a mac"])
+def test_the_binary_the_record_hashes_is_the_one_this_platform_loads(
+        monkeypatch, capsys, tmp_path, platform, platforms_own, in_the_bundle,
+        exits):
+    """The other half of #1980: `plugin_identity` looked only under
+    `Contents/MacOS`, so a host holding a NATIVE build of the plugin loaded
+    it, qualified, and then found "no binary" in its own bundle. The
+    directories are the VST3 spec's, hardcoded here rather than read from
+    `rr.VST3_BINARY_DIR`, so the test is not the fixture agreeing with itself;
+    the production table is checked against them instead.
+
+    The third row is a bundle this platform cannot load, where "no binary
+    hash" is now a TRUE reason: a clean REFUSED, not a traceback. `sys.platform`
+    is pinned so each row means the same thing on every runner."""
+    assert rr.VST3_BINARY_DIR[platform] == f"Contents/{platforms_own}"
+    monkeypatch.setattr(sys, "platform", platform)
+    with_host(monkeypatch, _bundle_at(tmp_path, in_the_bundle))
+    out = tmp_path / "rec.json"
+    code = qmp.main(["--json", str(out)])
+    text = capsys.readouterr().out
+    rec = json.loads(out.read_text())
+    assert code == exits, text
+    if exits == rp.OK:
+        assert rec["outcome"] == "QUALIFIED"
+        assert rec["environment"]["plugin"]["binary_sha256"]
+        assert "NEXT:" in text and "REOPENS" not in text
+    else:
+        assert rec["outcome"] == "REFUSED" and "no binary hash" in rec["why"]
+        assert "NEXT:" not in text and "REOPENS" not in text
+
+
+# ===========================================================================
 # the host-scoped verdict table (#123)
 # ===========================================================================
 def test_the_pedalboard_verdict_sits_beside_the_dawdreamer_one(monkeypatch):
@@ -469,3 +582,94 @@ def test_the_preset_identity_hashes_state_where_the_host_exposes_it():
     got = rp.preset_identity(_WithPreset(), source="s")
     assert len(got["preset_data_sha256"]) == 64 and got["preset_data_bytes"] == 120
     assert "not exposed by this host" in rp.preset_identity(_Without(), source="s")["preset_data"]
+
+
+# ===========================================================================
+# #1685: three places a refusal left `main` uncaught. `report(dev, qual)` in
+# the try's `else` clause calls `rp.environment_tuple`, which refuses rather
+# than report an unstated field; `report()` inside the handlers can refuse
+# through the record's own provenance; and `rp.write_clip` is called after the
+# try. Each is run with only that callee stubbed, and the printed reason must
+# be the stub's own.
+# ===========================================================================
+def _absent_bundle(monkeypatch, tmp_path):
+    mod = types.ModuleType("pedalboard")
+    mod.__version__ = "0.9.25"
+    mod.load_plugin = lambda *a, **kw: pytest.fail("must not be reached")
+    monkeypatch.setitem(sys.modules, "pedalboard", mod)
+    monkeypatch.setattr(rr, "PATH_MODELD", str(tmp_path / "absent.vst3"))
+
+
+def test_a_refusal_from_the_environment_tuple_exits_REFUSED_not_a_traceback(
+        monkeypatch, capsys, bundle, tmp_path):
+    with_host(monkeypatch, bundle)
+
+    def refusing(**kw):
+        raise rp.Refused("<control> the environment tuple refused")
+    monkeypatch.setattr(rp, "environment_tuple", refusing)
+    out = tmp_path / "rec.json"
+    assert qmp.main(["--json", str(out)]) == rp.REFUSED
+    text = capsys.readouterr().out
+    assert "REFUSED" in text and "<control> the environment tuple refused" in text, text[-400:]
+    assert json.loads(out.read_text())["outcome"] == "REFUSED"
+
+
+def test_a_recorder_refusal_after_a_QUALIFIED_rig_does_not_print_the_122_note(
+        monkeypatch, capsys, bundle, tmp_path):
+    """The rig measured QUALIFIED; only the record builder refused. Printing
+    that Model D cannot be the reference and #122 REOPENS would be a conclusion
+    about the plugin drawn from a failure of the recorder."""
+    with_host(monkeypatch, bundle)
+
+    def refusing(**kw):
+        raise rp.Refused("<control> the environment tuple refused")
+    monkeypatch.setattr(rp, "environment_tuple", refusing)
+    assert qmp.main([]) == rp.REFUSED
+    text = capsys.readouterr().out
+    assert "QUALIFIED" in text, "precondition: the rig must have qualified"
+    # main's #1980 note (RECORD_REFUSED) says "states NO-VERDICT"; the older
+    # NO_APPARATUS wording said "stated". Either way: a verdict is withheld.
+    assert "REOPENS" not in text and "NO-VERDICT" in text, text[-600:]
+
+
+def test_a_refusal_while_building_the_record_inside_a_handler_is_caught(
+        monkeypatch, capsys, tmp_path):
+    _absent_bundle(monkeypatch, tmp_path)
+
+    def refusing():
+        raise rp.Refused("<control> the record's own provenance refused")
+    monkeypatch.setattr(rp, "worktree_state", refusing)
+    out = tmp_path / "rec.json"
+    assert qmp.main(["--json", str(out)]) == rp.REFUSED
+    text = capsys.readouterr().out
+    assert "REFUSED" in text and "<control> the record's own provenance refused" in text, text[-400:]
+    assert json.loads(out.read_text())["outcome"] == "REFUSED"
+
+
+def test_a_refusal_from_write_clip_exits_REFUSED_not_a_traceback(
+        monkeypatch, capsys, bundle, tmp_path):
+    with_host(monkeypatch, bundle)
+
+    def refusing(*a, **k):
+        raise rp.Refused("<control> the clip could not be written as stated")
+    monkeypatch.setattr(rp, "write_clip", refusing)
+    wav = tmp_path / "clip.wav"
+    assert qmp.main(["--wav", str(wav)]) == rp.REFUSED
+    text = capsys.readouterr().out
+    assert "REFUSED" in text and "<control> the clip could not be written as stated" in text, text[-400:]
+    assert not wav.exists(), "a clip that was refused is not evidence"
+
+
+@pytest.mark.parametrize("callee", ["environment_tuple", "write_clip"])
+def test_control_an_unrelated_error_from_these_callees_still_propagates(
+        monkeypatch, capsys, bundle, tmp_path, callee):
+    """The input that defeats the wrong repair: `except Exception` relabels an
+    implementation error REFUSED, and this is the control that goes red."""
+    with_host(monkeypatch, bundle)
+
+    def broken(*a, **k):
+        raise ValueError("<control> a block size that is not a number")
+    monkeypatch.setattr(rp, callee, broken)
+    with pytest.raises(ValueError, match="not a number"):
+        qmp.main(["--wav", str(tmp_path / "clip.wav")])
+    assert "REFUSED" not in capsys.readouterr().out

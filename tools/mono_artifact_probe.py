@@ -47,7 +47,9 @@ import numpy as np
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "model"), str(ROOT / "tools")]
+import exit_contract  # noqa: E402
 import voice_fx as vf  # noqa: E402
+import refusal
 
 SR = 48_000
 PHASE_ONE = 1 << vf.PHASE_BITS
@@ -66,7 +68,7 @@ INJECTIONS = ("ALIAS_NOBLEP", "DARKEN_LP4K", "SPUR_M70", "CLIP_2XFS",
 MOVE_DB = 1.0             # a dB property "moved" when it changed by more than this
 
 
-class Refused(RuntimeError):
+class Refused(refusal.Refused, RuntimeError):
     pass
 
 
@@ -350,6 +352,37 @@ def measure_point(engine: str, note: int, patch: dict, *, inject: str = "") -> d
     return row
 
 
+def require_measured(row: dict, stage: str, fields, where: str) -> dict:
+    """`row["stages"][stage]` of a measure_point row that measured it, else Refused.
+
+    measure_point answers a silent note with verdict FAIL-ACTIVITY and no
+    stages, and a stage it could not split with {"refused": "<text>"}; a
+    reader that indexes either shows a KeyError -- an implementation error
+    where a stated refusal belongs (#1628, #1692). `fields` are the keys the
+    reader is about to read: each must be PRESENT, a None value is not a
+    refusal (upper_wanted_rel_db is None for a stage with no 5-20 kHz harmonic)."""
+    fields = (fields,) if isinstance(fields, str) else tuple(fields)
+    verdict = row.get("verdict")
+    if verdict != "MEASURED":
+        detail = ""
+        activity = row.get("activity")
+        if isinstance(activity, dict) and "output_level_dbfs" in activity:
+            detail += f", output {activity['output_level_dbfs']} dBFS"
+        if row.get("reason"):
+            detail += f"; reason: {row['reason']}"
+        raise Refused(f"{where}: measure_point did not measure (verdict {verdict}{detail})")
+    stages = row.get("stages")
+    got = stages.get(stage) if isinstance(stages, dict) else None
+    if not isinstance(got, dict):
+        raise Refused(f"{where}: measure_point verdict MEASURED has no '{stage}' stage")
+    if "refused" in got:
+        raise Refused(f"{where}: {stage} stage refused: {got['refused']}")
+    missing = [f for f in fields if f not in got]
+    if missing:
+        raise Refused(f"{where}: {stage} stage has no {', '.join(repr(m) for m in missing)}")
+    return got
+
+
 # ---- controls: properties x defects (verification-rules.md rule 4) -------------
 PROPERTIES = {
     "unwanted_dbfs": lambda r: r["stages"]["output"].get("unwanted_dbfs"),
@@ -359,6 +392,7 @@ PROPERTIES = {
     "output_rail_samples": lambda r: r["clip"]["output_rail_samples"],
     "dropout_depth_db": lambda r: r["dropout_depth_db"],
 }
+OUTPUT_FIELDS = ("unwanted_dbfs", "image_dbfs", "residual_dbfs", "upper_wanted_rel_db")
 EXPECTED = {   # the property each control exists to move
     "ALIAS_NOBLEP": "image_dbfs", "DARKEN_LP4K": "upper_wanted_rel_db",
     "SPUR_M70": "residual_dbfs", "CLIP_2XFS": "output_rail_samples",
@@ -385,13 +419,29 @@ def _moved_way(prop, clean, dirty, sign) -> bool:
     return (dirty - clean) * sign > 0
 
 
+def _output_stage_problem(stage) -> str | None:
+    """Why a MEASURED row's output stage cannot feed the control matrix, else
+    None. measure_point keeps the row MEASURED while a stage refuses, so the
+    stage's own text is returned for a refusal; a stage holding no number
+    for a field the matrix reads is named instead."""
+    if not isinstance(stage, dict):
+        return f"output stage is {type(stage).__name__}, not a measurement"
+    if "refused" in stage:
+        return str(stage["refused"])
+    missing = [f for f in OUTPUT_FIELDS if stage.get(f) is None]
+    return f"output stage lacks {', '.join(missing)}" if missing else None
+
+
 def controls(engine="r1", note=84, wave="saw") -> dict:
     """Run every injection on one canary; exit status says whether each control
-    moved its intended property on a clean baseline that itself measured."""
+    moved its intended property on a clean baseline whose output stage measured."""
     patch = held_patch(waves=(wave,) * 3)
     clean = measure_point(engine, note, patch)
     if clean["verdict"] != "MEASURED":
         raise Refused("clean control baseline did not measure")
+    why = _output_stage_problem(clean["stages"].get("output"))
+    if why is not None:
+        raise Refused(f"clean control baseline output stage refused: {why}")
     matrix, caught = {}, {}
     for inj in INJECTIONS:
         dirty = measure_point(engine, note, patch, inject=inj)
@@ -519,6 +569,31 @@ def run_sweep(out: pathlib.Path, part: int = 0, parts: int = 1, which: str = "st
     return {"rows": rows}
 
 
+REFUSED_SHOWN = 5           # rows the sweep's REFUSED line names before "and N more"
+
+
+def _sweep_refusal_line(rows) -> str | None:
+    """The sweep's one REFUSED line when any row holds no output number, else None.
+
+    `_output_status` is the one definition of a refused row -- the function
+    summarize reads over the record this sweep writes -- so every shape it
+    refuses counts: a whole-row REFUSED, a FAIL-ACTIVITY, and a row still
+    stamped MEASURED whose output stage refused (measure_point keeps that
+    verdict, #1770). run_sweep prints such a row with `None` where its
+    numbers belong, and the sweep exited 0 on it (#1796). The reason is the
+    text summarize reports for the same row."""
+    refused = [(r["engine"], r["note"], r.get("reason", _output_status(r))) for r in rows
+               if _output_status(r) != "MEASURED"]
+    if not refused:
+        return None
+    named = "; ".join(f"{engine} note {note}: {reason}" for engine, note, reason in refused[:REFUSED_SHOWN])
+    if len(refused) > REFUSED_SHOWN:
+        named += f"; and {len(refused) - REFUSED_SHOWN} more"
+    verb = "holds" if len(refused) == 1 else "hold"
+    return (f"REFUSED: {len(refused)} of {len(rows)} rows {verb} no output number, "
+            f"so this sweep is NO-VERDICT, not a pass: {named}")
+
+
 def drive_sweep(notes=(72, 84, 96), drives=(0.05, 0.25, 0.5, 0.75, 1.0, 1.6),
                 wave="saw", cutoff=20000) -> dict:
     """Localize the M5 harmonic-shape deficit: the same held note at the M5A
@@ -531,22 +606,26 @@ def drive_sweep(notes=(72, 84, 96), drives=(0.05, 0.25, 0.5, 0.75, 1.0, 1.6),
         for d in drives:
             row = measure_point("r1", note, held_patch(waves=(wave,) * 3,
                                                        cutoff=(cutoff, cutoff), drive=d))
+            where = f"drive_sweep: note {note}, drive {d}, {wave}, cutoff {cutoff}"
+            ladder = require_measured(row, "ladder_out", ("harmonics_rel_h1_db",), where)
+            osc = require_measured(row, "oscillator", ("harmonics_rel_h1_db",), where)
+            o = require_measured(row, "output", ("unwanted_dbfs", "unwanted_rel_db", "intended_dbfs",
+                                                 "upper_wanted_rel_db"), where)
             f0 = row["f0_hz"]
             lin = {f"h{k}": round(-20 * math.log10(1 + (k * f0 / cutoff) ** 2) * 2
                                   + 20 * math.log10(1 + (f0 / cutoff) ** 2) * 2, 3)
                    for k in range(2, 13) if k * f0 < SR / 2}
             ideal = {f"h{k}": -20 * math.log10(k) for k in range(2, 13)}
             def deficit(stage):
-                h = row["stages"][stage]["harmonics_rel_h1_db"]
-                return {k: round(v - ideal[k], 3) for k, v in h.items() if k in lin}
+                return {k: round(v - ideal[k], 3) for k, v in stage["harmonics_rel_h1_db"].items() if k in lin}
             out.append({"note": note, "drive": d, "f0_hz": f0,
-                        "ladder_deficit_db": deficit("ladder_out"),
-                        "oscillator_deficit_db": deficit("oscillator"),
+                        "ladder_deficit_db": deficit(ladder),
+                        "oscillator_deficit_db": deficit(osc),
                         "linear_4pole_db": lin,
-                        "output_unwanted_dbfs": row["stages"]["output"]["unwanted_dbfs"],
-                        "output_unwanted_rel_db": row["stages"]["output"]["unwanted_rel_db"],
-                        "output_intended_dbfs": row["stages"]["output"]["intended_dbfs"],
-                        "upper_wanted_rel_db": row["stages"]["output"]["upper_wanted_rel_db"]})
+                        "output_unwanted_dbfs": o["unwanted_dbfs"],
+                        "output_unwanted_rel_db": o["unwanted_rel_db"],
+                        "output_intended_dbfs": o["intended_dbfs"],
+                        "upper_wanted_rel_db": o["upper_wanted_rel_db"]})
             print(f"n{note} drive {d:4.2f}: ladder deficit h2..h6 "
                   f"{[out[-1]['ladder_deficit_db'].get(f'h{k}') for k in range(2, 7)]} "
                   f"(linear {[lin.get(f'h{k}') for k in range(2, 7)]}); unwanted "
@@ -556,6 +635,77 @@ def drive_sweep(notes=(72, 84, 96), drives=(0.05, 0.25, 0.5, 0.75, 1.0, 1.6),
 
 DEV_CONDITIONS = {(84, 20000, 0.0, 0.75), (96, 20000, 0.0, 0.75), (72, 20000, 0.0, 0.75)}
 STAGES = ("oscillator", "mixer", "ladder_in_96k", "ladder_out_96k", "ladder_out", "output")
+NO_R1_ROW = "NOT RUN (no R1 row)"
+
+
+def _output_status(row):
+    if row["verdict"] == "MEASURED":
+        output = row["stages"]["output"]
+        if "refused" in output:
+            return f"output REFUSED: {output['refused']}"
+    return row["verdict"]
+
+
+def _output_refusal(row):
+    """The output stage's refusal text on a row whose verdict is MEASURED, else None.
+
+    measure_point keeps the verdict on a row whose stage refused and writes
+    {"refused": "<text>"} in place of that stage's spectrum, so the verdict
+    alone cannot tell a reader that the row holds no number (#1770)."""
+    if row["verdict"] != "MEASURED":
+        return None
+    output = row["stages"].get("output")
+    return output["refused"] if isinstance(output, dict) and "refused" in output else None
+
+
+def _resolve_measurement(rows):
+    """Count repeated evidence once. Disagreement withholds the measurement,
+    including when one run measured and another refused. Group and nominal
+    patch describe scheduling rather than the rendered measurement."""
+    first = rows[0]
+    if len(rows) > 1:
+        def evidence(row):
+            return {k: v for k, v in row.items() if k not in ("group", "nominal")}
+
+        reference = evidence(first)
+        if any(evidence(row) != reference for row in rows[1:]):
+            statuses = sorted({_output_status(row) for row in rows})
+            return None, f"conflicting duplicate rows ({', '.join(statuses)})"
+    return first, _output_status(first)
+
+
+def scheduled_pulse_pairs(rows):
+    """Yield each pulse2x condition, its R1 and candidate rows, and any reason
+    the comparison is unavailable. A drive repair changes the rendered patch
+    while the two engines still share the same scheduled condition."""
+    rows_by_condition = {}
+    for row in rows:
+        patch = row.get("nominal") or row["patch"]
+        if row["verdict"] == "REFUSED" and not row.get("nominal"):
+            # Early sweeps stored only held_patch overrides on refusal.
+            patch = held_patch(**patch)
+        condition = (
+            patch["waves"][0],
+            row["note"],
+            patch["cutoff"][0],
+            patch["q"],
+            patch["drive"],
+        )
+        rows_by_condition.setdefault((row["engine"], condition), []).append(row)
+
+    for (engine, condition), group in sorted(rows_by_condition.items()):
+        if engine != "pulse2x":
+            continue
+        candidate, candidate_status = _resolve_measurement(group)
+        baselines = rows_by_condition.get(("r1", condition))
+        if baselines is None:
+            yield condition, None, candidate, NO_R1_ROW
+            continue
+        base, base_status = _resolve_measurement(baselines)
+        reason = None
+        if base_status != "MEASURED" or candidate_status != "MEASURED":
+            reason = f"NO VERDICT (r1 {base_status}, candidate {candidate_status})"
+        yield condition, base, candidate, reason
 
 
 def summarize(paths) -> dict:
@@ -564,33 +714,41 @@ def summarize(paths) -> dict:
     are separated from the untouched ones; nothing is averaged across
     properties -- each is counted on its own."""
     rows = [r for pth in paths for r in json.loads(pathlib.Path(pth).read_text())["rows"]]
-    bad = [r for r in rows if r["verdict"] != "MEASURED"]
-    key = lambda r: (r["patch"]["waves"][0], r["note"], tuple(r["patch"]["cutoff"]),
-                     r["patch"]["q"], r["patch"]["drive"])
-    by = {(r["engine"],) + key(r): r for r in rows if r["verdict"] == "MEASURED"}
+    refused = []
+    preset_rows = {}
+    for r in rows:
+        status = _output_status(r)
+        if status != "MEASURED":
+            refused.append({"engine": r["engine"], "note": r["note"], "patch": r["patch"],
+                            "reason": r.get("reason", status)})
+        if r["verdict"] != "MEASURED":
+            continue
+        patch = r["patch"]
+        if patch["cutoff"] == [20000, 20000] and patch["q"] == 0.0 and patch["drive"] == 0.75:
+            preset_rows.setdefault((r["engine"], patch["waves"][0], r["note"]), []).append(r)
+
     loc = []
-    for (eng, wave, note, cut, q, drv), r in sorted(by.items()):
-        if cut != (20000, 20000) or q != 0.0 or drv != 0.75:
-            continue
-        st = r["stages"]
-        loc.append({"engine": eng, "wave": wave, "note": note,
-                    "unwanted_inband_dbfs": {n: st[n].get("unwanted_inband_dbfs") for n in STAGES if n in st},
-                    "unwanted_outband_96k_dbfs": {n: st[n].get("unwanted_outband_dbfs")
-                                                  for n in ("ladder_in_96k", "ladder_out_96k") if n in st},
-                    "output_unwanted_rel_db": st["output"]["unwanted_rel_db"],
-                    "output_upper_wanted_rel_db": st["output"]["upper_wanted_rel_db"],
-                    "output_intended_dbfs": st["output"]["intended_dbfs"]})
+    for (eng, wave, note), group in sorted(preset_rows.items()):
+        r, status = _resolve_measurement(group)
+        st = r["stages"] if r is not None else {}
+        local = {"engine": eng, "wave": wave, "note": note,
+                 "unwanted_inband_dbfs": {n: st[n].get("unwanted_inband_dbfs") for n in STAGES if n in st},
+                 "unwanted_outband_96k_dbfs": {n: st[n].get("unwanted_outband_dbfs")
+                                               for n in ("ladder_in_96k", "ladder_out_96k") if n in st}}
+        for prop in ("unwanted_rel_db", "upper_wanted_rel_db", "intended_dbfs"):
+            local[f"output_{prop}"] = st["output"][prop] if status == "MEASURED" else None
+        if status != "MEASURED":
+            local["refused"] = status
+        loc.append(local)
     pairs = []
-    for k, cand in by.items():
-        if k[0] != "pulse2x":
-            continue
-        base = by.get(("r1",) + k[1:])
-        if base is None:
+    unavailable = []
+    for (wave, note, cut, q, drv), base, cand, reason in scheduled_pulse_pairs(rows):
+        point = {"wave": wave, "note": note, "cutoff": cut, "q": q, "drive": drv}
+        if reason is not None:
+            unavailable.append({**point, "verdict": reason})
             continue
         o_b, o_c = base["stages"]["output"], cand["stages"]["output"]
-        wave, note, cut, q, drv = k[1:]
-        pairs.append({"wave": wave, "note": note, "cutoff": cut[0], "q": q, "drive": drv,
-                      "dev": (note, cut[0], q, drv) in DEV_CONDITIONS and wave == "pulse29",
+        pairs.append({**point, "dev": (note, cut, q, drv) in DEV_CONDITIONS and wave == "pulse29",
                       "d_unwanted_dbfs": round(o_c["unwanted_dbfs"] - o_b["unwanted_dbfs"], 3),
                       "d_unwanted_rel_db": round(o_c["unwanted_rel_db"] - o_b["unwanted_rel_db"], 3),
                       "d_residual_dbfs": round(o_c["residual_dbfs"] - o_b["residual_dbfs"], 3),
@@ -614,10 +772,38 @@ def summarize(paths) -> dict:
         t["new_rail_samples"] = sum(1 for p in sel if p["cand_rail"] > p["base_rail"])
         t["new_dropouts"] = sum(1 for p in sel if p["cand_dropout_db"] < DROPOUT_DB <= p["base_dropout_db"])
         return t
-    return {"refused": [{k: r.get(k) for k in ("engine", "note", "patch", "reason")} for r in bad],
+    return {"refused": refused,
             "localization": loc, "pulse2x_vs_r1": pairs,
             "confirmation": {"development": tally([p for p in pairs if p["dev"]]),
-                             "untouched": tally([p for p in pairs if not p["dev"]])}}
+                             "untouched": tally([p for p in pairs if not p["dev"]]),
+                             "unavailable_pairs": unavailable}}
+
+
+def _refusal_lines(summary) -> list[str]:
+    """One REFUSED line per kind of result the summary gives no number to, else [].
+
+    `refused` holds the runs whose own output did not measure. A result can
+    also be withheld with every run measured -- duplicate runs of one point
+    that disagree, or a candidate with no R1 row -- which the summary records
+    in `confirmation.unavailable_pairs` and in a localization point's
+    `refused`, not in `refused` (#1770). Those are named only when no run
+    refused: a refused run already accounts for its own pair and point."""
+    runs = summary["refused"]
+    if runs:
+        named = "; ".join(f"{e['engine']} note {e['note']}: {e['reason']}" for e in runs)
+        count = "1 run holds" if len(runs) == 1 else f"{len(runs)} runs hold"
+        return [f"REFUSED: {count} no output number, so this summary is NO-VERDICT, not a pass: {named}"]
+    pairs = summary["confirmation"]["unavailable_pairs"]
+    points = [entry for entry in summary["localization"] if "refused" in entry]
+    if not pairs and not points:
+        return []
+    named = "; ".join(
+        [f"{x['wave']} note {x['note']} c{x['cutoff']} q{x['q']} d{x['drive']}: {x['verdict']}" for x in pairs]
+        + [f"{entry['engine']} {entry['wave']} note {entry['note']}: {entry['refused']}" for entry in points])
+    n = len(pairs) + len(points)
+    noun, verb = ("result", "holds") if n == 1 else ("results", "hold")
+    return [f"REFUSED: {n} {noun} {verb} no verdict although every run measured "
+            f"(duplicate runs that disagree, or no R1 row), so this summary is NO-VERDICT, not a pass: {named}"]
 
 
 def provenance() -> dict:
@@ -666,7 +852,10 @@ def main(argv=None) -> int:
             res = measure_point(a.engine, a.note, held_patch(
                 waves=(a.wave,) * 3, cutoff=(a.cutoff, a.cutoff), q=a.q, drive=a.drive),
                 inject=a.inject)
-            rc = 0 if res["verdict"] == "MEASURED" else 1
+            why = _output_refusal(res)
+            if why is not None:
+                print(f"REFUSED: {a.engine} note {a.note}: output stage refused: {why}")
+            rc = exit_contract.REFUSED if why is not None else (0 if res["verdict"] == "MEASURED" else 1)
         elif a.cmd == "controls":
             res = controls(a.engine, a.note, a.wave)
             for inj, ok in res["caught"].items():
@@ -675,7 +864,10 @@ def main(argv=None) -> int:
         elif a.cmd == "summarize":
             res = summarize(a.records)
             print(json.dumps(res["confirmation"], indent=1))
-            rc = 0
+            refusals = _refusal_lines(res)
+            for line in refusals:
+                print(line)
+            rc = exit_contract.REFUSED if refusals else 0
         elif a.cmd == "drive":
             res = drive_sweep()
             rc = 0
@@ -689,10 +881,13 @@ def main(argv=None) -> int:
             res["pulse2x_rect_gain_q15"] = RECT_GAIN_Q15
             res["pulse2x_rect_mix_comp"] = RECT_MIX_COMP
             res["pulse2x_rect_drive_comp"] = RECT_DRIVE_COMP
-            rc = 0
+            refusal = _sweep_refusal_line(res["rows"])
+            if refusal is not None:
+                print(refusal)
+            rc = exit_contract.REFUSED if refusal is not None else exit_contract.PASS
     except Refused as e:
         print(f"REFUSED: {e}")
-        return 2
+        return exit_contract.REFUSED
     res["provenance"] = provenance()
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.write_text(json.dumps(res, indent=1, default=float) + "\n")

@@ -34,14 +34,30 @@ import numpy as np
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "model"), str(ROOT / "tools")]
 import voice_fx as vf  # noqa: E402
+import exit_contract  # noqa: E402
+import refusal  # noqa: E402
 
 BASE_Q15 = vf._OS2_SUBSTEP_GAIN_Q15
 SHAPES = ("pulse479", "square", "pulse29", "pulse25", "pulse15", "saw")
 SR = 48_000
 
 
+class Refused(refusal.Refused, RuntimeError):
+    """A `probe_points` row that holds no measurement to read (#1628), or a
+    stated precondition in `decimator_run` / the mix output level (#1693)."""
+
+
 def q15(g: float) -> int:
     return int(round(g * 32768))
+
+
+def _q15_limit() -> int:
+    """The largest |Q15 substep gain| `voice_fx._render_2x` applies without
+    wrapping signed int64. There `hi * gain` has |hi| <= 2**15, and after the
+    >> 15 the 31-tap `np.convolve` sums to at most `sum(|taps|)` times the
+    largest |sample|, so |gain| * sum(|taps|) is what must fit. Read from the
+    model's taps at the call: a retuned decimator moves the bound with it."""
+    return ((1 << 63) - 1) // int(np.abs(vf._DECIM2_TAPS).sum())
 
 
 @contextlib.contextmanager
@@ -111,7 +127,7 @@ def decimator_run(shape: str, note: float, gain_q15: int, n: int = 24_000) -> di
     diff = u - s
     e_sig = float(np.sum(s * s))
     if e_sig <= 0:
-        raise RuntimeError(f"{shape} MIDI {note}: silent decimator output")
+        raise Refused(f"{shape} MIDI {note} gain Q15 {gain_q15}: silent decimator output")
     e_clip = float(np.sum(diff * diff))
     return {"peak": int(np.max(np.abs(u))), "clipped": int(np.count_nonzero(diff)),
             "clip_db": round(10 * math.log10(e_clip / e_sig), 2) if e_clip else None,
@@ -177,28 +193,78 @@ def fine_sweep(gains, lo=90.0, hi=127.0, step=0.125, n=48_000) -> dict:
             "candidates": out}
 
 
+#: the numbers `probe_points` reports from a row's output stage
+OUTPUT_FIELDS = ("unwanted_dbfs", "unwanted_rel_db", "intended_dbfs", "upper_wanted_rel_db")
+
+
+def _measured_numbers(row: dict, where: str) -> dict:
+    """The five numbers `probe_points` reports for one `measure_point` row, or
+    `Refused` naming `where` -- never a number the row does not hold.
+
+    `mono_artifact_probe.measure_point` answers a render it cannot analyse
+    with a verdict row, not an exception (other callers consume that row), so
+    no handler sees it: a silent output is `FAIL-ACTIVITY` with no stages, and
+    a note the analysis window cannot resolve is `MEASURED` with every stage
+    `{"refused": ...}`. Indexing either was `KeyError: 'output'` /
+    `'unwanted_dbfs'` -- an implementation error where a stated refusal
+    belongs (tools/exit_contract.py) -- and a verdict check alone stops only
+    the first. So each number is refused unless the row holds it: the verdict
+    first, then the output stage (quoting its own refusal), then the rail
+    count."""
+    verdict = row.get("verdict")
+    if verdict != "MEASURED":
+        level = (row.get("activity") or {}).get("output_level_dbfs")
+        reason = f": {row['reason']}" if row.get("reason") else ""
+        detail = (f"silences the output ({level} dBFS)" if verdict == "FAIL-ACTIVITY" and level is not None
+                  else f"did not measure (verdict {verdict}{reason})")
+        raise Refused(f"{where} {detail}")
+    stage = (row.get("stages") or {}).get("output")
+    missing = [f for f in OUTPUT_FIELDS if not isinstance(stage, dict) or f not in stage]
+    if missing:
+        why = stage["refused"] if isinstance(stage, dict) and "refused" in stage else "no " + ", ".join(missing)
+        raise Refused(f"{where} output stage not measured: {why}")
+    clip = row.get("clip")
+    if not isinstance(clip, dict) or "oscillator_rail_samples" not in clip:
+        raise Refused(f"{where} row not measured: no clip.oscillator_rail_samples")
+    return {"osc_rail": clip["oscillator_rail_samples"], **{f: stage[f] for f in OUTPUT_FIELDS}}
+
+
 def probe_points(gain: float, notes=(36, 60, 84, 96, 108, 114, 120, 127)) -> dict:
     """Stage/output artifact numbers (mono_artifact_probe) for the reachable
     rectangles on the pulse2x engine, as built (0.85) and with the candidate
-    rectangle gain: unwanted energy, upper wanted power and oscillator rail."""
+    rectangle gain: unwanted energy, upper wanted power and oscillator rail.
+    Refuses, naming the first point that did not measure, if a candidate gain
+    silences the rectangles or a note is below the analysis window."""
     import mono_artifact_probe as mp
     res = {}
     for shape in ("square", "pulse29", "pulse25", "pulse15"):
         for nt in notes:
             row = {}
-            for label, g in (("0.850", None), (f"{gain:.3f}", q15(gain))):
+            for label, g, kind in (("0.850", None, "gain"), (f"{gain:.3f}", q15(gain), "candidate gain")):
                 with candidate(g, "rect"):
                     r = mp.measure_point("pulse2x", nt, mp.held_patch(waves=(shape,) * 3))
-                o = r["stages"]["output"]
-                row[label] = {"osc_rail": r["clip"]["oscillator_rail_samples"],
-                              "unwanted_dbfs": o["unwanted_dbfs"], "unwanted_rel_db": o["unwanted_rel_db"],
-                              "intended_dbfs": o["intended_dbfs"], "upper_wanted_rel_db": o["upper_wanted_rel_db"]}
+                row[label] = _measured_numbers(r, f"{shape} MIDI {nt}: {kind} {label}")
             res[f"{shape}/{nt}"] = row
             a, b = row["0.850"], row[f"{gain:.3f}"]
             print(f"{shape:8s} n{nt:3d} osc rail {a['osc_rail']:5d}->{b['osc_rail']:5d}  unwanted rel "
                   f"{a['unwanted_rel_db']:7.2f}->{b['unwanted_rel_db']:7.2f}  intended {a['intended_dbfs']:6.2f}->"
                   f"{b['intended_dbfs']:6.2f}  upper {a['upper_wanted_rel_db']}->{b['upper_wanted_rel_db']}", flush=True)
     return res
+
+
+def output_dbfs(out, what: str) -> float:
+    """RMS of the sustained output in dBFS, or a refusal when it is under
+    mono_artifact_probe's activity floor. Digital silence is -inf here, never
+    a floored number: a 1e-12 floor printed it as -240.0 and the run exited 0
+    (#1693). The comparison is negated because every IEEE comparison with NaN
+    is False (#134), so `level < floor` would let a NaN level through."""
+    import mono_artifact_probe as mp
+    x = np.asarray(out[12000:], dtype=np.float64) / 32768
+    rms = float(np.sqrt(np.mean(x * x)))
+    level = 20 * math.log10(rms) if rms > 0 else -math.inf
+    if not level >= mp.SILENT_DBFS:
+        raise Refused(f"{what}: silent: {level:.1f} dBFS < activity floor {mp.SILENT_DBFS} dBFS")
+    return level
 
 
 def mix_check(gains, scope="rect", notes=(24, 36, 48, 60, 72, 84, 96, 108, 120, 127)) -> dict:
@@ -223,12 +289,13 @@ def mix_check(gains, scope="rect", notes=(24, 36, 48, 60, 72, 84, 96, 108, 120, 
                 tr = v.trace
                 mixed = np.asarray(tr["mixed"])
                 osc_rail = sum(int(np.count_nonzero(np.abs(np.asarray(x)) >= 32767)) for x in tr["osc"])
+                level = output_dbfs(out, f"mix preset {name} MIDI {nt} gain "
+                                         f"{'base' if g is None else f'{g:.3f}'}")
                 res[f"{'base' if g is None else f'{g:.3f}'}/{name}/{nt}"] = {
                     "osc_rail": osc_rail,
                     "mixer_rail": int(np.count_nonzero(np.abs(mixed) >= 32767)),
                     "output_rail": int(np.count_nonzero((out >= 32767) | (out <= -32768))),
-                    "output_rms_dbfs": round(20 * math.log10(max(float(np.sqrt(np.mean(
-                        (out[12000:].astype(float) / 32768) ** 2))), 1e-12)), 3)}
+                    "output_rms_dbfs": round(level, 3)}
         tot = {k: sum(r[k] for kk, r in res.items() if kk.startswith(f"{'base' if g is None else f'{g:.3f}'}/"))
                for k in ("osc_rail", "mixer_rail", "output_rail")}
         print(f"mix gain {g}: {tot}", flush=True)
@@ -277,6 +344,42 @@ def phrases(gains, scope="rect", drive_comp=None) -> dict:
     return res
 
 
+def _refuse_unrepresentable(gains, drive_comp) -> None:
+    """Refuse a number argparse accepted and the engine cannot represent
+    (#2042), before any mode dispatches. `q15` and `LadderFx.regs_unclamped`
+    are conversion helpers shared with Python callers and stay as they are;
+    the flags are read in `main()`, so the check belongs here.
+
+    `--gains[i]`: `g * 32768` must be finite (nan, +-inf, and the finite 1e308,
+    whose product overflows float64 before `round` sees it) and the Q15 word
+    within `_q15_limit()` (1e15's word leaves int64, numpy raises; 1e14's fits
+    int64 and wraps silently inside `_render_2x`). Every element is checked:
+    `probe` reads `gains[0]` alone.
+
+    `--pulse-drive-comp`: finite, and convertible by the ladder as a drive --
+    `int(round(drive * vpu / VT2 * 65536))` overflows float64 above ~1e303.
+    The multiplier is converted as if it were the drive itself; `phrases`
+    scales the preset's drive (0.75, mono_m5a_score._voice_patch) by it, so
+    the guard is conservative by that factor, and the band it refuses that the
+    preset would have converted, (1.06e303, 1.41e303], is no physical
+    multiplier."""
+    limit = _q15_limit()
+    for i, g in enumerate(gains):
+        if not math.isfinite(g * 32768):
+            raise Refused(f"--gains[{i}] {g!r}: not a finite Q1.15 substep gain")
+        gq = q15(g)
+        if abs(gq) > limit:
+            raise Refused(f"--gains[{i}] {g!r}: Q15 {gq} is beyond the decimator's int64 range (+/-{limit})")
+    if drive_comp is not None:
+        if not math.isfinite(drive_comp):
+            raise Refused(f"--pulse-drive-comp {drive_comp!r}: not a finite ladder-drive multiplier")
+        try:
+            vf.LadderFx(**vf.LADDER_CFG).regs_unclamped(0.0, drive_comp)
+        except OverflowError as why:
+            raise Refused(f"--pulse-drive-comp {drive_comp!r}: the ladder's drive-to-gain conversion "
+                          f"overflows float64") from why
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("mode", choices=("decimator", "fine", "mix", "phrases", "probe"))
@@ -286,23 +389,32 @@ def main(argv=None) -> int:
                     help="phrases: pulse segments' drive x this for the candidate gains (not the baseline)")
     ap.add_argument("--out", type=pathlib.Path, required=True)
     a = ap.parse_args(argv)
-    if a.mode == "decimator":
-        res = decimator_sweep(a.gains)
-    elif a.mode == "probe":
-        res = probe_points(a.gains[0])
-    elif a.mode == "fine":
-        res = fine_sweep(a.gains)
-    elif a.mode == "mix":
-        res = mix_check([g for g in a.gains if q15(g) != BASE_Q15], a.scope)
-    else:
-        res = phrases([g for g in a.gains if q15(g) != BASE_Q15], a.scope, a.pulse_drive_comp)
-    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-    dirty = subprocess.run(["git", "diff", "--quiet", "HEAD", "--", "tools/measure_pulse2x_headroom.py",
-                            "model/voice_fx.py"], cwd=ROOT).returncode != 0
-    a.out.parent.mkdir(parents=True, exist_ok=True)
-    a.out.write_text(json.dumps({"mode": a.mode, "scope": a.scope, "base_gain_q15": BASE_Q15,
-                                 "commit": head, "sources_dirty": dirty, "results": res},
-                                indent=1) + "\n")
+    try:
+        _refuse_unrepresentable(a.gains, a.pulse_drive_comp)
+        if a.mode == "decimator":
+            res = decimator_sweep(a.gains)
+        elif a.mode == "probe":
+            res = probe_points(a.gains[0])
+        elif a.mode == "fine":
+            res = fine_sweep(a.gains)
+        elif a.mode == "mix":
+            res = mix_check([g for g in a.gains if q15(g) != BASE_Q15], a.scope)
+        else:
+            res = phrases([g for g in a.gains if q15(g) != BASE_Q15], a.scope, a.pulse_drive_comp)
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+        dirty = subprocess.run(["git", "diff", "--quiet", "HEAD", "--", "tools/measure_pulse2x_headroom.py",
+                                "model/voice_fx.py"], cwd=ROOT).returncode != 0
+        a.out.parent.mkdir(parents=True, exist_ok=True)
+        a.out.write_text(json.dumps({"mode": a.mode, "scope": a.scope, "base_gain_q15": BASE_Q15,
+                                     "commit": head, "sources_dirty": dirty, "results": res},
+                                    indent=1) + "\n")
+    except refusal.Refused as why:
+        # The CLI boundary (#1613): every mode's scorer raises its own module's
+        # `Refused` (mono_m5a_score.measure, mono_artifact_probe), all subclasses
+        # of the base. Catches refusals only -- an unexpected exception is an
+        # execution error and still exits 1.
+        print(f"REFUSED  {why}")
+        return exit_contract.REFUSED
     print(f"wrote {a.out}")
     return 0
 

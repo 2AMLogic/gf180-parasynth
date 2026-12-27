@@ -20,6 +20,7 @@ And what the acceptance targets are BLIND to, pinned rather than hidden
 pre-registered target, because the targets are set relative to a 105-cent
 baseline. The lock catches all six.
 """
+import functools
 import json
 import math
 import os
@@ -51,10 +52,11 @@ def _json(path):
 # =============================================================================
 def test_the_estimator_is_qualified_on_known_frequencies():
     """30 Hz to 16 kHz, sine and tanh-saturated, plus the louder of two lines:
-    every one within plan.json's 1-cent accuracy (measured worst: 0.04 c)."""
+    every one within plan.json's 1-cent accuracy (measured worst: 0.2268 c, the
+    two-line row, with the polarity-symmetric estimator of #684; 0.04 c before)."""
     q = rt.qualify_estimator()
     assert all(r["ok"] for r in q["rows"]), [r for r in q["rows"] if not r["ok"]]
-    assert q["worst_cents"] < 0.1, q["worst_cents"]
+    assert q["worst_cents"] < 0.25, q["worst_cents"]
     assert q["ok"]
 
 
@@ -167,11 +169,46 @@ def test_the_compensation_is_re_derived_from_the_candidate_coefficients():
 
 
 def test_the_k_rom_cache_is_keyed_on_content_not_identity():
-    """`reference_rigs._k_rom_for` caches on id(g_rom); a freed array's id can
-    be reused by a different ROM. This module's cache keys on the bytes."""
+    """`rt.k_rom_for` and `reference_rigs._k_rom_for` are one construction
+    behind one cache (#759), and that cache keys on the ROM's BYTES, not on
+    `id(g_rom)` whose address a freed array can hand to a different ROM (#547).
+    Two different g ROMs must therefore not share a k table."""
     a = rt.k_rom_for(rt.g_rom_for(0, 1))
     b = rt.k_rom_for(rt.g_rom_for(3, 1))
     assert not np.array_equal(a, b)
+
+
+def test_reference_rigs_k_rom_cache_survives_id_reuse():
+    """The defeating input for `reference_rigs._k_rom_for` (#547), made
+    deterministic: plant a STALE table under `id(rom_b)` as if rom_a had been
+    freed and rom_b had been handed its address. An id()-keyed cache returns
+    the planted table; a content-keyed one computes rom_b's own.
+
+    Since #759 that function is the only copy of the construction, so this
+    guards `rt.k_rom_for` and the acceptance suite's controls too -- it is no
+    longer possible to repair one of three caches and leave the others."""
+    rom_a = rt.g_rom_for(0, 1)
+    rom_b = rt.g_rom_for(3, 1)
+    assert not np.array_equal(rom_a, rom_b)
+    want_b = rt.k_rom_for(rom_b)
+    stale_a = rt.k_rom_for(rom_a)
+    saved = dict(rr._K_ROM_CACHE)
+    try:
+        rr._K_ROM_CACHE.clear()
+        rr._K_ROM_CACHE[id(rom_b)] = stale_a        # what a reused id would hand back
+        assert np.array_equal(rr._k_rom_for(rom_b), want_b)
+        # in-place mutation of the same object must not return the old table
+        rom_c = rom_a.copy()
+        first = rr._k_rom_for(rom_c).copy()
+        rom_c[:] = rom_b
+        assert np.array_equal(rr._k_rom_for(rom_c), want_b)
+        assert not np.array_equal(first, want_b)
+        # a view / other dtype normalises to the same key as the original
+        n = len(rr._K_ROM_CACHE)
+        rr._k_rom_for(rom_b.astype(np.int32)); rr._k_rom_for(rom_b[:])
+        assert len(rr._K_ROM_CACHE) == n
+    finally:
+        rr._K_ROM_CACHE.clear(); rr._K_ROM_CACHE.update(saved)
 
 
 # =============================================================================
@@ -217,6 +254,38 @@ def test_the_plan_refuses_when_it_is_not_committed(tmp_path):
         rt.load_plan(str(p))
     with pytest.raises(rt.Refused):
         rt.load_plan(str(tmp_path / "absent.json"), require_committed=False)
+
+
+# ---- a plan that parses but is not an object (#1863) --------------------------
+# `.get()` on a JSON list is an AttributeError -- a traceback and exit 1 --
+# where a plan that cannot be read is REFUSED and exit 2.
+NOT_AN_OBJECT = [("[1, 2, 3]", "not a JSON object"),
+                 ("5", "not a JSON object"),
+                 ("null", "not a JSON object")]
+
+
+@pytest.mark.parametrize("text, why", NOT_AN_OBJECT + [("{}", "res-tuning-plan-v1")])
+def test_a_plan_that_is_not_an_object_is_refused(tmp_path, text, why):
+    # `{}` is the satisfiability pin: an empty object still reaches the
+    # schema refusal that was always there.
+    p = tmp_path / "plan.json"
+    p.write_text(text)
+    with pytest.raises(rt.Refused, match=why):
+        rt.load_plan(str(p), require_committed=False)
+
+
+@pytest.mark.parametrize("text, _", NOT_AN_OBJECT)
+def test_a_plan_that_is_not_an_object_exits_2_through_main(tmp_path, monkeypatch, capsys,
+                                                           text, _):
+    """The refusal reaches the process as exit 2, not a traceback. `load_plan`'s
+    default path is bound at definition, so the plan is bound to it here."""
+    p = tmp_path / "plan.json"
+    p.write_text(text)
+    monkeypatch.setattr(rt, "load_plan",
+                        functools.partial(rt.load_plan, str(p), require_committed=False))
+    assert rt.main(["controls"]) == 2
+    err = capsys.readouterr().err
+    assert "REFUSED" in err and "not a JSON object" in err
 
 
 def test_issue_237s_control_moves_against_the_pinned_historical_baseline():

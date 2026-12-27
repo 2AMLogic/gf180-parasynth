@@ -111,6 +111,10 @@ for _p in ("model", "audition"):
     _q = os.path.join(ROOT, _p)
     if _q not in sys.path:
         sys.path.insert(0, _q)
+_REFUSAL_TOOLS = str(Path(__file__).resolve().parents[1] / "tools")
+if _REFUSAL_TOOLS not in sys.path:
+    sys.path.append(_REFUSAL_TOOLS)
+import refusal  # noqa: E402
 
 # ---- the device contract (mirror of rtl-sketch/uart_bridge.v) ---------------
 CLK_HZ = 12_288_000
@@ -327,7 +331,7 @@ LIVE_APPLY_JITTER_FRAMES = 1        # the contract: live write at accept+1, +-1
 HOLD_MAX_FRAMES = WRAP_HALF - 2048  # the gate-off due stays wrap-safe
 
 
-class Refused(Exception):
+class Refused(refusal.Refused, Exception):
     """A first-class outcome, distinct from pass and fail: the link, the
     device or the schedule cannot deliver this. main() prints the reason and
     exits 2; it never falls through to a best-effort attempt."""
@@ -640,9 +644,7 @@ def voice_image_writes(preset: str | None = None) -> list:
     import synth_top_model as stm
     import voice_fx as vf
     import drums_fx as dx
-    import selected_preset
-    regs = (selected_preset.definition(preset)["registers"] if preset
-            else vf.VoiceFx.patch_regs())
+    regs = preset_regs(preset)
     wave_code = dict(vf.WAVE_CODE)
     w = []
     for k, s in enumerate(regs["waves"]):
@@ -662,9 +664,12 @@ def voice_image_writes(preset: str | None = None) -> list:
 def preset_regs(preset: str | None = None) -> dict:
     """The control image a named preset (or the default patch) programs."""
     import voice_fx as vf
-    import selected_preset
-    return (selected_preset.definition(preset)["registers"] if preset
-            else vf.VoiceFx.patch_regs())
+    if preset:
+        # Imported only here: selected_preset pulls in the score module and
+        # its SciPy WAV reader, which the default patch must not require (#1258).
+        import selected_preset
+        return selected_preset.definition(preset)["registers"]
+    return vf.VoiceFx.patch_regs()
 
 
 def voice_mixer_writes(preset: str | None = None) -> list:
@@ -722,11 +727,11 @@ def known_state_preamble() -> list:
     return [tuple(w) for w in r1_candidate.PREAMBLE]
 
 
-def note_writes(note: int, on: bool, *, preset_regs: dict | None = None,
-                held: bool = False) -> list:
-    """One key event through the model's own KeyHost (contract 5.6): pitch
-    increments, note track and the gate. `held` says a key is already down, so
-    a note-off of the last key is GATE_OFF and a note-on while held is TRIG.
+def note_writes(note: int, on: bool, *, preset_regs: dict | None = None) -> list:
+    """One key event through the model's own KeyHost (contract 5.6): for an
+    ON, three jumping pitch increments, the note track and GATE_ON; for an
+    OFF, the gate-off write alone. Stateful key handling (held keys, TRIG)
+    lives in midi_session.MonoKeys and play_song.song_writes, not here.
 
     An OFF is stateless by construction -- this host is a command line, it
     does not know which keys are down -- so an off ALWAYS means "release what
@@ -739,8 +744,7 @@ def note_writes(note: int, on: bool, *, preset_regs: dict | None = None,
     if not on:
         return [(0, sh.SEC_VOICE, stm.A_GATE_OFF, 0)]
     regs = preset_regs or vf.VoiceFx.patch_regs()
-    events = [(0, "on", note)] + ([(1, "off", 45)] if held else [])
-    out = vf.KeyHost().writes(events, regs, first_from_reset=not held)
+    out = vf.KeyHost().writes([(0, "on", note)], regs, first_from_reset=True)
     writes = []
     for f, op, *args in out:
         if op == "INC":
@@ -750,6 +754,8 @@ def note_writes(note: int, on: bool, *, preset_regs: dict | None = None,
             writes.append((0, sh.SEC_VOICE, stm.A_TRACK, args[0]))
         elif op == "GATE":
             writes.append((0, sh.SEC_VOICE, stm.A_GATE_ON if args[0] else stm.A_GATE_OFF, 0))
+        else:
+            raise ValueError(f"unexpected KeyHost op {op!r}")
     return writes
 
 
@@ -1119,7 +1125,7 @@ class Bridge:
         if not quiet:
             for row in rows:
                 print(f"  send f{row.send_frame:<6} {row.kind:<7} "
-                      f"{row.packet.hex()} -> applies f{row.apply_frame}")
+                      f"{row.packet.hex()} -> applies {fmt_apply_frame(row.apply_frame, prefix='f')}")
         return rows
 
     def _drain_counted(self) -> None:
@@ -1137,6 +1143,24 @@ class Bridge:
         sounding (a gate-off that is not sent is a note that never ends)."""
         self.ser.write(pkt_write(*marker[1:5]))
         self.ser.flush()
+
+    @staticmethod
+    def _refuse_unreachable_hold(hold_frames: int, *, rtt_frames: int,
+                                 lead: int, baud: int,
+                                 anchor_frame: int) -> None:
+        """Plan the gate-off alone against the REAL anchor (so an
+        anchor-dependent guard would show here, not be hidden); a due plan()
+        calls inside the wrap guard becomes Refused (exit 2), not a
+        ValueError traceback."""
+        probe = [("event", max(1, int(hold_frames) - rtt_frames), 0, 0, 0, 0)]
+        try:
+            plan_shifted(probe, baud=baud, start_frame=lead,
+                         anchor_frame=anchor_frame)
+        except ValueError as exc:
+            raise Refused(f"hold_frames {hold_frames} cannot be delivered as "
+                          f"one scheduled note-off: {exc}. The device reasons "
+                          f"about dues within +-{WRAP_HALF} frames; use a "
+                          f"shorter hold") from None
 
     def _run_with_hold(self, commands: list, *, baud: int, quiet: bool,
                        hold_frames: int) -> list:
@@ -1174,9 +1198,6 @@ class Bridge:
             raise Refused(f"hold_frames {hold} is shorter than the {hmin}-frame minimum "
                           f"this link can deliver at {baud} baud: the gate-off packet "
                           "cannot be accepted before its own due (hold_min_frames)")
-        if hold > HOLD_MAX_FRAMES:
-            raise Refused(f"hold_frames {hold} exceeds {HOLD_MAX_FRAMES}: the gate-off "
-                          "due would leave the 16-bit wrap window")
         mi = next(i for i, c in enumerate(commands) if c[0] == "gate-off")
         live_cmds, marker, rest = commands[:mi], commands[mi], commands[mi + 1:]
         gates = [i for i, c in enumerate(live_cmds)
@@ -1191,6 +1212,15 @@ class Bridge:
         self.origin = origin = anchor.frame
         round_trip = self.status_round_trip_s or 0.0
         self.lead_frames = lead = (MIN_LEAD_FRAMES + int(round_trip * SR) + 1)
+        # #458 first, in the wrap guard's own words: it only ever refuses a
+        # hold above HOLD_MAX_FRAMES, so the verdict set is the declared
+        # domain's and only the operator's wording changes
+        self._refuse_unreachable_hold(
+            hold, rtt_frames=int(round_trip * SR),
+            lead=MIN_LEAD_FRAMES + 1, baud=baud, anchor_frame=origin)
+        if hold > HOLD_MAX_FRAMES:
+            raise Refused(f"hold_frames {hold} exceeds {HOLD_MAX_FRAMES}: the gate-off "
+                          "due would leave the 16-bit wrap window; use a shorter hold")
         rows_live = plan(bracketed, baud=baud, start_frame=lead, anchor_frame=origin)
         verdict = preflight(rows_live, baud=baud)
         if verdict["verdict"] != "FEASIBLE":
@@ -1395,6 +1425,15 @@ class Bridge:
         self.origin = origin = anchor.frame
         round_trip = self.status_round_trip_s or 0.0
         self.lead_frames = lead = (MIN_LEAD_FRAMES + int(round_trip * SR) + 1)
+        # REFUSE an unreachable hold before the note-on leaves: a refusal
+        # after it would leave a gate sounding (issue #458). The wrap guard
+        # measures the due from its own acceptance frame, so this verdict is
+        # a function of the hold and the lead, not of the free-running
+        # counter's anchor -- re-anchoring and retrying cannot change it.
+        if hold_frames > 0:
+            self._refuse_unreachable_hold(
+                hold_frames, rtt_frames=int(round_trip * SR),
+                lead=MIN_LEAD_FRAMES + 1, baud=baud, anchor_frame=origin)
         mi = next(i for i, c in enumerate(commands) if c[0] == "gate-off")
         live_cmds, markers, rest = commands[:mi], commands[mi], commands[mi + 1:]
         rows_live = plan(live_cmds, baud=baud, start_frame=lead,
@@ -1457,10 +1496,15 @@ class Bridge:
             if not quiet:
                 for row in rows:
                     print(f"  send f{row.send_frame:<6} {row.kind:<7} "
-                          f"{row.packet.hex()} -> applies f{row.apply_frame}")
+                          f"{row.packet.hex()} -> applies {fmt_apply_frame(row.apply_frame, prefix='f')}")
             return rows
-        rows_ev = plan_shifted(ev_cmds, baud=baud, start_frame=lead2,
-                               anchor_frame=origin2)
+        try:
+            rows_ev = plan_shifted(ev_cmds, baud=baud, start_frame=lead2,
+                                   anchor_frame=origin2)
+        except ValueError as exc:
+            # backstop: the gate is already on, so say so
+            raise Refused(f"the gate-off cannot be planned ({exc}); the "
+                          "note-on was already sent -- run `abort`") from None
         rows = rows_live + rows_ev
         verdict = preflight(rows, baud=baud)
         if verdict["verdict"] != "FEASIBLE":
@@ -1470,7 +1514,7 @@ class Bridge:
         if not quiet:
             for row in rows:
                 print(f"  send f{row.send_frame:<6} {row.kind:<7} "
-                      f"{row.packet.hex()} -> applies f{row.apply_frame}")
+                      f"{row.packet.hex()} -> applies {fmt_apply_frame(row.apply_frame, prefix='f')}")
         return rows
 
     # ---- rolling scheduling --------------------------------------------------
@@ -1545,6 +1589,8 @@ class Bridge:
         d = (anchor.frame - ref) & 0xFFFF
         origin0 = ref + (d if d < 0x8000 else d - 0x10000)
         prev16, progress = anchor.frame, 0
+        t_prev = self.clock.monotonic()   # host time of the previous anchor
+        origin_prev = None
 
         def unwrap(frame16: int) -> int:
             nonlocal prev16, progress
@@ -1560,15 +1606,28 @@ class Bridge:
         while i < len(ev_abs):
             anchor = self.status()
             before = progress
+            t_now = self.clock.monotonic()
+            interval_s = t_now - t_prev
+            t_prev = t_now
+            interval_frames = interval_s * SR
+            # the modulo step cannot show a whole revolution (#459, #474
+            # pattern): REFUSE rather than unwrap an interval it can alias
+            if "ROLL_NO_UNWRAP" not in INJECT_BUGS \
+                    and interval_frames >= 0x10000:
+                raise Refused(
+                    f"host latency: {interval_s * 1000:.0f} ms between anchors "
+                    f"({interval_frames:.0f} frames) reaches the 16-bit "
+                    "counter's one-revolution aliasing bound (0x10000 frames, "
+                    "1.365 s at 48 kHz); the unwrap cannot tell it from a "
+                    "short or zero step -- refusing to re-time the phrase. "
+                    "This is the host or USB link, not the device")
             origin = unwrap(anchor.frame)
             if self.boots_seen != boots0:
                 raise Refused("the device reset mid-phrase (BOOT on the wire): "
                               "its queue and patch are gone -- refusing to "
                               "continue a phrase with a hole in it")
             if all_rows and progress <= before:
-                raise Refused("the device's frame counter did not advance "
-                              f"(STATUS f{anchor.frame}); the phrase's dues "
-                              "will die -- refusing to re-time the phrase")
+                raise Refused(self._no_advance_verdict(anchor, interval_s))
             # every event sent and due after this anchor must still be
             # queued: fewer means the device lost them (a reset clears the
             # queue by construction) and the music has a hole the host
@@ -1586,9 +1645,12 @@ class Bridge:
             lead = MIN_LEAD_FRAMES + int((self.status_round_trip_s or 0.0) * SR) + 1
             try:
                 batch, wait = rolling_batch(ev_abs, i, origin, lead, baud,
-                                            inflight=sent_dues[-EVENT_QUEUE_DEPTH:])
+                                            inflight=sent_dues[-EVENT_QUEUE_DEPTH:],
+                                            prev_origin=origin_prev,
+                                            anchor_interval_s=interval_s)
             except ValueError as exc:
                 raise Refused(f"{exc} -- refusing to re-time the phrase") from None
+            origin_prev = origin
             if not batch:
                 # wait on the DEVICE for the frame the cut named, in steps
                 # inside the +-32768 window the 16-bit compare can answer
@@ -1620,6 +1682,44 @@ class Bridge:
         self.wait_until(all_rows[-1].due + 64)
         return all_rows
 
+    # the 16-bit step the unwrap can read as forward progress is < 0x8000
+    # frames; the roller plans its waits ROLLING_HORIZON_FRAMES below that,
+    # so a host interval within this margin of the horizon is where a step
+    # may already have crossed it
+    UNWRAP_AMBIGUOUS_FRAMES = WRAP_HALF - ROLLING_HORIZON_FRAMES
+
+    def _no_advance_verdict(self, anchor: DevicePacket, interval_s: float) -> str:
+        """Why did the unwrapped counter not move between two anchors? A
+        stopped device and a host that stalled past the unwrap horizon
+        (0x8000 frames, 0.683 s) look identical to the modulo step: both
+        read as 'no forward progress'. The HOST clock between the two reads
+        separates them where it can; where it cannot, a second STATUS gives
+        the direction, and the verdict names the evidence it used (#459)."""
+        frames = interval_s * SR
+        ms = interval_s * 1000
+        tail = "the phrase's dues will die -- refusing to re-time the phrase"
+        if frames < WRAP_HALF - self.UNWRAP_AMBIGUOUS_FRAMES:
+            return ("the device's frame counter did not advance "
+                    f"(STATUS f{anchor.frame}; {ms:.0f} ms since the previous "
+                    f"anchor, inside the 0.683 s unwrap horizon, so the "
+                    f"host's own delay cannot explain it); {tail}")
+        # the host interval is long enough to have crossed the horizon:
+        # ask the device again to learn which way the counter is moving
+        again = self.status()
+        moved = (again.frame - anchor.frame) & 0xFFFF
+        if 0 < moved < WRAP_HALF:
+            return (f"host latency: {ms:.0f} ms between anchors "
+                    f"({frames:.0f} frames) exceeds the 16-bit unwrap horizon "
+                    "(0.683 s), so the step read as backwards. A second STATUS "
+                    f"read f{anchor.frame} -> f{again.frame} and the counter "
+                    f"advanced {moved} frames: the device clock is running; "
+                    f"{tail}")
+        return ("the device's frame counter did not advance "
+                f"(STATUS f{anchor.frame}); the interval since the previous "
+                f"anchor ({ms:.0f} ms) was long enough to hide a stall, so a "
+                f"second STATUS was read: f{again.frame}, no forward motion "
+                f"-- the counter is stopped; {tail}")
+
     @staticmethod
     def _reached(frame: int, target: int) -> bool:
         """Wrap-safe 'has the 16-bit frame counter reached target': true iff
@@ -1642,6 +1742,11 @@ class Bridge:
         return last
 
 
+def fmt_apply_frame(apply_frame: int, *, prefix: str = "") -> str:
+    """`-` for a row with no apply frame (status/abort keep the -1 default)."""
+    return f"{prefix}{apply_frame}" if apply_frame >= 0 else "-"
+
+
 def render_plan(plan_rows: list, *, anchor_frame: int = 0) -> str:
     lines = [f"{'#':>3} {'send@frame':>10} {'accept':>7} {'due':>7} {'applies':>8}  bytes",
              f"{'':>3} {'contract: device time, not host sleeps':>48}"]
@@ -1649,7 +1754,7 @@ def render_plan(plan_rows: list, *, anchor_frame: int = 0) -> str:
         due = f"{row.due}" if row.due >= 0 else "-"
         accept = f"{row.accept_frame}" if row.accept_frame >= 0 else "-"
         lines.append(f"{row.index:>3} {row.send_frame:>10} {accept:>7} {due:>7} "
-                     f"{row.apply_frame:>8}  {row.packet.hex()}")
+                     f"{fmt_apply_frame(row.apply_frame):>8}  {row.packet.hex()}")
     return "\n".join(lines)
 
 
@@ -1814,14 +1919,14 @@ def preflight(rows: list, *, baud: int = DEFAULT_BAUD,
     The host never relies on the device dropping packets and never silently
     re-times a fixture to fit the wire."""
     cyc = byte_cycles(baud)
-    packet_frames = {8: 8 * cyc / CYC_PER_FRAME, 10: 10 * cyc / CYC_PER_FRAME}
+    frames_per_event_packet = budget(baud)["frames_per_event_packet"]
     ev_rows = [r for r in rows if r.kind == "event"]
     total_bytes = sum(len(r.packet) for r in rows)
     report = {
         "verdict": "FEASIBLE", "baud": baud, "packets": len(rows),
         "events": len(ev_rows), "bytes": total_bytes,
         "event_queue": event_queue, "watermark": watermark,
-        "frames_per_event_packet": round(packet_frames[10], 1),
+        "frames_per_event_packet": round(frames_per_event_packet, 1),
     }
     if not ev_rows:
         report["reason"] = "no scheduled events: nothing can queue"
@@ -1895,7 +2000,7 @@ def preflight(rows: list, *, baud: int = DEFAULT_BAUD,
         f"event packet {i} cannot be delivered in time: earliest acceptance "
         f"frame {first_miss['accept']} is at or after its due "
         f"{first_miss['due']}. The wire carries one 10-byte event packet per "
-        f"{packet_frames[10]:.1f} frames at {baud} baud but this fixture "
+        f"{frames_per_event_packet:.1f} frames at {baud} baud but this fixture "
         f"schedules one every {avg_gap:.1f} frames; the queue's peak demand "
         f"is {peak} against a depth of {event_queue} (first excess at packet "
         f"index {first_excess}). The fixture cannot preload and flow control "
@@ -1930,7 +2035,9 @@ def event_packet_frames_min(baud: int = DEFAULT_BAUD) -> int:
 
 
 def rolling_batch(ev_abs: list, i: int, origin: int, lead: int,
-                  baud: int = DEFAULT_BAUD, inflight: list = ()) -> tuple:
+                  baud: int = DEFAULT_BAUD, inflight: list = (), *,
+                  prev_origin: int = None, anchor_interval_s: float = None
+                  ) -> tuple:
     """The window cut, shared by the live roller and the virtual planner.
 
     From event `i`, take the events deliverable from a STATUS anchor named
@@ -1963,9 +2070,23 @@ def rolling_batch(ev_abs: list, i: int, origin: int, lead: int,
     for j, (due_abs, c) in enumerate(ev_abs[i:]):
         rel = due_abs - origin
         if rel <= 0:
+            # lateness (#459) vs a malformed schedule: a due that was still
+            # AHEAD of the previous anchor died while the host was between
+            # the two reads -- host/USB latency, not the device and not the
+            # schedule. A due already behind the previous anchor (or with no
+            # previous anchor) was never deliverable from where it started.
+            if (prev_origin is not None and anchor_interval_s is not None
+                    and due_abs > prev_origin):
+                raise ValueError(
+                    f"event due f{due_abs} is behind the anchor f{origin} by "
+                    f"{-rel} frames ({-rel * 1000 / SR:.1f} ms): its due died "
+                    "before the window could deliver it -- host/USB latency "
+                    f"({anchor_interval_s * 1000:.1f} ms between anchors), "
+                    "not a device fault and not a malformed schedule")
             raise ValueError(f"event due f{due_abs} is behind the anchor "
                              f"f{origin}: its due died before the window "
-                             "could deliver it")
+                             "could deliver it (the schedule itself is "
+                             "late for its anchor)")
         if rel > ROLLING_HORIZON_FRAMES:
             if not batch:
                 wait = due_abs - ROLLING_HORIZON_FRAMES
@@ -2130,17 +2251,19 @@ def write_capture(prefix: str, rows: list, *, origin: int,
 def budget(baud: int = DEFAULT_BAUD) -> dict:
     """The link's numbers, from the contract. Quoted wherever a schedule is."""
     cyc = byte_cycles(baud)
-    per_frame = CYC_PER_FRAME / cyc
+    frames_per_write_packet = 8 * cyc / CYC_PER_FRAME
+    frames_per_event_packet = 10 * cyc / CYC_PER_FRAME
+    event_packets_per_frame = 1 / frames_per_event_packet
     return {
         "baud": baud,
         "bytes_per_s": CLK_HZ / cyc,
-        "frames_per_write_packet": CYC_PER_FRAME / (8 * cyc),
-        "frames_per_event_packet": CYC_PER_FRAME / (10 * cyc),
-        "event_packets_per_frame": per_frame / 10,
+        "frames_per_write_packet": frames_per_write_packet,
+        "frames_per_event_packet": frames_per_event_packet,
+        "event_packets_per_frame": event_packets_per_frame,
         "write_slots_per_frame": WRITE_SLOTS,
         "event_queue": EVENT_QUEUE_DEPTH,
         "write_queue": WRITE_QUEUE_DEPTH,
-        "max_sustained_event_rate_per_kframe": per_frame / 10 * 1000,
+        "max_sustained_event_rate_per_kframe": event_packets_per_frame * 1000,
     }
 
 
@@ -2219,12 +2342,18 @@ def main(argv=None, *, bridge_factory=None) -> int:
         # every time, so the advertised first playback failed by construction.
         # The first phrase is `--fixture m5a` (bench-proven), never a default.
         fixture = a.fixture or "none"
-        if fixture == "m5a":
-            fx_events, _end = phrase_events(fixture, a.image)
-        elif fixture != "none":
-            # the fixture's own structure: its load() image as live setup,
-            # everything after it as scheduled events
-            fx_static, fx_events, _end = phrase_static_and_events(fixture, a.image)
+        if fixture != "none":
+            import drums_fx as dx
+            try:
+                if fixture == "m5a":
+                    fx_events, _end = phrase_events(fixture, a.image)
+                else:
+                    # the fixture's own structure: its load() image as live setup,
+                    # everything after it as scheduled events
+                    fx_static, fx_events, _end = phrase_static_and_events(fixture, a.image)
+            except (Refused, dx.KitRefused) as exc:
+                print(f"uart_host: REFUSED -- {exc}", file=sys.stderr)
+                return 2
     fixture_image = a.cmd in ("play", "run") and (a.fixture or "none") != "none"
     if fixture_image and a.preset and not a.engineering:
         # the fixture programs its own patch over the preset: the player
@@ -2268,20 +2397,15 @@ def main(argv=None, *, bridge_factory=None) -> int:
             commands.append(("gate-off", flag, sec, addr, data))
     for due, flag, sec, addr, data in fx_events:
         commands.append(("event", due, flag, sec, addr, data))
-    if a.cmd == "status":
-        bridge = open_bridge(a.port, a.baud)
-        print(bridge.status().describe())
-        return 0
-    if a.cmd == "abort":
-        bridge = open_bridge(a.port, a.baud)
-        bridge.send([Placed(0, "abort", pkt_abort(), 0, 0)])
-        print("sent abort (queued events discarded)")
-        return 0
+    if a.cmd in ("status", "abort"):
+        commands.append((a.cmd,))
     if not commands:
         ap.print_usage(); return 2
     played_note = (a.note if a.note is not None else 45) if (
         a.cmd == "note-on" or (a.cmd == "run" and a.note is not None)) else None
-    if a.engineering:
+    if a.cmd in ("status", "abort"):
+        pass  # management carries no musical patch to validate
+    elif a.engineering:
         print("uart_host: ENGINEERING -- release-domain validator skipped; this "
               "traffic is OUTSIDE the qualified player-facing domain", file=sys.stderr)
     else:
@@ -2330,7 +2454,7 @@ def main(argv=None, *, bridge_factory=None) -> int:
         print(render_plan(rows))
         print(f"contract: {b['write_slots_per_frame']} write slots/frame, "
               f"event queue {b['event_queue']}, write queue {b['write_queue']}, "
-              f"1 event packet per {1/b['frames_per_event_packet']:.1f} frames at this baud")
+              f"1 event packet per {b['frames_per_event_packet']:.1f} frames at this baud")
         print(f"preflight: {verdict['verdict']} ({verdict.get('mode', 'none')}) -- "
               f"{verdict['reason']}")
         if verdict["verdict"] != "FEASIBLE":
@@ -2342,6 +2466,15 @@ def main(argv=None, *, bridge_factory=None) -> int:
         print("uart_host: REFUSED -- no --port given (or UART_BRIDGE_PORT); "
               "use --dry-run for the schedule without hardware", file=sys.stderr)
         return 2
+    if a.cmd == "status":
+        bridge = open_bridge(a.port, a.baud)
+        print(bridge.status().describe())
+        return 0
+    if a.cmd == "abort":
+        bridge = open_bridge(a.port, a.baud)
+        bridge.send([Placed(0, "abort", pkt_abort(), 0, 0)])
+        print("sent abort (queued events discarded)")
+        return 0
     try:
         bridge = open_bridge(a.port, a.baud)
         # only a command that establishes R1's known state asserts it: a

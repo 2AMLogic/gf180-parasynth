@@ -77,6 +77,11 @@ and periodic, and no estimator can tell those apart; the probe refuses rather
 than picking one. A drift magnitude here therefore needs SECONDS of ONE
 oscillator held, which is a constraint on the stimulus, not a bug.
 
+`across_note_drift` compares windows, not audio, and asserts what the reports
+can support (#1407): every window DECLARES the same `f0_nominal` and the same
+`sr`, else F0_NOMINAL_MISMATCH or SAMPLE_RATE_MISMATCH. Whether they came from
+one render is in no report and stays with the caller.
+
 WHAT SEPARATES DRIFT FROM BEATING, in one sentence
 --------------------------------------------------
 Beating modulates the fundamental's AMPLITUDE and its apparent FREQUENCY
@@ -91,8 +96,10 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import numbers
 import os
 import sys
+from fractions import Fraction
 
 import numpy as np
 
@@ -100,6 +107,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from tom_pitch_probe import bandpass, crossings, read_wav, spectral_f0  # noqa: E402
+import pathlib  # noqa: E402
+_REFUSAL_TOOLS = str(pathlib.Path(__file__).resolve().parents[1] / "tools")
+if _REFUSAL_TOOLS not in sys.path:
+    sys.path.append(_REFUSAL_TOOLS)
+import refusal  # noqa: E402
 
 # ---- the apparatus's constants ---------------------------------------------
 MIN_PERIODS = 24           # clean periods needed before anything is reported
@@ -152,7 +164,7 @@ CENTS_PER_OCT = 1200.0
 REFUSED, STABLE, PERIODIC, DRIFTING = "REFUSED", "STABLE", "PERIODIC", "DRIFTING"
 
 
-class Refusal(Exception):
+class Refusal(refusal.Refused, Exception):
     """A precondition of the measurement is unmet. Carries the code so the
     caller can tell WHICH precondition, and never a number."""
 
@@ -498,28 +510,144 @@ def drift_report(x: np.ndarray, sr: int, f0_nominal: float, *,
         return out
 
 
+# ---- what windows must DECLARE alike before they are compared ---------------
+COMPARISON_FIELDS = ("f0_nominal", "sr")
+COMPARISON_MISMATCH = {"f0_nominal": "F0_NOMINAL_MISMATCH",
+                       "sr": "SAMPLE_RATE_MISMATCH"}
+
+
+def _declaration_value(value) -> numbers.Real | None:
+    """A finite positive declaration, comparable without NumPy scalar promotion."""
+    # Both bool and NumPy durations are registered as real numbers.
+    if not isinstance(value, numbers.Real) or isinstance(value, (bool, np.timedelta64)):
+        return None
+    if not 0 < value < math.inf:
+        return None
+    if isinstance(value, np.integer):
+        return int(value)
+    if isinstance(value, np.floating):
+        # This preserves the stored value even when it is wider than a Python float.
+        return Fraction(*value.as_integer_ratio())
+    return value
+
+
+def _declaration_text(value) -> str:
+    try:
+        return repr(value)
+    except ValueError:
+        # Python limits decimal conversion of large integers, including in repr().
+        return f"<{type(value).__name__}>"
+
+
+def _incomparable(ok: list) -> tuple[str, int, str] | None:
+    """(field, window, detail) naming why the usable windows `ok` cannot be
+    compared, or None when they can. `ok` holds at least one window.
+
+    Every window is asked to DECLARE each field before any two are compared,
+    so matching missing values are not agreement. The offending window of a
+    mismatch is the first one that disagrees with the first."""
+    for field in COMPARISON_FIELDS:
+        values = []
+        for i, r in enumerate(ok):
+            declared = r.get(field)
+            value = _declaration_value(declared)
+            if value is None:
+                return (field, i,
+                        f"window {i} of {len(ok)} ({r.get('label', '')}) "
+                        f"declares {field} {_declaration_text(declared)}, "
+                        f"which is not a finite positive number")
+            values.append(value)
+        for i, value in enumerate(values):
+            if value != values[0]:
+                r = ok[i]
+                first = ok[0]
+                return (field, i,
+                        f"window {i} of {len(ok)} ({r.get('label', '')}) "
+                        f"declares {field} {_declaration_text(r[field])}; window 0 "
+                        f"({first.get('label', '')}) declares {_declaration_text(first[field])}")
+    return None
+
+
 # ---- a pair of notes of the SAME pitch, far apart in one render -------------
+def _finite(value) -> bool:
+    try:
+        return math.isfinite(value)
+    except TypeError:
+        return False
+
+
+def _unusable(r: dict) -> tuple[str, str] | None:
+    """(code, detail) naming why one window cannot enter an across-note
+    comparison, or None when it can."""
+    v = r.get("verdict")
+    if v == REFUSED:
+        code = r.get("refusal") or "UNUSABLE_WINDOW"
+        return code, f"{code}: {r.get('refusal_detail', '')}"
+    if v not in (STABLE, PERIODIC, DRIFTING):
+        return "UNUSABLE_WINDOW", f"no reported verdict (got {v!r})"
+    pitch = r.get("f0_measured_hz")
+    if not _finite(pitch) or pitch <= 0:
+        return ("UNUSABLE_WINDOW",
+                f"f0_measured_hz {pitch!r} is not a finite positive pitch")
+    floor = r.get("floor_cents")
+    if not _finite(floor) or floor < 0:
+        return ("UNUSABLE_WINDOW",
+                f"floor_cents {floor!r} is not a finite non-negative floor")
+    return None
+
+
 def across_note_drift(reports: list) -> dict:
-    """Drift between two instances of the same note in one continuous render.
+    """Drift between two or more instances of the same note in one continuous
+    render.
 
     This is the measurement a short note still supports: two takes of the same
     pitch seconds apart in the same render differ in f0 by exactly the drift
     accumulated between them, and the floor is each window's own f0 precision
-    rather than its trajectory scatter. Refuses unless every input reported an
-    f0 (a REFUSED window has none)."""
-    ok = [r for r in reports if "f0_measured_hz" in r]
-    if len(ok) < 2:
-        return {"verdict": REFUSED, "refusal": "TOO_FEW_WINDOWS",
-                "refusal_detail": f"{len(ok)} windows carried an f0"}
-    fs = [r["f0_measured_hz"] for r in ok]
-    ref = fs[0]
-    dev = [float(cents(f, ref)) for f in fs]
-    floor = max(r.get("floor_cents", 0.0) for r in ok)
+    rather than its trajectory scatter.
+
+    Refuses unless EVERY requested window carries a reported verdict, a finite
+    pitch and a measured floor (#1405). A window's qualification is its own
+    `verdict`, never the presence of a field: `drift_report` writes
+    `f0_measured_hz` and `floor_cents` before its late refusals, so a window
+    it REFUSED for holding a mix still carries both, and its "pitch" is a
+    median over two oscillators. A refusal names the first unusable window by
+    index and carries that window's own code, and no magnitude.
+
+    Every window must also DECLARE the same nominal pitch (`f0_nominal`) and
+    the same sample rate (`sr`), compared directly (#1407): two different
+    notes, each stable at its own pitch, or one note at two rates, are not two
+    instances of one note, and the distance between them is not drift. Measured
+    pitch stays free to differ -- that is the measurement. A window that
+    declares no finite positive value for either field refuses the same way.
+
+    That the windows come from ONE render is in none of the reports and is the
+    caller's to establish. Nothing here can tell one render from two."""
+    reports = list(reports)
+    labels = [r.get("label", "") for r in reports]
+    refused = {"verdict": REFUSED, "n_windows": len(reports), "labels": labels}
+    if len(reports) < 2:
+        return dict(refused, refusal="TOO_FEW_WINDOWS",
+                    refusal_detail=f"{len(reports)} windows requested; "
+                                   f"two are needed")
+    for i, r in enumerate(reports):
+        why = _unusable(r)
+        if why:
+            return dict(refused, refusal=why[0], unusable_window=i,
+                        refusal_detail=f"window {i} of {len(reports)} "
+                                       f"({labels[i]}) is unusable: {why[1]}")
+    why = _incomparable(reports)
+    if why:
+        field, i, detail = why
+        return dict(refused, refusal=COMPARISON_MISMATCH[field],
+                    field=field, offending_window=i, refusal_detail=detail)
+    dev = [float(cents(r["f0_measured_hz"], reports[0]["f0_measured_hz"]))
+           for r in reports]
+    floor = max(r["floor_cents"] for r in reports)
     span = max(dev) - min(dev)
     return {"verdict": DRIFTING if span > SNR_SIGMA * floor else STABLE,
-            "n_windows": len(ok), "cents_vs_first": dev,
+            "n_windows": len(reports), "cents_vs_first": dev,
             "span_cents": span, "floor_cents": floor,
-            "labels": [r.get("label", "") for r in ok]}
+            "labels": labels}
 
 
 # ---- generators used by the controls, and reusable as stimuli ---------------

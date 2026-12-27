@@ -11,6 +11,20 @@ wide-open reference), about twenty minutes of iverilog. The CHEAP control is
 which compares the streams without scoring a case; `make controls` runs that
 one.
 
+WHERE THE CURVE GOES (#1412). The record and the response curve it names are
+written to one decision: on the board the curve stays at the published
+`build/scorecard/<case>-ours-response-rtl.json`; with any other `--results` it
+goes beside the record, and the record states where. Until that, the writer
+took a suffix and chose the directory itself, so an injected control's curve
+replaced the clean board curve whatever `--results` said, and both records
+named the same file.
+
+A CLEAN run is the one those refusals cannot cover (#1430): with nothing
+injected, `--results build/scorecard` -- or any alias of it, or of the board's
+own curve -- would put this run's curve on the published path. That
+destination is refused before anything runs, with the case, the destination
+and the published curve on stderr.
+
 WHY THIS EXISTS. #94 asked for four `integrated-rtl` anchors -- one drum, one
 mono, one filter, one ensemble -- because every scorecard case said
 `fixed-model`, so nothing on the board had been measured on the instrument that
@@ -53,6 +67,7 @@ for _p in (ROOT / "model", ROOT / "tools", ROOT / "tools" / "probes"):
         sys.path.insert(0, str(_p))
 
 import f1_rtl_filter_path as rtlpath   # noqa: E402
+import refusal                         # noqa: E402
 import run_case as rc                  # noqa: E402
 import scorecard                       # noqa: E402
 
@@ -111,9 +126,12 @@ def main(argv=None) -> int:
     ap.add_argument("--case", choices=CASES, default="F1A")
     ap.add_argument("--inject", choices=rtlpath.INJECTS, default=None,
                     help="compile a defect into the RTL. A control, never evidence: it "
-                         "refuses to write into the board's results.")
+                         "refuses to write into the board's results, or into the "
+                         "directory the board's response curves live in.")
     ap.add_argument("--results", default=None,
-                    help=f"where the record goes (default {rc.RESULTS.relative_to(ROOT)})")
+                    help=f"where the record goes (default {rc.stated_path(rc.RESULTS)}); "
+                         "off the board, the response curve goes beside it. A directory "
+                         "whose curve would be the board's own is refused")
     ap.add_argument("--no-audio", action="store_true",
                     help="do not write the response-curve artefact")
     ap.add_argument("--allow-stale", action="store_true",
@@ -130,6 +148,24 @@ def main(argv=None) -> int:
         print("score_f1_rtl: REFUSED -- an injected control must not write into "
               "docs/scorecard/results; pass --results", file=sys.stderr)
         return 2
+    # The directory the board's curves live in is not a directory of the
+    # control's own either: its curve would be the clean board curve's path.
+    if a.inject and outdir.resolve() == rc.AUDIO_OUT.resolve():
+        print("score_f1_rtl: REFUSED -- an injected control must not write into "
+              f"{rc.stated_path(rc.AUDIO_OUT)}, where the board's response curves "
+              "live; pass another --results", file=sys.stderr)
+        return 2
+    # The clean run is the one those refusals cannot cover (#1430): with
+    # nothing injected, a --results that resolves to the board's own curve for
+    # this case -- `build/scorecard`, an alias of it, a link to the curve --
+    # would put this run's curve on the published path. Asked before the run,
+    # so the twenty minutes of iverilog are not spent first.
+    if not a.no_audio:
+        try:
+            rc.response_destination(outdir, a.case, "-rtl")
+        except rc.Refused as exc:
+            print(f"score_f1_rtl: REFUSED -- {exc}", file=sys.stderr)
+            return 2
 
     # The premise of the run, asserted before any of it runs (run_case.base_check).
     try:
@@ -160,13 +196,18 @@ def main(argv=None) -> int:
             return 2
 
     try:
+        # Asked only of a run that will write the curve: with --no-audio the
+        # published directory is an ordinary off-board one (#1430). A refusal
+        # from here on is a clean exit 2 and never a traceback.
+        response_dest = (None if a.no_audio
+                         else rc.response_destination(outdir, a.case, "-rtl"))
         path = rtlpath.RtlFilterChainPath(inject=a.inject, timeout_s=a.timeout_s)
         print(f"score_f1_rtl: {a.case} on {rtlpath.ENGINE} "
               f"({path.tools['iverilog']}); this runs two RTL curves")
         record = rc.run_filter_case(case, "", keep_audio=not a.no_audio,
-                                    engine_path=path, engine=rtlpath.ENGINE,
-                                    artifact_tag="-rtl")
-    except (rtlpath.Refused, rc.Refused) as exc:
+                                    engine_path=path,
+                                    response_dest=response_dest)
+    except refusal.Refused as exc:      # any module's refusal, by class (#1643)
         print(f"score_f1_rtl: REFUSED -- {exc}", file=sys.stderr)
         return 2
 
@@ -228,7 +269,8 @@ def main(argv=None) -> int:
     if on_board:
         rc.carry_rubric_history(case, dest, record)
     dest.write_text(json.dumps(record, indent=2, sort_keys=False) + "\n")
-    print(f"score_f1_rtl: wrote {dest.relative_to(ROOT) if dest.is_relative_to(ROOT) else dest}")
+    print(f"score_f1_rtl: wrote {rc.stated_path(dest)}")
+    print(f"score_f1_rtl: response curve {record['provenance']['artefacts']['ours']}")
     if a.inject:
         print("score_f1_rtl: this record is a CONTROL, not evidence")
     return 0 if verdict["state"] == scorecard.PASS else 1

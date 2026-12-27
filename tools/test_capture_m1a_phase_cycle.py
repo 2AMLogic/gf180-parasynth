@@ -4,6 +4,7 @@ Each apparatus failure this repository has already met is synthesised here and
 must REFUSE: demo clicks, a dropout, digital silence, a sub-audio octave, an
 isolated oscillator whose level moves. A clean held saw must pass. These run
 without the plugin."""
+import json
 import math
 
 import numpy as np
@@ -111,3 +112,124 @@ def test_slow_psi_cycle_swell_is_not_a_click_but_clicks_on_it_are():
     y[round(4.0 * SR):round(4.0 * SR) + 12] += .15 * np.random.default_rng(2).standard_normal(12)
     with pytest.raises(c.Refused, match="transient"):
         c.check_take(y, SR, ON, "full")
+
+
+# ---- a frozen manifest that cannot be read is REFUSED, not a traceback (#1604)
+def _capture(monkeypatch, tmp_path, capsys, manifest):
+    """`main()` over a frozen manifest under a scratch FROZEN dir.
+
+    The clean-tree precondition is answered, not exercised. The manifest and
+    the reader are real; the plugin is never reached, because the key check
+    refuses before anything is rendered."""
+    frozen, out = tmp_path / "frozen", tmp_path / "out"
+    frozen.mkdir()
+    (frozen / "manifest.json").write_text(json.dumps(manifest))
+    monkeypatch.setattr(c, "FROZEN", frozen)
+    monkeypatch.setattr(c, "OUT", out)
+    monkeypatch.setattr(c, "_git", lambda *args: "")
+    code = c.main()
+    return code, capsys.readouterr().out, out
+
+
+def _committed_manifest():
+    return json.loads((c.FROZEN / "manifest.json").read_text())
+
+
+def test_the_committed_frozen_manifest_carries_the_keys_the_capture_reads():
+    # the guard below must be satisfiable against the record that ships
+    assert {"sample_rate_hz", "block_size_samples", "identity"} <= set(_committed_manifest())
+
+
+@pytest.mark.parametrize("key", ["sample_rate_hz", "block_size_samples", "identity"])
+def test_a_frozen_manifest_missing_a_key_is_refused(monkeypatch, tmp_path, capsys, key):
+    manifest = {k: v for k, v in _committed_manifest().items() if k != key}
+    code, out, refused = _capture(monkeypatch, tmp_path, capsys, manifest)
+    assert code == 2 and "REFUSED" in out and f"'{key}'" in out
+    assert json.loads((refused / "refused.json").read_text())["state"] == "REFUSED"
+
+
+def test_an_empty_frozen_manifest_is_refused_naming_every_key(monkeypatch, tmp_path, capsys):
+    # #1604's own input: `KeyError: 'sample_rate_hz'`, exit 1, before the repair
+    code, out, _ = _capture(monkeypatch, tmp_path, capsys, {})
+    assert code == 2 and all(f"'{k}'" in out for k in ("sample_rate_hz", "block_size_samples", "identity"))
+
+
+def test_a_frozen_manifest_with_a_null_identity_is_refused(monkeypatch, tmp_path, capsys):
+    code, out, _ = _capture(monkeypatch, tmp_path, capsys, {**_committed_manifest(), "identity": None})
+    assert code == 2 and "'identity'" in out
+
+
+# ---------------------------------------------------------------------------
+# #1743: `click_report` detrended with `20*log10(max(lev, 1e-30) /
+# max(trend, 1e-30))`, so an exactly silent take read a residual of 0.0 dB in
+# every block -- "no click", with 0.0 as the number -- instead of refusing.
+# `check_take` refuses a silent take first, which is why no decision is known
+# to have come from it; `click_report` is public and did not.
+# ---------------------------------------------------------------------------
+def _held(x):
+    a, b = round((ON + c.SUSTAIN_FROM_S) * SR), round((ON + c.GATE_S) * SR)
+    return x[a:b]
+
+
+def test_click_report_refuses_silence_and_a_non_finite_sample():
+    """CONTROL (#1743), red on the pre-fix tree: `{'n_events': 0,
+    'max_residual_db': 0.0, ...}`. Where the trend is zero the detrended
+    residual is 0/0, and no number -- least of all 0.0 -- belongs there."""
+    with pytest.raises(c.Refused, match="silent"):
+        c.click_report(np.zeros(SR), SR, F36)
+    bad = np.zeros(SR)
+    bad[3] = np.nan
+    with pytest.raises(c.Refused, match="non-finite"):
+        c.click_report(bad, SR, F36)
+
+
+def test_click_report_still_answers_on_a_held_saw():
+    """Paired positive, measured on the pre-fix tree (origin/main @ 3309dd59,
+    2026-11-28): no events, worst residual 1e-4 dB."""
+    r = c.click_report(_held(saw(F36)), SR, F36)
+    assert r["n_events"] == 0
+    assert r["max_residual_db"] == pytest.approx(9.708e-05, abs=1e-4)
+
+
+def test_click_report_survives_a_block_of_exact_zero_under_a_live_trend():
+    """One side zero is NOT silence of the take: a 45 ms dropout makes a
+    block's level exactly zero while the detrended trend around it stays
+    positive, so that block's residual is -inf and the report is still a
+    report. `check_take` owns refusing the dropout (ZERO_RUN_S); this pins
+    that the detector neither crashes nor answers NaN on its way there."""
+    x = saw(F36)
+    x[round(5 * SR):round(5 * SR) + 2000] = 0.
+    r = c.click_report(_held(x), SR, F36)
+    assert math.isfinite(r["max_residual_db"]) and r["n_events"] >= 1
+    # the rule-8 adversary for "a minority of -inf blocks poisons median+MAD":
+    # a 5-block window with a positive median holds at most two silent blocks,
+    # so the threshold is finite here by construction, and is pinned as such.
+    assert math.isfinite(r["threshold_db"])
+
+
+def test_a_click_report_refusal_reaches_the_take_labelled_with_its_condition(monkeypatch):
+    """The caller: `check_take` prefixes every refusal with the condition, and
+    one raised inside `click_report` must arrive the same way -- an operator
+    reading `REFUSED:` has to know which take."""
+    def refuse(x, sr, f0):
+        raise c.Refused("the click detector's trend is zero")
+
+    monkeypatch.setattr(c, "click_report", refuse)
+    with pytest.raises(c.Refused, match=r"^osc1_open: the click detector's trend is zero"):
+        c.check_take(saw(F36), SR, ON, "osc1_open")
+
+
+def test_click_report_refuses_an_unusable_threshold_rather_than_counting_zero_events():
+    """CONTROL (#1743 review): block levels [p, 0, 0, p] have a positive
+    nearest-edge trend everywhere, so half the residuals are -inf, the median is
+    -inf and the MAD NaN. The head reported n_events=0 with threshold_db=nan; it
+    must refuse."""
+    x = np.zeros(5870)
+    x[[733, 5134]] = 1
+    with pytest.raises(c.Refused, match="threshold"):
+        c.click_report(x, 48000, c.F36)
+
+
+def test_click_report_refuses_a_record_with_no_complete_block():
+    with pytest.raises(c.Refused, match="too short"):
+        c.click_report(np.ones(10) * np.arange(10), 48000, c.F36)

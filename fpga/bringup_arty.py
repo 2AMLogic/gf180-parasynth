@@ -57,6 +57,10 @@ import re
 import subprocess
 import sys
 import time
+_REFUSAL_TOOLS = str(pathlib.Path(__file__).resolve().parents[1] / "tools")
+if _REFUSAL_TOOLS not in sys.path:
+    sys.path.append(_REFUSAL_TOOLS)
+import refusal  # noqa: E402
 
 SR = 48000.0                      # audio frames per second
 WRAP = 0x10000                    # the device's frame counter is 16-bit
@@ -64,7 +68,7 @@ HORIZON = 0x8000                  # past this, a 16-bit delta's sign is a guess
 MIN_SPAN_S = 1.0                  # below this the method cannot support a 1% gate
 
 
-class Refused(Exception):
+class Refused(refusal.Refused, Exception):
     """A precondition failed. Distinct from a failure of the thing measured."""
 
 
@@ -146,11 +150,11 @@ def frame_rate_hz(samples: list) -> tuple:
 
 
 def classify(rc: int, out: str) -> str:
-    """What a uart_host invocation actually did. `wrap-guard` is #458: a raw
-    ValueError whose occurrence depends on the free-running anchor, so a retry
-    at a fresh anchor is the documented workaround."""
-    if "inside the wrap guard" in out:
-        return "wrap-guard"
+    """What a uart_host invocation actually did. #458's fix moved the
+    unreachable-hold verdict ahead of the note-on and words it as a REFUSED
+    exit 2 whose REASON contains the old raw ValueError's "inside the wrap
+    guard" -- so that substring must not outrank the REFUSED verdict (#1075):
+    today's message carries it and the advice to shorten the hold."""
     if rc == 0 and "done;" in out:
         return "played"
     if "REFUSED" in out:
@@ -230,10 +234,21 @@ def require_port(serial: str, timeout_s: float = 30.0) -> str:
 # --------------------------------------------------------------------------
 # steps
 # --------------------------------------------------------------------------
+def run_child(command: list, *, timeout: float, cwd=None):
+    """subprocess.run for a child the bench waits on. One that has not finished
+    by its deadline has measured nothing -- whether the board configured, the
+    link answered or a note was delivered is unknown, not 'no' -- so it is
+    REFUSED (#1690): never a TimeoutExpired traceback, and never counted as a
+    note not delivered."""
+    try:
+        return subprocess.run(command, capture_output=True, text=True, timeout=timeout, cwd=cwd)
+    except subprocess.TimeoutExpired as exc:
+        raise Refused(f"{exc}; the bench did not complete, so nothing was measured") from exc
+
+
 def flash(bit: pathlib.Path, serial: str) -> None:
-    p = subprocess.run(["openFPGALoader", "-b", "arty_a7_100t",
-                        "--ftdi-serial", serial, str(bit)],
-                       capture_output=True, text=True, timeout=600)
+    p = run_child(["openFPGALoader", "-b", "arty_a7_100t",
+                   "--ftdi-serial", serial, str(bit)], timeout=600)
     out = p.stdout + p.stderr
     if p.returncode != 0:
         print(out.strip()[-500:])
@@ -250,9 +265,8 @@ def status_samples(repo: pathlib.Path, port: str, n: int = 25) -> list:
     samples = []
     for _ in range(n):
         t0 = time.time()
-        p = subprocess.run([sys.executable, "fpga/uart_host.py",
-                            "--port", port, "status"],
-                           capture_output=True, text=True, timeout=60, cwd=repo)
+        p = run_child([sys.executable, "fpga/uart_host.py",
+                       "--port", port, "status"], timeout=60, cwd=repo)
         t1 = time.time()
         m = re.search(r"STATUS frame (\d+)", p.stdout + p.stderr)
         if not m:
@@ -266,24 +280,23 @@ def status_samples(repo: pathlib.Path, port: str, n: int = 25) -> list:
 
 
 def play_note(repo: pathlib.Path, port: str, image: str, note: int,
-              hold: int, tries: int = 10) -> bool:
-    """One held note, retrying past #458's anchor-dependent wrap guard."""
-    for t in range(1, tries + 1):
-        p = subprocess.run([sys.executable, "fpga/uart_host.py", "--port", port,
-                            "--image", image, "run", "--note", str(note),
-                            "--hold-frames", str(hold)],
-                           capture_output=True, text=True, timeout=180, cwd=repo)
-        out = p.stdout + p.stderr
-        verdict = classify(p.returncode, out)
-        if verdict == "played":
-            print(f"  note {note}: played (try {t})")
-            return True
-        if verdict == "wrap-guard":
-            continue
-        why = [l for l in out.splitlines() if "REFUSED" in l]
-        print(f"  note {note}: {verdict}  {why[0][:120] if why else ''}")
-        return False
-    print(f"  note {note}: never cleared the wrap guard in {tries} tries (#458)")
+              hold: int) -> bool:
+    """One held note, one host invocation. The host refuses an unreachable
+    hold BEFORE the note-on leaves, and that verdict is a function of the
+    hold and the lead, not of the free-running counter's anchor (#458's
+    fix) -- so a retry at a fresh anchor cannot change it and would only
+    bury the host's advice under ten invocations (#1075). Print the whole
+    refusal line: it carries the operator's instruction."""
+    p = run_child([sys.executable, "fpga/uart_host.py", "--port", port,
+                   "--image", image, "run", "--note", str(note),
+                   "--hold-frames", str(hold)], timeout=180, cwd=repo)
+    out = p.stdout + p.stderr
+    verdict = classify(p.returncode, out)
+    if verdict == "played":
+        print(f"  note {note}: played")
+        return True
+    why = [l for l in out.splitlines() if "REFUSED" in l]
+    print(f"  note {note}: {verdict}  {why[0] if why else ''}")
     return False
 
 
@@ -335,7 +348,11 @@ def main(argv=None) -> int:
     notes = [int(x) for x in a.notes.split(",") if x.strip()]
     print(f"playing {len(notes)} notes, {a.hold_frames / SR:.2f}s each, "
           f"--image {a.image}")
-    ok = sum(play_note(a.repo, port, a.image, n, a.hold_frames) for n in notes)
+    try:
+        ok = sum(play_note(a.repo, port, a.image, n, a.hold_frames) for n in notes)
+    except Refused as exc:
+        print(f"REFUSED -- {exc}")
+        return 2
     print(f"--- {ok}/{len(notes)} notes delivered ---")
     print("NOTE: delivery is not audibility. The DAC's XSMT must be high and "
           "FMT low (#460); nothing here can see past the FPGA pins.")

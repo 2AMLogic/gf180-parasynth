@@ -13,7 +13,7 @@ working tree.  It is validated by EXACT REPRODUCTION of the two reference
 numbers those results published (`--check`), which is the only way to know the
 definition matches:
 
-    x        = wavfile.read(...) -> mono mean -> / 32768.0
+    x        = wavfile.read(...) -> int16 or REFUSED (#817, #1861) -> mono mean -> / 32768.0
     prepare  = pk = max|x| ; i = first index with |x| > 0.02*pk ;
                lead = max(0, i - 1 ms) ; if lead >= 5 ms: subtract mean(x[:lead])
                y = x[lead:] ; y /= max|y|
@@ -54,10 +54,15 @@ from scipy.signal import resample_poly
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "model"))
+sys.path.insert(0, str(ROOT / "tools"))
 
 import audio_measure as am           # noqa: E402
 import drum_verify as dv             # noqa: E402
+import exit_contract                 # noqa: E402
 import measure_harness as mh         # noqa: E402
+import preparation_contract as pc    # noqa: E402
+import refusal                       # noqa: E402
+import run_case as rc                # noqa: E402
 
 BAND, SPLIT_HZ = dv.BAND, dv.SPLIT_HZ
 TOL_DB = 3.0
@@ -70,6 +75,7 @@ PUBLISHED = {
     "HC": dict(ref_file="hc8/HC50.WAV", ref_value=-31.2884, ours_value=-34.4438,
                worst=1.05),
 }
+PUBLISHED_TAKES = tuple(anchor["ref_file"] for anchor in PUBLISHED.values())
 
 #: Fischer's TUNING knob position for each file.  His README: the knob has
 #: "11 uniformly spaced position marks … I consider these 11 marks to be 0
@@ -80,28 +86,66 @@ PUBLISHED = {
 FISCHER_TUNING = {"00": 0.0, "25": 2.5, "50": 5.0, "75": 7.5, "10": 10.0}
 
 
+class InventoryRefused(Exception):
+    """An expected reference take is absent or is not a regular file.
+
+    The corpus readers used to skip such takes (`exists()` + `continue`), so a
+    partial corpus produced a complete-looking row set and a narrower spread
+    with nothing recording the loss (#1309): dropping hc8/HC10.WAV alone moves
+    the HC range from 7.27 dB to 1.54 dB while both anchors are still present."""
+
+    def __init__(self, missing: list[str]):
+        self.missing = list(missing)
+        super().__init__("expected reference takes absent or not files: "
+                         + ", ".join(self.missing))
+
+
+class Refused(refusal.Refused, ValueError):
+    """A WAV this study cannot read: absent, not RIFF, or not 16-bit PCM
+    (#1861). Also a `ValueError`, which the width refusal it carries was
+    before: `measure_harness._DATA_ERRORS` classes a reference it cannot
+    read as `unreadable` by that type, and `tools/test_wav_reader_refusal.py`
+    reads it as one."""
+
+
+def expected_takes(voices=("LC", "MC", "HC")) -> list[str]:
+    """Relative paths of every take the full study requires: each requested
+    voice at each of the five FISCHER_TUNING positions, in sorted filename order
+    (the order the readers' directory globs produced before #1309, which the
+    report's row order and the equivalence probe depend on)."""
+    return [f"{v.lower()}8/{v}{k}.WAV" for v in voices
+            for k in sorted(FISCHER_TUNING)]
+
+
+def missing_takes(refdir: pathlib.Path, rels) -> list[str]:
+    """Every relative path in `rels` that is not a regular file (a directory
+    at a WAV path does not count as present)."""
+    return [r for r in rels if not (refdir / r).is_file()]
+
+
+def require_takes(refdir: pathlib.Path, rels) -> None:
+    gone = missing_takes(refdir, rels)
+    if gone:
+        raise InventoryRefused(gone)
+
+
 # --------------------------------------------------------------------------
 # The definition
 # --------------------------------------------------------------------------
-def prepare(x, sr: int) -> np.ndarray:
-    """Verbatim from run_case.prepare."""
-    x = np.asarray(x, dtype=np.float64)
-    if am.is_silent(x):
-        return x
-    pk = float(np.abs(x).max())
-    i = int(np.argmax(np.abs(x) > 0.02 * pk))
-    lead = max(0, i - int(1e-3 * sr))
-    if lead >= int(5e-3 * sr):
-        x = x - float(x[:lead].mean())
-    y = x[lead:]
-    p = float(np.abs(y).max())
-    return y / p if p > 0 else y
+# `run_case.prepare` / `run_case.window`, not private copies. This file's copy
+# was "verbatim" until #132 changed the original and kept the #101 lead clamp
+# (#636); a copy cannot be verbatim for longer than the original stays put.
+prepare = rc.prepare
+window = rc.window
 
 
-def window(y, sr: int, t0: float, t1):
-    a = int(t0 * sr)
-    b = len(y) if t1 is None else min(len(y), int(t1 * sr))
-    return y[a:b]
+def check_pair(ref_x, ref_sr: int, ours_x, ours_sr: int, voice: str, name: str) -> None:
+    """REFUSE, naming every violating field, unless the reference and our render
+    are prepared into the same apparatus state. Run before any metric of a pair."""
+    side_r = f"the reference recording {name}"
+    side_o = f"our {voice} render"
+    pc.check_prepared_pair(pc.Side(side_r, prepare(ref_x, ref_sr, side=side_r), ref_sr),
+                           pc.Side(side_o, prepare(ours_x, ours_sr, side=side_o), ours_sr))
 
 
 def band_ratio_db(x, sr: int, split_hz: float, lo: float, hi: float,
@@ -128,7 +172,17 @@ def body_spectrum(x, sr: int, voice: str):
 
 
 def read_wav(path: pathlib.Path):
-    sr, x = wavfile.read(str(path))
+    """16-bit PCM WAV to float full scale, `(x, sr)`; REFUSES any other
+    sample width (#817): `/32768` is only the 16-bit divisor, and a 24-bit
+    file (scipy returns left-justified int32) would read 96 dB hot with
+    nothing raised. REFUSES too a path that is not a readable WAV file
+    (#1861): absent, a directory, a git-lfs pointer, 0 bytes."""
+    try:
+        sr, x = wavfile.read(str(path))
+    except (OSError, ValueError) as exc:
+        raise Refused(f"{path}: unreadable WAV ({exc})") from exc
+    if x.dtype != np.int16:
+        raise Refused(f"{path}: {x.dtype} samples, expected 16-bit PCM (int16)")
     x = np.asarray(x, dtype=np.float64)
     if x.ndim > 1:
         x = x.mean(axis=1)
@@ -181,13 +235,10 @@ def validate_reproduction(refdir: pathlib.Path) -> list[dict]:
     """Does this implementation reproduce the numbers D04A/D08A published for
     the SAME files?  If not, it is measuring something else and every number
     below is about a different quantity."""
+    require_takes(refdir, PUBLISHED_TAKES)
     out = []
     for voice, p in PUBLISHED.items():
         path = refdir / p["ref_file"]
-        if not path.exists():
-            out.append(dict(voice=voice, file=p["ref_file"], status="REFUSED",
-                            why="reference file not on this host"))
-            continue
         x, sr = read_wav(path)
         got, why = body_spectrum(x, sr, voice)
         out.append(dict(voice=voice, file=p["ref_file"],
@@ -223,8 +274,9 @@ def floor_for_these_signals(refdir: pathlib.Path) -> list[dict]:
     and what each one does to a conga recording, is conga-specific.
     """
     def signals():
-        files = [("LC", f) for f in sorted((refdir / "lc8").glob("LC*.WAV"))]
-        files += [("HC", f) for f in sorted((refdir / "hc8").glob("HC*.WAV"))]
+        require_takes(refdir, expected_takes(("LC", "HC")))
+        files = [(v, refdir / r) for v in ("LC", "HC")
+                 for r in expected_takes((v,))]
         for voice, path in files:
             x, sr = read_wav(path)
 
@@ -288,11 +340,10 @@ def windowed_alike(refdir: pathlib.Path, ours: list[dict]) -> list[dict]:
     #104); only the render and the two alignment geometries are conga-specific.
     """
     import drums_fx as dx
+    require_takes(refdir, PUBLISHED_TAKES)
     pairs = []
     for voice, p in PUBLISHED.items():
         path = refdir / p["ref_file"]
-        if not path.exists():
-            continue
         x, sr = read_wav(path)
         n = int(2.2 * dx.SR)
         d = dx.DrumsFx()
@@ -302,7 +353,13 @@ def windowed_alike(refdir: pathlib.Path, ours: list[dict]) -> list[dict]:
         y = np.asarray(dx.output_fx(np.zeros(n), 0, dm, g, bd, g),
                        dtype=np.float64) / 32768.0
 
-        # as shipped: reference with no lead, ours with 1 ms.
+        # The pair is asserted before any metric: both go through the same
+        # prepare(), which is what #101 looked like too.
+        check_pair(x, sr, y, dx.SR, voice, p["ref_file"])
+
+        # as shipped. Since #132 `prepare` guarantees the same lead on both
+        # sides, so the lead_1ms / lead_0ms variants below no longer differ from
+        # this row; they stay as the record that the old window term is gone.
         r0, _ = body_spectrum(x, sr, voice)
         o1, _ = body_spectrum(y, dx.SR, voice)
 
@@ -328,11 +385,12 @@ def windowed_alike(refdir: pathlib.Path, ours: list[dict]) -> list[dict]:
 # --------------------------------------------------------------------------
 def measure_corpus(refdir: pathlib.Path, voices=("LC", "MC", "HC")) -> list[dict]:
     out = []
+    voices = tuple(voices)       # an iterator would be spent by the inventory pass
+    require_takes(refdir, expected_takes(voices))
     for voice in voices:
         d = refdir / f"{voice.lower()}8"
-        if not d.exists():
-            continue
-        for path in sorted(d.glob("*.WAV")):
+        for rel in expected_takes((voice,)):
+            path = refdir / rel
             x, sr = read_wav(path)
             v, why = body_spectrum(x, sr, voice)
             key = path.stem[2:]
@@ -400,6 +458,27 @@ def sensitivity(corpus: list[dict]) -> list[dict]:
     return out
 
 
+#: `measure_harness.descent_test`'s two verdicts. It compares the FULL-precision
+#: correlation with the threshold and rounds only to display it; deciding again
+#: from the displayed value moved the boundary by half a display step
+#: (0.94997528 shows as 0.9500 and read as a match, #1334). Matched literally,
+#: so a reworded harness verdict REFUSES here rather than relabelling every row.
+_HARNESS_MATCH = "a re-pressing of the reference set -- not an independent source"
+_HARNESS_NO_MATCH = "no reference file matches it"
+
+
+def fischer_verdict(harness_verdict: str) -> str:
+    """The conga report's wording for one `measure_harness.descent_test`
+    verdict, carrying the harness's decision across unchanged."""
+    if harness_verdict == _HARNESS_MATCH:
+        return "a re-pressing of the Fischer set -- not a second machine"
+    if harness_verdict == _HARNESS_NO_MATCH:
+        return "no Fischer file matches it"
+    raise ValueError(f"unrecognised measure_harness.descent_test verdict "
+                     f"{harness_verdict!r}: the conga report cannot reword "
+                     "a decision it did not recognise")
+
+
 def descent_test(refdir: pathlib.Path, candidates: pathlib.Path) -> list[dict]:
     """Is a candidate "808 conga" recording a RE-PRESSING of the Fischer set?
 
@@ -409,6 +488,14 @@ def descent_test(refdir: pathlib.Path, candidates: pathlib.Path) -> list[dict]:
     every Fischer file of the same voice, allowing a small resampling ratio
     because a re-pressing is usually pitch-shifted.  A best correlation near
     1.0 is the same recording and carries no independent information.
+
+    The basis is the five NAMED takes of the candidate's voice
+    (`expected_takes`), required before anything is compared: globbing the
+    directory answered "no Fischer file matches it" for a candidate whose match
+    was merely absent, and let any stray `*.WAV` beside the takes win (#1334).
+    Only the candidate's own voice is required, so an LC-only comparison needs
+    the five LC files. The verdict is the harness's, decided at full precision
+    before it rounds the correlation for display; only its wording changes here.
 
     The cross-correlation/re-pressing check itself is `measure_harness.
     descent_test` (issue #104) -- it is the check every future reference-corpus
@@ -423,8 +510,9 @@ def descent_test(refdir: pathlib.Path, candidates: pathlib.Path) -> list[dict]:
                              {"LC": ("low",), "MC": ("mid",), "HC": ("hi", "high")}[v])), None)
         if voice is None or "conga" not in path.name.lower():
             return None
-        return dict(voice=voice,
-                    refs=sorted((refdir / f"{voice.lower()}8").glob("*.WAV")))
+        rels = expected_takes((voice,))
+        require_takes(refdir, rels)
+        return dict(voice=voice, refs=[refdir / r for r in rels])
 
     def measure(x, sr, info):
         return body_spectrum(x, sr, info["voice"])
@@ -455,9 +543,7 @@ def descent_test(refdir: pathlib.Path, candidates: pathlib.Path) -> list[dict]:
                            match_threshold=mh.MATCH_THRESHOLD)
     for r in rows:
         if "best_match" in r:
-            r["verdict"] = ("a re-pressing of the Fischer set -- not a second machine"
-                            if r["best_correlation"] >= mh.MATCH_THRESHOLD else
-                            "no Fischer file matches it")
+            r["verdict"] = fischer_verdict(r["verdict"])
     return rows
 
 
@@ -517,7 +603,8 @@ def provenance(refdir: pathlib.Path) -> dict:
     return dict(
         commit=git("rev-parse", "--short=12", "HEAD"),
         branch=git("rev-parse", "--abbrev-ref", "HEAD"),
-        dirty=bool(git("status", "--porcelain")),
+        # git unanswered (no commit) cannot be called clean (#615)
+        dirty=bool(git("status", "--porcelain")) or not git("rev-parse", "HEAD"),
         run_at=datetime.datetime.now(datetime.timezone.utc)
         .strftime("%Y-%m-%dT%H:%M:%SZ"),
         python=sys.version.split()[0],
@@ -526,6 +613,16 @@ def provenance(refdir: pathlib.Path) -> dict:
                                     "model/drum_verify.py",
                                     "tools/measure_conga_body_spread.py")},
     )
+
+
+def descent_status(rows: list[dict]) -> int:
+    """0, or 3 when any descent row is a DEFECT (`status="error"`).
+
+    `unreadable` and `REFUSED` rows are stated decisions about the data or the
+    host and stay exit 0; `error` is a bug in the reader that `descent_test`
+    recorded rather than raised so the sweep could finish, and a run containing
+    one has not measured what it printed (#615)."""
+    return 3 if any(r.get("status") == "error" for r in rows) else 0
 
 
 def validation_status(report: dict) -> int:
@@ -550,28 +647,13 @@ def validation_status(report: dict) -> int:
     return 0
 
 
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--refs", default="/tmp/tr808-ref", type=pathlib.Path)
-    ap.add_argument("--json", type=pathlib.Path)
-    ap.add_argument("--descent", type=pathlib.Path,
-                    help="directory of candidate '808 conga' files to test for "
-                         "descent from the Fischer set")
-    ap.add_argument("--check", action="store_true",
-                    help="validation only: known-answer signals and reproduction")
-    args = ap.parse_args(argv)
-
-    refdir = args.refs
-    if not refdir.exists():
-        print(f"REFUSED  no reference corpus at {refdir}", file=sys.stderr)
-        return 2
-
-    report = dict(provenance=provenance(refdir))
-    report["definition"] = (
-        "10*log10(E[split..2000] / E[20..split]) over the first 150 ms after "
-        "prepare()'s onset trim, band_energy 4th-order Butterworth sosfiltfilt; "
-        "LC split 700 Hz, HC split 1300 Hz; tolerance 3.0 dB flat")
-
+def _study(args, refdir: pathlib.Path, report: dict) -> int:
+    """The inventory, the controls and the measurement, in order. Every stage
+    reads reference WAVs and any of them may refuse: an absent take raises
+    `InventoryRefused`, an unreadable one `Refused`. Both are caught at
+    `main()`; the old `try` here covered the controls alone, so a pointer
+    file at a non-anchor take left `measure_corpus` as a traceback (#1861)."""
+    require_takes(refdir, PUBLISHED_TAKES if args.check else expected_takes())
     report["known_answer"] = validate_known_answer()
     report["reproduction"] = validate_reproduction(refdir)
     report["outcome_code"] = validation_status(report)
@@ -701,7 +783,52 @@ def main(argv=None) -> int:
     if args.json:
         args.json.write_text(json.dumps(report, indent=2))
         print(f"\nwrote {args.json}")
+    if args.descent:
+        code = descent_status(report["descent"])
+        if code:
+            print("ERROR: a descent row hit a defect (status=error); "
+                  "this run is not a result", file=sys.stderr)
+        return code
     return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser()
+    import run_case
+    ap.add_argument("--refs", default=run_case.configured_refs(), type=pathlib.Path)
+    ap.add_argument("--json", type=pathlib.Path)
+    ap.add_argument("--descent", type=pathlib.Path,
+                    help="directory of candidate '808 conga' files to test for "
+                         "descent from the Fischer set")
+    ap.add_argument("--check", action="store_true",
+                    help="validation only: known-answer signals and reproduction")
+    args = ap.parse_args(argv)
+
+    refdir = args.refs
+    report = dict(provenance=provenance(refdir))
+    report["definition"] = (
+        "10*log10(E[split..2000] / E[20..split]) over the first 150 ms after "
+        "prepare()'s onset trim, band_energy 4th-order Butterworth sosfiltfilt; "
+        "LC split 700 Hz, HC split 1300 Hz; tolerance 3.0 dB flat")
+
+    try:
+        return _study(args, refdir, report)
+    except InventoryRefused as exc:
+        report["refusal"] = dict(why="expected reference takes missing or not files",
+                                 missing=exc.missing)
+        report["outcome_code"] = exit_contract.REFUSED
+        if args.json:
+            args.json.write_text(json.dumps(report, indent=2))
+        print(f"REFUSED: incomplete reference corpus at {refdir}. "
+              "Missing: " + ", ".join(exc.missing), file=sys.stderr)
+        return exit_contract.REFUSED
+    except refusal.Refused as exc:
+        report["refusal"] = dict(why=str(exc))
+        report["outcome_code"] = exit_contract.REFUSED
+        if args.json:
+            args.json.write_text(json.dumps(report, indent=2))
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return exit_contract.REFUSED
 
 
 if __name__ == "__main__":

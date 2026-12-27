@@ -1,3 +1,6 @@
+---
+disable-model-invocation: true
+---
 # Champion: Idempotency Guard for Unrevised Epics — Maintainer Notes
 
 Editor-facing notes for `champion-epic.md` → "Idempotency Guard for Unrevised
@@ -16,6 +19,17 @@ changes if and only if the epic is actually edited. Full derivation:
 `champion-issue-promo.md` → "Why a body hash and NOT the issue's `updatedAt`
 (#4966)".
 
+**Not quite, for a task-list epic (#17553).** GitHub rewrites a `- [ ] #N` entry
+to `- [x] #N` in the epic body when #N closes, and back when it reopens, so the
+raw hash moves with no editor involved. For the rejection marker that is left as
+is: an epic with open task-list children stands down in Step 0.5 before the skip
+and escalate branches commit, and no instance has been observed. Step 0.5's own
+key therefore hashes the body with every task-list checkbox outside a code
+fence read as unchecked (`champion-epic-standdown.md` §0.5b). Do not "fix" `BODY_HASH` here to match: a
+normalised rejection hash would stop matching the markers already posted on
+live rejected epics. `test-champion-epic-umbrella-hash-normalization.sh` pins
+both halves.
+
 ## The counters, and why the skip must cost something
 
 | Mechanism | Counts | Written by | Survives a silent skip? |
@@ -32,7 +46,7 @@ body hash H1 and is never revised:
 |---|---|---|---|---|---|---|
 | 1 | no (H1 unseen) | 0 | 0 | 0 | evaluate → reject → post "Epic Needs Revision" carrying `VERDICT_MARKER` + `epic-unrevised-skips:H1:0` | 1 |
 | 2 | yes (H1) | 1 | 0 | 1 < 2 | silent skip; `PATCH` the tally to `1` | 0 |
-| 3 | yes (H1) | 1 | 1 | 2 ≥ 2 | `ESCALATE_UNREVISED=yes` → Step 4 escalation → `loom:operator-only` | 1 (escalation) |
+| 3 | yes (H1) | 1 | 1 | 2 ≥ 2 | `ESCALATE_UNREVISED=yes` → Step 4 escalation → `loom:operator` | 1 (escalation) |
 | 4+ | — | — | — | — | `ALREADY_ROUTED=yes` drops it from every future pass | 0 |
 
 Invariants a future edit must preserve:
@@ -52,23 +66,23 @@ Invariants a future edit must preserve:
   declines to re-apply one a human removed.)
 - **A human hold ends the pass before any tally (#7734).** `ALREADY_ROUTED` is
   computed from the same three labels 0c's close-branch criterion 3 refuses to
-  close past — `loom:operator-only`, `loom:blocked`, `loom:operator` — never from
-  `loom:operator-only` alone. `loom:blocked` and `loom:operator` are an operator's
-  park; the escalation must never re-apply `loom:operator-only` on top of one.
+  close past — `loom:operator`, `loom:blocked`, `loom:frozen` — never from
+  `loom:operator` alone. `loom:blocked` and `loom:frozen` are parks too; the
+  escalation must never re-apply `loom:operator` on top of one.
   Narrowing the set back to a single label reintroduces the incident.
 - **An un-park is a ruling on the current revision (#7921).** When
-  `loom:operator-only` was removed after this revision's own verdict comment was
+  `loom:operator` was removed after this revision's own verdict comment was
   posted, `OPERATOR_RULED=yes` stands the epic down with no tally and no
   escalation. The comparison is against the verdict comment's `created_at` —
   never `updatedAt`, never the escalation comment — so a later revision (new
   hash, new verdict, newer than any old un-park) resumes the ladder on its own
   findings. The `unlabeled` event's actor is not inspected, on purpose: nothing
-  automated removes `loom:operator-only` from an epic, and the incident's own
+  automated removes `loom:operator` from an epic, and the incident's own
   reverts were bot-authored passes carrying out a human ruling. A structured
   "operator ruling" marker was rejected because it depends on the operator
   remembering to post one; the timeline records what they actually did.
 - **That actor-blind read rests on a CROSS-FILE invariant (#7965).** "Nothing
-  automated removes `loom:operator-only`" is not a property of this file. It holds
+  automated removes `loom:operator`" is not a property of this file. It holds
   because `defaults/scripts/classify-dependency-block.sh`'s `check_unescalate()` /
   `check_fact_unescalate()` (and its Rust port) bail `no-escalation-record` unless
   the issue carries a `<!-- champion:proposal-escalated -->` comment — and
@@ -99,7 +113,9 @@ Invariants a future edit must preserve:
   something else wrote the marker — ignore it; counting it would escalate an epic
   nobody ever rejected. Any future verdict type (a pass, a stand-down, a status
   note) must carry its own marker name and idempotency rule — Step 0.5 is the
-  worked example.
+  worked example, and since #17553 it carries its own key too, because the raw
+  hash is the wrong idempotency rule for a note that a checkbox flip must not
+  repeat.
 - **…and the READER must verify that, not just the marker (#8795).** #7666 fixed
   the *writing* half, but strays written before it are already posted on live
   epics and cannot be un-written. `PRIOR_REJECTIONS ≥ 1` does not rule one out:

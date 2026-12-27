@@ -22,9 +22,16 @@ lowest Harmonic shape error such that
   * saw upper wanted power (probe, MIDI 84 and 96) not below the baseline's,
   * every pulse event identical to the baseline (the invariance control).
 A candidate that does not improve on the baseline is not a winner.
+A comparison needs all four drives measured: a merge missing any of them, or
+holding a refused one, is REFUSED and no candidate is chosen over the rest.
 Confirmation: M5B (its MIDI 72 saw was not used to select) and probe points at
 untouched notes (36, 48, 60, 72, 108, 120): relative unwanted energy not worse
 by > 1 dB, no output rail samples.
+
+Exit status follows `tools/exit_contract.py`: 0 when at least one drive was
+measured, 2 (REFUSED, one `REFUSED:` line on stdout, the report still
+written) when every drive refused, and 2 with no report for a drive
+outside the budget.
 """
 from __future__ import annotations
 
@@ -40,12 +47,19 @@ sys.path[:0] = [str(ROOT / "model"), str(ROOT / "tools"), str(ROOT / "fpga"), st
 import mono_m5a_score as score  # noqa: E402
 import mono_artifact_probe as mp  # noqa: E402
 import measure_m5_operating_level as ol  # noqa: E402
+import refusal  # noqa: E402
+from exit_contract import REFUSED  # noqa: E402
 
 BASE_DRIVE = 0.75
 CANDIDATES = (0.5, 0.35, 0.3)
 SAW_VOL = 0.45 * 10 ** (-0.45428 / 20)
 UNTOUCHED = (36, 48, 60, 72, 108, 120)
 DEV = (84, 96)
+
+
+class Refused(refusal.Refused, RuntimeError):
+    """A stated missing precondition: a requested saw drive is outside the
+    frozen candidate budget, or a merge lacks a measured baseline or candidate."""
 
 
 @contextlib.contextmanager
@@ -83,7 +97,9 @@ def probe(engine, drive, f):
         with ol.engine_ctx(engine):
             r = mp.measure_point(engine, nt, mp.held_patch(waves=("saw",) * 3, drive=drive,
                                                            vol=SAW_VOL * f))
-        o = r["stages"]["output"]
+        o = mp.require_measured(r, "output", ("unwanted_rel_db", "unwanted_dbfs", "upper_wanted_rel_db",
+                                              "intended_dbfs"),
+                                f"measure_m5_saw_drive.probe: engine {engine}, drive {drive}, note {nt}")
         out[str(nt)] = {"unwanted_rel_db": o["unwanted_rel_db"], "unwanted_dbfs": o["unwanted_dbfs"],
                         "upper_wanted_rel_db": o["upper_wanted_rel_db"], "intended_dbfs": o["intended_dbfs"],
                         "output_rail": r["clip"]["output_rail_samples"]}
@@ -114,7 +130,26 @@ def r1_binding(drive: float, f: float) -> dict:
             "tree_matches_pin": now == pinned, "candidate_changes_r1_bytes": cand != pinned}
 
 
+def _unmeasured(rows):
+    """Every required drive the comparison cannot rank, each named with its
+    reason, in frozen order."""
+    why = []
+    for d in (BASE_DRIVE,) + CANDIDATES:
+        r = rows.get(str(d))
+        if r is None:
+            why.append(f"drive {d} missing")
+        elif not isinstance(r, dict):
+            why.append(f"drive {d} not a row ({type(r).__name__})")
+        elif "refused" in r:
+            why.append(f"drive {d} refused ({r['refused']})")
+    return why
+
+
 def select(rows):
+    unmeasured = _unmeasured(rows)
+    if unmeasured:
+        return {"refused": "incomplete saw-drive comparison: " + "; ".join(unmeasured),
+                "chosen": None, "confirmation": None}
     b = rows[str(BASE_DRIVE)]
     be = b["M5A"]["errors"]
     verdicts = {}
@@ -161,7 +196,7 @@ def select(rows):
             "chosen": chosen, "confirmation": conf}
 
 
-def main(argv=None):
+def _run(argv) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--engine", choices=("pulse2x", "r1"), default="pulse2x")
     ap.add_argument("--drives", type=float, nargs="+")
@@ -177,7 +212,7 @@ def main(argv=None):
     else:
         drives = a.drives or (BASE_DRIVE,) + CANDIDATES
         if any(d != BASE_DRIVE and d not in CANDIDATES for d in drives):
-            raise SystemExit("REFUSED: outside the frozen three-candidate budget")
+            raise Refused("outside the frozen three-candidate budget")
         rows = {}
         for d in drives:
             f = 1.0 if d == BASE_DRIVE else ol.calibrate(a.engine, d)
@@ -201,7 +236,18 @@ def main(argv=None):
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.write_text(json.dumps(res, indent=1) + "\n")
     print(f"wrote {a.out}")
-    return 0
+    refused = res.get("selection", {}).get("refused")
+    if refused:
+        raise Refused(refused)
+    return ol.drives_exit(rows)
+
+
+def main(argv=None) -> int:
+    try:
+        return _run(argv)
+    except refusal.Refused as exc:
+        print(f"REFUSED: {exc}")
+        return REFUSED
 
 
 if __name__ == "__main__":

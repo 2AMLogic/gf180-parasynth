@@ -29,7 +29,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import mono_m1a_score as bass                                        # noqa: E402
+import manifest as mf                                                # noqa: E402
 import measure_m1a_volume_mapping as volume                           # noqa: E402
+from finite_number import is_finite_number  # noqa: E402
 
 RECORD = ROOT / "docs/scorecard/results/M1A.json"
 CANDIDATE = volume.OUT / "volume-minus4db.json"
@@ -44,21 +46,31 @@ def _norm(x):
 EVENT_ATOL = 1e-6
 
 
-def event_deviation(a, b):
+def event_deviation(a, b, where=""):
     """Largest absolute numeric difference between two diagnostics trees, or
-    None when their structure or any non-numeric value differs."""
+    None when their structure or any non-numeric value differs.
+
+    REFUSES (`mf.Refused`) a numeric leaf that is not a finite number on either
+    side, naming it. `abs(nan - x)` is nan, the `max()` below drops a nan that
+    is not the first part and returns one that is, and `nan > EVENT_ATOL` is
+    False: without this, either way the answer is a MATCH (#2107, the #134
+    shape)."""
     if isinstance(a, bool) or isinstance(b, bool) or a is None or b is None:
         return 0. if a == b else None
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        bad = [x for x in (a, b) if not is_finite_number(x)]
+        if bad:
+            raise mf.Refused(f"{where.lstrip('.') or 'the tree'} = {bad[0]!r} "
+                             "is not a finite number")
         return abs(a - b)
     if isinstance(a, dict) and isinstance(b, dict):
         if set(a) != set(b):
             return None
-        parts = [event_deviation(a[k], b[k]) for k in a]
+        parts = [event_deviation(a[k], b[k], f"{where}.{k}") for k in a]
     elif isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
         if len(a) != len(b):
             return None
-        parts = [event_deviation(x, y) for x, y in zip(a, b)]
+        parts = [event_deviation(x, y, f"{where}[{i}]") for i, (x, y) in enumerate(zip(a, b))]
     else:
         return 0. if a == b else None
     return None if None in parts else max(parts, default=0.)
@@ -76,8 +88,35 @@ def _skipped(record):
         else V2_EVENT_FIELDS
 
 
+def _unreadable_numbers(tree, where):
+    """`"{path} = {value!r}"` for every numeric leaf of `tree` that is not a
+    finite number, each path written below `where`."""
+    if isinstance(tree, bool) or tree is None:
+        return []
+    if isinstance(tree, (int, float)):
+        return [] if is_finite_number(tree) else [f"{where} = {tree!r}"]
+    if isinstance(tree, dict):
+        return [bad for k, v in tree.items() for bad in _unreadable_numbers(v, f"{where}.{k}")]
+    if isinstance(tree, (list, tuple)):
+        return [bad for i, v in enumerate(tree) for bad in _unreadable_numbers(v, f"{where}[{i}]")]
+    return []
+
+
 def candidate_event_deviation(record, candidate):
-    """event_deviation, ignoring the fields the later scorers add or re-measure."""
+    """event_deviation, ignoring the fields the later scorers add or re-measure.
+
+    REFUSES (`mf.Refused`) first when any numeric leaf of EITHER events list is
+    not a finite number, naming the record and every such leaf. This reads the
+    whole lists, not what is compared: the fields skipped below are not
+    compared at all, and a NaN in any of them printed MATCH."""
+    lists = ((record["diagnostics"]["events"], "the M1A board record", "diagnostics.events"),
+             (candidate["measurements"]["events"], "the -4 dB candidate record",
+              "measurements.events"))
+    for events, what, where in lists:
+        bad = _unreadable_numbers(events, where)
+        if bad:
+            raise mf.Refused(f"{what} carries a value that is not a finite number: "
+                             + ", ".join(bad))
     skip = _skipped(record)
     return event_deviation([{k: v for k, v in e.items() if k not in skip}
                             for e in record["diagnostics"]["events"]],
@@ -90,8 +129,57 @@ def _passes(measured):
             if p.get("valid") and abs(p["error"]) <= p["tolerance"]}
 
 
+def print_properties(measured):
+    passing = _passes(measured)
+    for name, p in measured["properties"].items():
+        state = ("unqualified" if not p.get("valid") else
+                 "pass" if name in passing else "fail")
+        value = (f"{p['error']:+.5f} {p['units']}" if p.get("valid") else
+                 f"[unqualified reading {p['unqualified_error']:+.5f} {p['units']}] {p['why']}"
+                 if "unqualified_error" in p else p.get("why", ""))
+        print(f"  {name:<18} {value:<24} {state}")
+
+
+def refuse_unreadable_baseline(baseline: dict) -> None:
+    """REFUSE (`mf.Refused`) a pre-selection baseline whose `measurements`
+    carry a number that is not finite, naming the record and every such leaf.
+
+    The preservation policy in `check` reads that record through `_passes`
+    and `volume.passed_partials`, both `abs(x) <= tol`, and asks only what
+    the candidate LOST: `passes(baseline) - passes(candidate)`. A NaN on the
+    baseline side is "not passed" there, so it is in neither set and cannot
+    be lost -- one unreadable leaf made the check strictly weaker, and a
+    candidate that had lost that pass printed MATCH, exit 0 (#2122; the
+    #134 shape). Reads the whole `measurements`, not only what the policy
+    compares. `None` is not refused: in `harmonic_error_db_model_minus_reference`
+    it is the records' own "not measured", which `passed_partials` already
+    reads so."""
+    bad = _unreadable_numbers(baseline["measurements"], "measurements")
+    if bad:
+        raise mf.Refused("the pre-selection baseline record carries a value that is not "
+                         "a finite number: " + ", ".join(bad))
+
+
 def check(record: dict, candidate: dict, baseline: dict, manifest: dict) -> list[str]:
-    """Every reason the record is not the selected candidate; [] when it is."""
+    """Every reason the record is not the selected candidate; [] when it is.
+
+    A record or candidate whose events carry a number that is not finite is
+    REFUSED (`mf.Refused`) by `candidate_event_deviation` (#2107): an unreadable
+    record is neither a match nor a mismatch.
+
+    REFUSES (`mf.Refused`) a record that lacks a key this function reads with
+    `[]` (#1604): that is a partial record, not a mismatch. And one whose v3
+    event attack is not a finite number (#2081): a NaN `max()` would silently
+    drop is not a mismatch either. And REFUSES a pre-selection baseline whose
+    `measurements` carry a number that is not finite
+    (`refuse_unreadable_baseline`, #2122), before the preservation policy
+    reads it."""
+    for rec, keys, what in ((record, ("diagnostics", "audio", "metrics"), "the M1A board record"),
+                            (candidate, ("patch", "sha256", "measurements", "metrics"),
+                             "the -4 dB candidate record"),
+                            (baseline, ("measurements",), "the pre-selection baseline record")):
+        mf.require_keys(rec, keys, what, refused=mf.Refused)
+    refuse_unreadable_baseline(baseline)
     problems = []
     config = record["diagnostics"]["configuration"]
     selected = _norm(bass.patch_for_reference(manifest, bass.SELECTED_PATCH))
@@ -123,8 +211,14 @@ def check(record: dict, candidate: dict, baseline: dict, manifest: dict) -> list
            (ra.get("unqualified_value"), ra.get("unqualified_reference"), ra.get("unqualified_error")))
     if record.get("analysis_version") == bass.ANALYSIS_VERSION:
         # v3: the raw reading is the record's own worst event, not the v1 figure
-        pairs = [(e["attack_10_90_ms"]["model"], e["attack_10_90_ms"]["reference"])
-                 for e in record["diagnostics"]["events"]]
+        events = record["diagnostics"]["events"]
+        read = {f"diagnostics.events[{i}].attack_10_90_ms.{side}": e["attack_10_90_ms"][side]
+                for i, e in enumerate(events) for side in ("model", "reference")}
+        bad = [f"{where} = {value!r}" for where, value in read.items() if not is_finite_number(value)]
+        if bad:
+            raise mf.Refused("the M1A board record carries a value that is not a finite number: "
+                             + ", ".join(bad))
+        pairs = [(e["attack_10_90_ms"]["model"], e["attack_10_90_ms"]["reference"]) for e in events]
         m, r = max(pairs, key=lambda p: abs(p[0] - p[1]))
         if raw[0] is None or abs(raw[0] - m) > 1e-5 or abs(raw[1] - r) > 1e-5:
             problems.append("record attack reading is not its own worst event")
@@ -168,28 +262,21 @@ def main(argv=None) -> int:
     ap.add_argument("--record", type=Path, default=RECORD)
     a = ap.parse_args(argv)
     try:
-        record = json.loads(a.record.read_text())
-        candidate = json.loads(CANDIDATE.read_text())
-        baseline = json.loads(BASELINE.read_text())
+        record = mf.load_json_refused(a.record, "the M1A board record")
+        candidate = mf.load_json_refused(CANDIDATE, "the -4 dB candidate record")
+        baseline = mf.load_json_refused(BASELINE, "the pre-selection baseline record")
         manifest, _ = bass.load_reference()
-    except (OSError, ValueError, bass.Refused) as exc:
+        problems = check(record, candidate, baseline, manifest)
+    except (OSError, ValueError, bass.Refused, mf.Refused) as exc:
         print(f"REFUSED: {exc}")
         return 2
-    problems = check(record, candidate, baseline, manifest)
     for p in problems:
         print("MISMATCH:", p)
     if problems:
         return 1
-    props = record["diagnostics"]["properties"]
     print(f"MATCH: {bass.SELECTED_PATCH}; audio {candidate['sha256']}; per-event max "
           f"deviation {candidate_event_deviation(record, candidate):.3g}")
-    for name, p in props.items():
-        state = ("unqualified" if not p.get("valid") else
-                 "pass" if abs(p["error"]) <= p["tolerance"] else "fail")
-        value = (f"{p['error']:+.5f} {p['units']}" if p.get("valid") else
-                 f"[unqualified reading {p['unqualified_error']:+.5f} {p['units']}] {p['why']}"
-                 if "unqualified_error" in p else p.get("why", ""))
-        print(f"  {name:<18} {value:<24} {state}")
+    print_properties(record["diagnostics"])
     return 0
 
 

@@ -108,6 +108,10 @@ sys.path.insert(0, str(ROOT / "model"))
 sys.path.insert(0, str(ROOT / "tools"))
 import partial_trajectory as PT                  # noqa: E402
 import run_case as RC                            # noqa: E402
+_REFUSAL_TOOLS = str(pathlib.Path(__file__).resolve().parents[2] / "tools")
+if _REFUSAL_TOOLS not in sys.path:
+    sys.path.append(_REFUSAL_TOOLS)
+import refusal  # noqa: E402
 
 OP = RC.RS_BALANCE_OP
 FLOOR_MARGIN_DB = 6.0
@@ -136,7 +140,7 @@ CANDIDATE_GUARDS = {
 }
 
 
-class Refused(Exception):
+class Refused(refusal.Refused, Exception):
     """A precondition of the apparatus failed. REFUSED is a first-class
     outcome here, distinct from pass and from fail."""
 
@@ -145,10 +149,8 @@ class Refused(Exception):
 # signals
 # --------------------------------------------------------------------------
 def refdir() -> pathlib.Path:
-    for var in ("GF180_TR808_REFS", "TR808_REFS"):
-        if os.environ.get(var):
-            return pathlib.Path(os.environ[var])
-    return pathlib.Path("/tmp/tr808-ref")
+    import run_case as rc
+    return rc.configured_refs()
 
 
 def both_records():
@@ -159,7 +161,7 @@ def both_records():
     d = refdir()
     if not d.exists():
         raise Refused(f"reference corpus not at {d} -- clone "
-                      f"tidalcycles/sounds-tr808-fischer or set GF180_TR808_REFS")
+                      f"tidalcycles/sounds-tr808-fischer or point GF180_TR808_REFS at it")
     if not (d / RC.REF_MAIN["RS"][0]).exists():
         raise Refused(f"reference recording missing: {RC.REF_MAIN['RS'][0]} under {d}")
     ref_x, ref_sr, rel, setting = RC.load_reference("RS", d)
@@ -500,7 +502,14 @@ if __name__ == "__main__":
     try:
         sys.exit({"validate": cmd_validate, "compare": cmd_compare,
                   "guards": cmd_guards}[cmd]())
-    except Refused as e:
+    # The BASE class, not the local sibling (#1162): both_records() reaches
+    # run_case.load_reference / run_case.prepare, whose Refused is
+    # preparation_contract.Refused -- a sibling of this module's, so the old
+    # `except Refused` missed it and a silent reference escaped as an exit-1
+    # traceback, a refusal rendered as FAIL. Unrelated exceptions (a corpus
+    # file scipy cannot read) still escape as execution errors: the base
+    # catches only refusals, never `except Exception`.
+    except refusal.Refused as e:
         print(f"REFUSED  {e}")
         sys.exit(2)
     except KeyError:

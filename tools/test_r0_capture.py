@@ -14,11 +14,13 @@ import math
 import pathlib
 import shutil
 import sys
+import wave
 
 import numpy as np
 import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import refusal                                                   # noqa: E402
 import r0_capture as rc                                           # noqa: E402
 
 SR = 48000
@@ -48,6 +50,119 @@ def test_interp_is_band_limited_to_minus_80_db():
     got = rc.interp(x, pos)
     want = np.sin(2 * np.pi * f * pos)
     assert np.max(np.abs(got - want)) < 1e-4
+
+
+def _interp_formula(x, pos, half=32):
+    """The estimator's kernel evaluated at every sample: sinc x Kaiser, 2*half
+    taps, zero outside x. interp() may tabulate it; this is what it computes."""
+    x = np.asarray(x, dtype=np.float64)
+    pos = np.asarray(pos, dtype=np.float64)
+    out = np.zeros(pos.shape)
+    pad = np.concatenate([np.zeros(half + 1), x, np.zeros(half + 1)])
+    k = np.arange(-half + 1, half + 1)
+    for s in range(0, pos.size, 8192):
+        p = pos[s:s + 8192]
+        i0 = np.floor(p).astype(np.int64)
+        frac = p - i0
+        idx = i0[:, None] + k[None, :] + half + 1
+        valid = (idx >= 0) & (idx < pad.size)
+        t = frac[:, None] - k[None, :]
+        w = np.sinc(t) * rc._kaiser(t, half)
+        vals = np.where(valid, pad[np.clip(idx, 0, pad.size - 1)], 0.0)
+        out[s:s + 8192] = np.sum(vals * w, axis=1)
+    return out
+
+
+@pytest.mark.parametrize("half", [32, 16])
+def test_the_tabulated_kernel_is_the_formula_over_the_whole_fractional_part(half):
+    """The weights depend on the fractional part alone, so one scan of [0, 1]
+    characterises the error for every input there is: per tap and in sum
+    (what one output can be off by, at full scale), 2e-13 against a peak of 1.
+    Measured 1.4e-13 at the peak searches' 32 taps and 3.6e-14 at 64; a table
+    half as fine reads 5.5e-13 here. The takes are 24-bit (LSB 1.2e-7) and the
+    reference 16-bit (3.0e-5)."""
+    frac = np.linspace(0.0, 1.0, 200_001)
+    t = frac[:, None] - np.arange(-half + 1, half + 1)[None, :]
+    err = np.abs(rc._kernel_weights(half, frac) - np.sinc(t) * rc._kaiser(t, half))
+    assert float(err.max()) <= 2e-13 and float(err.sum(axis=1).max()) <= 2e-13
+
+
+def test_interp_is_the_formula_on_a_reference_and_silence_outside_it():
+    """A real reference warped as the control warps it: the formula's to 1e-12
+    where it sounds, exactly zero before the delay, where no tap reaches it."""
+    ref = rc.load_reference(rc.REFERENCES, "held-m5a-saw")["x"]
+    pos = (np.arange(-200, ref.size + 70000) - 22222.75) * (1 + 35e-6)
+    got, want = rc.interp(ref, pos), _interp_formula(ref, pos)
+    assert np.max(np.abs(got - want)) <= 1e-12
+    assert np.count_nonzero(got[:22000]) == 0 and np.array_equal(got[:22000], want[:22000])
+    assert np.count_nonzero(got[22222 + ref.size + 232:]) == 0
+
+
+def test_interp_is_a_function_of_each_position_alone():
+    """Restricting the positions changes no value: the 8192-sample chunks and
+    the positions skipped as silence are invisible, at the chunk edges and at
+    a fractional part of exactly 1."""
+    rng = np.random.default_rng(7)
+    x = _bl_noise(300000, rng)
+    pos = np.concatenate([rng.uniform(-100.0, 300100.0, 20000),
+                          [1e9 + 0.3, -1e-17, 0.0, 1.0]])
+    full = rc.interp(x, pos)
+    for a, b in ((0, 1), (8191, 8193), (137, 9000), (20000, 20004)):
+        assert np.array_equal(full[a:b], rc.interp(x, pos[a:b])), (a, b)
+    assert rc.interp(x, pos[:0]).shape == (0,)
+    assert np.all(rc.interp(np.zeros(0), pos[:5]) == 0)
+
+
+def test_the_kernel_is_tabulated_not_evaluated_per_sample(monkeypatch):
+    """The cost #1944 measured: sinc and i0 for all 64 taps of every sample
+    were 92 % of the synthetic-defect control. The table is built once per tap
+    count, so a warp of 300,000 positions evaluates the formula no more often
+    than one of 3."""
+    calls = []
+    kaiser = rc._kaiser
+    monkeypatch.setattr(rc, "_kaiser", lambda *a, **k: calls.append(1) or kaiser(*a, **k))
+    rc.interp(np.ones(400000), np.arange(3) + 0.3)
+    del calls[:]
+    rc.interp(np.ones(400000), np.arange(300000) + 0.3)
+    assert len(calls) <= 1
+
+
+def _close(a, b, tol, where=""):
+    """Every number in two records agrees to `tol`, relative or absolute; every
+    verdict and reason is the same object."""
+    if isinstance(a, bool) or isinstance(b, bool) or a is None or b is None:
+        assert a == b, where
+    elif isinstance(a, (int, float)) and not isinstance(a, bool):
+        assert abs(a - b) <= tol * (1 + abs(b)), (where, a, b)
+    elif isinstance(a, dict):
+        assert a.keys() == b.keys(), where
+        for k in a:
+            _close(a[k], b[k], tol, f"{where}.{k}")
+    elif isinstance(a, (list, tuple)):
+        assert len(a) == len(b), where
+        for i, (u, v) in enumerate(zip(a, b)):
+            _close(u, v, tol, f"{where}[{i}]")
+    else:
+        assert a == b, (where, a, b)
+
+
+def test_a_session_analysed_with_the_tabulated_kernel_is_the_same_measurement(
+        tmp_path, monkeypatch):
+    """Through the whole analysis, on a session that exercises calibration,
+    the repeat-take comparison and both warps of a take: verdict, failures and
+    scope identical, every metric the formula's to 1e-6. Not to 1e-13: the
+    golden-section peak searches move the last digits of the calibration under
+    a perturbation far below that (2e-8 ppm was measured at a table half as
+    fine as the shipped one)."""
+    monkeypatch.setattr(rc, "REQUIRED_COMMANDS", ("demo",))
+    d = rc.synth_session(tmp_path / "s", takes=(("silence-1", "silence"), ("demo-1", "demo"),
+                                                ("demo-2", "demo")))
+    tabulated = rc.analyse(d, allow_synthetic=True)
+    monkeypatch.setattr(rc, "interp", _interp_formula)
+    formula = rc.analyse(d, allow_synthetic=True)
+    assert formula["verdict"] == rc.PASS, formula["reasons"]
+    assert tabulated["verdict"] == rc.PASS, tabulated["reasons"]
+    _close(tabulated, formula, 1e-6)
 
 
 def test_warp_then_unwarp_is_identity_inside_the_signal():
@@ -217,6 +332,287 @@ def test_altered_reference_refuses(clean, tmp_path):
     p.write_bytes(bytes(b))
     rec = rc.analyse(clean, ref, allow_synthetic=True)
     assert rec["verdict"] == rc.REFUSED and "missing or altered" in rec["reasons"][0]
+
+
+def _copy_reference_corpus(tmp_path):
+    ref = tmp_path / "ref"
+    shutil.copytree(rc.REFERENCES, ref)
+    return ref
+
+
+def test_a_24bit_reference_with_a_matching_hash_refuses_not_errors(clean, tmp_path):
+    """#784 confirmed site 2: `load_reference` reaches rr.read_wav_int16 (the
+    24-bit refusal in r0_reference) only when the WAV bytes MATCH the recorded
+    wav_sha256 -- without the matching hash the altered-reference guard above
+    refuses first, correctly, and the defect is never exercised. A reference
+    side refusing is a REFUSED verdict, not an execution error."""
+    import wave
+    ref = _copy_reference_corpus(tmp_path)
+    p = ref / "held-default.wav"
+    with wave.open(str(p), "rb") as w:
+        sr, ch, n = w.getframerate(), w.getnchannels(), w.getnframes()
+        x = np.frombuffer(w.readframes(n), dtype="<i2").astype("<i4")
+    with wave.open(str(p), "wb") as w:
+        w.setnchannels(ch)
+        w.setsampwidth(3)
+        w.setframerate(sr)
+        w.writeframes(x.tobytes())
+    rec_path = ref / "held-default.json"
+    record = json.loads(rec_path.read_text())
+    record["wav_sha256"] = rc.sha256_file(p)
+    rec_path.write_text(json.dumps(record))
+    rec = rc.analyse(clean, ref, allow_synthetic=True)
+    assert rec["verdict"] == rc.REFUSED, rec["reasons"]
+    assert "16-bit" in rec["reasons"][0]
+
+
+# ---- the reference is the take its record describes ---------------------------
+_REFERENCE_KEYS = ("held-default", "held-m5a-saw", "held-m5a-pulse", "phrase-m5a",
+                   "demo", "bar808-full")
+
+
+def _manifest():
+    return rc.rr.load_manifest(rc.rr.IMAGES["r0"]["manifest"])
+
+
+def _committed_frames(key="held-default"):
+    with wave.open(str(rc.REFERENCES / f"{key}.wav"), "rb") as w:
+        return w.getnframes()
+
+
+def _rewrite_record(ref, key, fn):
+    p = ref / f"{key}.json"
+    rec = json.loads(p.read_text())
+    fn(rec)
+    p.write_text(json.dumps(rec))
+
+
+def _reference_of_length(tmp_path, n_frames, *, key="held-default", channels=1):
+    """A copy of the corpus whose `key` WAV holds exactly `n_frames` frames:
+    the committed take's prefix, zero-padded past its end, written as a
+    well-formed WAV (header and data agree, so nothing but the length shows
+    the edit) with its record's wav_sha256 rewritten to match."""
+    ref = _copy_reference_corpus(tmp_path)
+    p = ref / f"{key}.wav"
+    with wave.open(str(p), "rb") as w:
+        sr, n = w.getframerate(), w.getnframes()
+        mono = np.frombuffer(w.readframes(n), dtype="<i2")
+    x = np.zeros(n_frames, "<i2")
+    x[: min(n, n_frames)] = mono[: n_frames]
+    with wave.open(str(p), "wb") as w:
+        w.setnchannels(channels)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(np.repeat(x[:, None], channels, axis=1).tobytes())
+    _rewrite_record(ref, key, lambda rec: rec.update(wav_sha256=rc.sha256_file(p)))
+    return ref
+
+
+@pytest.mark.parametrize("frac", [0.99, 0.95, 0.40])
+def test_a_cut_reference_with_a_rewritten_hash_refuses(tmp_path, frac):
+    """99 / 95 / 40 % of held-default.wav, re-hashed: both readers must refuse,
+    naming the file and both lengths, and name the same problem."""
+    n = _committed_frames()
+    kept = int(n * frac)
+    assert kept < n
+    ref = _reference_of_length(tmp_path, kept)
+    with pytest.raises(rc.Refused) as e:
+        rc.load_reference(ref, "held-default")
+    msg = str(e.value)
+    assert "held-default.wav" in msg and f"{kept}" in msg and f"{n}" in msg, msg
+    why = rc.rr.reference_problems(ref, "held-default", _manifest())
+    assert why == [f"held-default: {msg}"], why
+
+
+@pytest.mark.parametrize("frac", [0.99, 0.95, 0.40])
+def test_a_cut_reference_refuses_the_verdict_through_the_path_that_ships(clean, tmp_path,
+                                                                          frac):
+    """The same cut through `analyse`, the entry the trial runs: a REFUSED
+    verdict naming the take -- not a verdict computed on its truncated prefix,
+    and not a refusal for some other reason the cut happens to cause."""
+    n = _committed_frames()
+    kept = int(n * frac)
+    ref = _reference_of_length(tmp_path, kept)
+    rec = rc.analyse(clean, ref, allow_synthetic=True)
+    assert rec["verdict"] == rc.REFUSED, (rec["verdict"], rec["reasons"])
+    assert f"{kept}" in rec["reasons"][0] and f"{n}" in rec["reasons"][0], rec["reasons"]
+
+
+def test_the_hash_still_refuses_a_take_of_the_right_length(tmp_path):
+    """Control: the length check must not displace the hash check. One bit
+    flipped in the last sample -- the length untouched, the hash not rewritten
+    -- still refuses on the hash, in both readers."""
+    ref = _copy_reference_corpus(tmp_path)
+    p = ref / "held-default.wav"
+    b = bytearray(p.read_bytes())
+    b[-2] ^= 1
+    p.write_bytes(bytes(b))
+    with pytest.raises(rc.Refused, match="missing or altered"):
+        rc.load_reference(ref, "held-default")
+    assert rc.rr.reference_problems(ref, "held-default", _manifest()) == \
+        ["held-default: wav missing or altered"]
+
+
+@pytest.mark.parametrize("key", _REFERENCE_KEYS)
+def test_every_committed_reference_is_the_take_its_record_describes(key):
+    """Control: the guard passes the six references it was written for -- the
+    committed take is `periods` frames long and its calibration window lies
+    inside it -- and both readers say so."""
+    ref = rc.load_reference(rc.REFERENCES, key)
+    rec = ref["record"]
+    assert ref["x"].size == rec["periods"]
+    assert 0 <= ref["cal"][0] < ref["cal"][1] <= rec["periods"]
+    assert rc.rr.reference_problems(rc.REFERENCES, key, _manifest()) == []
+
+
+@pytest.mark.parametrize("damage", [
+    lambda rec: rec.pop("periods"),
+    lambda rec: rec.update(periods=None),
+    lambda rec: rec.update(periods="51384"),
+    lambda rec: rec.update(periods=51384.0),
+], ids=["field-deleted", "none", "string", "float-of-the-right-value"])
+def test_a_record_that_declares_no_frame_count_refuses_rather_than_skips(tmp_path, damage):
+    """The guard's own defeating input, asked at write time (verification rule
+    8): delete the field it compares against. The WAV is the committed one,
+    byte for byte. A missing count must REFUSE -- a `rec.get` that falls
+    through would hand the guard nothing to compare, and it would pass."""
+    ref = _copy_reference_corpus(tmp_path)
+    _rewrite_record(ref, "held-default", damage)
+    with pytest.raises(rc.Refused, match=r"held-default\.wav.*not a frame count"):
+        rc.load_reference(ref, "held-default")
+    why = rc.rr.reference_problems(ref, "held-default", _manifest())
+    assert len(why) == 1 and "not a frame count" in why[0], why
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda cal: cal.update(stop=10 ** 9),
+    lambda cal: cal.pop("stop"),
+    lambda cal: cal.update(stop=cal["start"]),
+    lambda cal: cal.update(start=-1),
+], ids=["stop-far-past-the-take", "stop-missing", "empty", "starts-before-the-take"])
+def test_a_calibration_window_outside_the_take_refuses(tmp_path, mutate):
+    """The window the record indexes the take by must lie inside it. On main a
+    stop past the end was sliced away silently (numpy clips) and a missing stop
+    was a KeyError: an execution error, so no verdict at all."""
+    ref = _copy_reference_corpus(tmp_path)
+
+    def damage(rec):
+        cal = dict(rec["calibration"])
+        mutate(cal)
+        rec["calibration"] = cal
+    _rewrite_record(ref, "held-default", damage)
+    with pytest.raises(rc.Refused, match="calibration window"):
+        rc.load_reference(ref, "held-default")
+    why = rc.rr.reference_problems(ref, "held-default", _manifest())
+    assert len(why) == 1 and "calibration window" in why[0], why
+
+
+def test_an_empty_take_refuses_even_with_its_record_made_to_agree(tmp_path):
+    """Edge: `periods` rewritten to 0 as well, so the lengths agree -- and no
+    calibration window can lie inside an empty take."""
+    ref = _reference_of_length(tmp_path, 0)
+    _rewrite_record(ref, "held-default", lambda rec: rec.update(periods=0))
+    with pytest.raises(rc.Refused, match="calibration window"):
+        rc.load_reference(ref, "held-default")
+    assert rc.rr.reference_problems(ref, "held-default", _manifest())
+
+
+def test_length_is_counted_in_frames_not_samples(tmp_path):
+    """Edge: a two-channel take of half the frames carries the same number of
+    samples. `load_reference` indexes channel 0, so what it reads is frames,
+    and the guard must count what it reads."""
+    n = _committed_frames()
+    ref = _reference_of_length(tmp_path, n // 2, channels=2)
+    with pytest.raises(rc.Refused) as e:
+        rc.load_reference(ref, "held-default")
+    assert f"{n // 2}" in str(e.value) and f"{n}" in str(e.value), str(e.value)
+    assert rc.rr.reference_problems(ref, "held-default", _manifest())
+
+
+def test_a_two_channel_take_of_the_whole_length_still_loads(tmp_path):
+    """Its twin: the same samples over the full `periods` frames IS the take
+    the record describes. A guard that counted samples would refuse it."""
+    n = _committed_frames()
+    ref = _reference_of_length(tmp_path, n, channels=2)
+    loaded = rc.load_reference(ref, "held-default")
+    assert loaded["x"].size == n
+    assert rc.rr.reference_problems(ref, "held-default", _manifest()) == []
+
+
+def test_a_longer_take_refuses_too(tmp_path):
+    """The other direction: padded past its end and re-hashed, the record
+    untouched."""
+    n = _committed_frames()
+    ref = _reference_of_length(tmp_path, n + 1000)
+    with pytest.raises(rc.Refused) as e:
+        rc.load_reference(ref, "held-default")
+    assert f"{n + 1000}" in str(e.value) and f"{n}" in str(e.value), str(e.value)
+
+
+def test_a_take_truncated_on_disk_refuses_though_its_header_still_promises_the_whole(tmp_path):
+    """The accidental shape of the same cut: a half-copied file whose header
+    still declares the committed length. The guard must count the frames it
+    can read, not the frames the header promises."""
+    n = _committed_frames()
+    frames_lost = 1000
+    ref = _copy_reference_corpus(tmp_path)
+    p = ref / "held-default.wav"
+    b = bytearray(p.read_bytes())
+    del b[-2 * frames_lost:]
+    p.write_bytes(bytes(b))
+    _rewrite_record(ref, "held-default", lambda rec: rec.update(wav_sha256=rc.sha256_file(p)))
+    with wave.open(str(p), "rb") as w:
+        assert w.getnframes() == n, "the header must still promise the whole take"
+    with pytest.raises(rc.Refused,
+                       match=f"{n - frames_lost} frames, its record describes {n} periods"):
+        rc.load_reference(ref, "held-default")
+    assert rc.rr.reference_problems(ref, "held-default", _manifest())
+
+
+def test_the_ci_check_sees_a_non_16bit_take_the_trial_refuses(tmp_path):
+    """Agreement beyond length: `reference_problems` reads the WAV the trial
+    reads, so a 24-bit take -- refused by `load_reference` since #784 -- is the
+    CI check's problem too, not a pass on its hash alone. Caught by the common
+    base: this refusal is raised by rr.read_wav_int16, a sibling of rc.Refused."""
+    ref = _copy_reference_corpus(tmp_path)
+    p = ref / "held-default.wav"
+    with wave.open(str(p), "rb") as w:
+        sr, n = w.getframerate(), w.getnframes()
+        x = np.frombuffer(w.readframes(n), dtype="<i2").astype("<i4")
+    with wave.open(str(p), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(3)
+        w.setframerate(sr)
+        w.writeframes(x.tobytes())
+    _rewrite_record(ref, "held-default", lambda rec: rec.update(wav_sha256=rc.sha256_file(p)))
+    with pytest.raises(refusal.Refused, match="16-bit"):
+        rc.load_reference(ref, "held-default")
+    why = rc.rr.reference_problems(ref, "held-default", _manifest())
+    assert len(why) == 1 and "16-bit" in why[0], why
+
+
+def test_an_unreadable_release_manifest_refuses_not_errors(tmp_path):
+    """#784 site 2, second reachable path: analyse -> resolve_image ->
+    rr.load_manifest refusing (unreadable manifest) yields REFUSED, not
+    ERROR."""
+    bad = tmp_path / "manifest.json"
+    bad.write_text("{ this is not json")
+    rec = rc.analyse(tmp_path / "bundle-unused", manifest_path=bad)
+    assert rec["verdict"] == rc.REFUSED, rec["reasons"]
+    assert "unreadable" in rec["reasons"][0]
+
+
+def test_an_internal_valueerror_is_still_an_execution_error(clean, tmp_path, monkeypatch):
+    """#784: the repair must not widen the deliberately-total handler -- a
+    genuine implementation error inside the same try is still an EXECUTION
+    ERROR (plan090), proving the sibling-class handler catches only refusals."""
+    d = _copy(clean, tmp_path)
+
+    def boom(*a, **k):
+        raise ValueError("an implementation error")
+    monkeypatch.setattr(rc, "check_session", boom)
+    rec = rc.analyse(d, allow_synthetic=True)
+    assert rec["verdict"] == rc.ERROR and "ValueError" in rec["reasons"][0]
 
 
 # ---- the controls -------------------------------------------------------------

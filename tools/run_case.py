@@ -95,8 +95,35 @@ that are easy to get wrong are injectable and are checked in
     REF_MISSING    point the reference at a file that is not there: the case
                    MUST come back `no verdict`, with a stated reason
 
-`--inject` refuses to write into `docs/scorecard/results`. A control's output
-is not evidence about the instrument and must never be mistaken for it.
+`--inject` refuses to write into `docs/scorecard/results`, and into
+`build/scorecard`, where the board's response curves and rendered WAVs live: a
+filter case's curve and a drum or ensemble case's WAV are written beside the
+record (`response_destination`, `wav_destination`). Drum and ensemble controls
+also refuse a final WAV path that refers to the case's published recording,
+including through a linked model-twin directory or a hard link (#1414). A
+control's output is not evidence about the instrument and must never be
+mistaken for it.
+
+A CLEAN run is the one those refusals cannot cover. Until #1422 both mono
+writers chose the published WAV themselves and were never told the results
+directory, so a run given a `--results` of its own still wrote the file the
+board's row names. A clean off-board run's model WAV now goes beside the JSON,
+including under model-twin/ when the case has an RTL anchor. A run whose WAV would be
+the published one -- `build/scorecard` for an M5 case, its own directory for
+M1A -- is refused before anything runs, with the case, the published WAV and
+the colliding destination on stderr.
+
+The same question is asked of every family's artefact (#1430). A drum,
+ensemble or filter case given `--results build/scorecard` was off the board
+by the `--inject` refusals' definition and on it by the file's: "beside the
+record" named the published WAV or curve itself, and a clean run replaced it
+with nothing injected to refuse. `artefact_destination` now asks each chosen
+case, before anything runs, where its artefact will go, and refuses the
+invocation when that is the board's own file -- however it is spelled: a
+symlinked or `..`-ridden directory, a symlink to the file, a hard link to it.
+Only a run that will write the artefact is asked. `--no-audio` writes none,
+for M5 too: its writer ignored the flag until #1430, which is how an
+`--expect` control's clean baseline came to write the published model WAV.
 
 PROVENANCE, AND THE EXIT CODE
 -----------------------------
@@ -148,12 +175,15 @@ from scipy.io import wavfile                                         # noqa: E40
 from scipy.signal import butter, sosfiltfilt                         # noqa: E402
 
 import audio_measure as am                                           # noqa: E402
+from finite_number import is_finite_number                           # noqa: E402
 import drum_verify as dv                                             # noqa: E402
 import holdout                                                       # noqa: E402
+import i2s_transcript                                                # noqa: E402
 import refprofile as rp                                              # noqa: E402
 import mono_m5a_score as mono_m5a                                    # noqa: E402
 import provenance                                                    # noqa: E402
 import partial_trajectory as PT                                      # noqa: E402
+import preparation_contract as prep_contract                         # noqa: E402
 
 CASES_CSV = ROOT / "docs" / "scorecard" / "cases.csv"
 RESULTS = ROOT / "docs" / "scorecard" / "results"
@@ -166,16 +196,37 @@ SR_OURS = 48000
 #   git clone --depth 1 https://github.com/tidalcycles/sounds-tr808-fischer /tmp/tr808-ref
 REFS_ENV = "GF180_TR808_REFS"
 REFS_DEFAULT = "/tmp/tr808-ref"
+# Legacy spelling, still honoured as an ALIAS (measure_partial_balance used it as
+# its only name). Setting both to different values is an error, not a pick.
+REFS_ALIAS_ENV = "TR808_REFS"
 # Set to 1 where the reference-integration tests are a REQUIRED gate: a missing
 # corpus then fails them (REFUSED) instead of skipping, because a required
 # job that goes green through skips has checked nothing.
 REFS_REQUIRED_ENV = "GF180_REQUIRE_TR808_REFS"
 
 
+def refs_child_env(path) -> dict:
+    """Environment overlay that points a CHILD process's configured_refs() at
+    `path`. The variable names stay owned here (#522); the alias is blanked
+    (falsy to configured_refs) so an inherited one cannot make the child
+    REFUSE on disagreement."""
+    return {REFS_ENV: str(path), REFS_ALIAS_ENV: ""}
+
+
 def configured_refs() -> pathlib.Path:
-    """The one place the corpus location is decided: ${GF180_TR808_REFS}, else
-    /tmp/tr808-ref. The CLI default and the tests both read it here."""
-    return pathlib.Path(os.environ.get(REFS_ENV) or REFS_DEFAULT)
+    """The one place the corpus location is decided: ${GF180_TR808_REFS} (alias
+    ${TR808_REFS}), else /tmp/tr808-ref. The CLI default, the tests and EVERY
+    probe read it here; tools/test_corpus_path_single_source.py fails if any
+    other module reads the variable or the default itself (#522).
+
+    The path names the Fischer repository ROOT: `<refs>/bd8/BD5050.WAV`
+    (model/drum_verify.REF_MAIN), not its parent. If both variables are set and
+    disagree this raises rather than silently choosing one."""
+    main, alias = os.environ.get(REFS_ENV), os.environ.get(REFS_ALIAS_ENV)
+    if main and alias and pathlib.Path(main) != pathlib.Path(alias):
+        raise RuntimeError(f"REFUSED: {REFS_ENV}={main} and {REFS_ALIAS_ENV}={alias} disagree; "
+                           f"unset {REFS_ALIAS_ENV}")
+    return pathlib.Path(main or alias or REFS_DEFAULT)
 REF_ID = ("Fischer/Technopolis 1994, CC0-1.0 via TidalCycles, real TR-808 "
           "s/n 103852, individual voice outputs, 16-bit/44.1 kHz")
 
@@ -619,7 +670,7 @@ def _effective_span_s(p, sr: int, *, centroid_s: float | None = None) -> float:
     return length_s * u * (1.0 - math.exp(-1.0 / u))
 
 
-def band_pair_decay_bias_db(x, sr: int, band_a, band_b) -> float:
+def band_pair_decay_bias_db(x, sr: int, band_a, band_b) -> float | None:
     """How much of a fixed-window `band_pair_db` is the DECAY rather than the
     balance, estimated from the record itself.
 
@@ -635,9 +686,22 @@ def band_pair_decay_bias_db(x, sr: int, band_a, band_b) -> float:
     `band_energy` requires would otherwise charge that lead to both bands and
     pull every span towards the record length.
 
+    Returns None when the bias is UNDEFINED, rather than 0 (#1743): a band
+    with no energy after the onset -- `_effective_span_s` reads that as the
+    stationary case, the record length, so two silent bands read a span ratio
+    of 1 -- or a span of exactly 0 on either side, a record more impulsive
+    than the filter's own ring, where two zeros have no ratio. Until #1743 the
+    last line divided `max(span, 1e-300)` by `max(span, 1e-300)` and both read
+    0.0 dB. The early `return 0.0` guards are the document's own
+    no-correction case for a record too short to estimate on, not silence.
+
     Validated against known tau pairs in `tools/probes/estimator_domains.py` 2."""
     from scipy.signal import sosfiltfilt
     x = np.asarray(x, dtype=np.float64)
+    # Silence is judged BEFORE the short-record no-correction defaults below: a
+    # 16-sample record of zeros is silent, not "too short to estimate on".
+    if not (np.isfinite(x).all() and bool(np.any(x != 0.0))):
+        return None
     if len(x) < 8:
         return 0.0
     i0 = _onset_index(x)
@@ -650,9 +714,13 @@ def band_pair_decay_bias_db(x, sr: int, band_a, band_b) -> float:
         if len(seg) <= _sosfiltfilt_padlen(sos):
             return 0.0
         p = sosfiltfilt(sos, seg) ** 2
+        if not (np.isfinite(p).all() and float(p.sum()) > 0.0):
+            return None
         c = _centroid_s(p, sr) - _band_ring_centroid_s(sr, band, len(seg))
         spans.append(_effective_span_s(p, sr, centroid_s=max(c, 0.0)))
-    return 10.0 * math.log10(max(spans[0], 1e-300) / max(spans[1], 1e-300))
+    if spans[0] <= 0.0 or spans[1] <= 0.0:
+        return None
+    return 10.0 * math.log10(spans[0] / spans[1])
 
 
 def _line_edge_margin(x, sr: int, band) -> tuple:
@@ -731,6 +799,9 @@ def band_pair_db(x, sr: int, band_a, band_b, *, floor_db: float = -80.0,
                     **detail)
     if min_decay_bias_db is not None:
         bias = band_pair_decay_bias_db(x, sr, band_a, band_b)
+        if bias is None:
+            return am.Estimate(None, False, "the decay bias is undefined: a band holds no energy "
+                               "after the onset, or has a zero effective span", detail, BAND_PAIR_DOMAIN)
         detail["decay_bias_db"] = bias
         if abs(bias) > min_decay_bias_db:
             return BAND_PAIR_DOMAIN.refuse(
@@ -1531,10 +1602,24 @@ def highpass(y, sr: int, hz: float, order: int = 4) -> np.ndarray:
 # go stale, and this one gained eight entries while this runner was being written.
 REF_MAIN = dv.REF_MAIN
 
-class Refused(Exception):
-    """A precondition of the apparatus failed. REFUSED is a first-class
-    outcome here, distinct from pass and from fail: the case is written as a
-    no-verdict carrying this reason, and never as a number."""
+#: A precondition of the apparatus failed. REFUSED is a first-class outcome
+#: here, distinct from pass and from fail: the case is written as a no-verdict
+#: carrying this reason, and never as a number. Defined in
+#: `preparation_contract` (#163) so that the pair-site contract raises THIS
+#: class, which every caller of `drum_measurements` already turns into a
+#: REFUSED record; `rc.Refused` is the same object it always was to them.
+Refused = prep_contract.Refused
+
+
+def require_int16_pcm(x, path, refuse=Refused):
+    """REFUSE any WAV the `/32768.0` full-scale divisor is not correct for (#1117).
+
+    `/32768` is only the 16-bit divisor: `scipy.io.wavfile.read` returns 24-bit
+    PCM as left-justified int32, which that divisor reads 96 dB hot, and
+    float32 or uint8 files are wrong by other factors, with nothing raised.
+    Same refusal shape as `model/test_discrimination.read_wav` (#817)."""
+    if x.dtype != np.int16:
+        raise refuse(f"{path}: {x.dtype} samples, expected 16-bit PCM (int16)")
 
 
 def load_reference(voice: str, refdir: pathlib.Path, inject: str = "") -> tuple:
@@ -1548,6 +1633,7 @@ def load_reference(voice: str, refdir: pathlib.Path, inject: str = "") -> tuple:
     if not path.exists():
         raise Refused(f"reference recording missing: {rel} under {refdir}")
     sr, x = wavfile.read(str(path))
+    raw = x                       # keep the dtype: the width guard below needs it
     x = np.asarray(x, dtype=np.float64)
     if x.ndim > 1:
         x = x.mean(axis=1)
@@ -1560,6 +1646,11 @@ def load_reference(voice: str, refdir: pathlib.Path, inject: str = "") -> tuple:
         am.require_finite(x, f"reference recording {rel}")
     except am.NonFiniteAudio as why:
         raise Refused(str(why)) from why
+    # Width guard (#1117) goes AFTER the finiteness assert, not before: an int16
+    # file cannot hold a NaN, so guarding first would make `require_finite`
+    # unreachable here (a float32 NaN would get the format refusal instead).
+    # Nothing between the read and this line depends on the sample width.
+    require_int16_pcm(raw, path)
     if am.is_silent(x):
         raise Refused(f"reference recording {rel} is silent")
     if inject == "REF_F0_20PCT":
@@ -2311,13 +2402,13 @@ def filt_rolloff(cut_hz: float):
     16.8 % (issue #169). Bounds actually enforced:
     test_run_case.py::test_filt_rolloff_is_nearly_scale_invariant.
 
-    Relation to `reference_compare.response_row`: that function places its
-    slope band from a corner measured without `ref_db` (moving-median passband
-    reference), whereas this uses the DC-plateau reference, so the two do NOT
-    agree by construction; they share the 2.2-7x band definition applied to
-    differently referenced corners. Whether `response_row` and
-    `sound_report._corner` should move is a separate qualification question,
-    not decided here.
+    Relation to `reference_compare.response_row`: since #546 that function also
+    reads its corner against the DC-plateau reference (`am.corner_dc_referenced`),
+    so the two share the corner definition and the 2.2-7x band. They still differ
+    where the plateau refuses: `response_row` yields no slope there, this
+    profile's `_ref_band` does the same. The moving-median convention they used
+    to share read an ideal 4-pole +82 / +25 / +6 % high at 100 / 200 / 400 Hz
+    (tools/probes/corner_reference_convention.py).
 
     Refuses whenever `slope_db_oct` refuses -- a curve that is not a straight
     line over the band has no slope, and that refusal is what found the
@@ -2538,30 +2629,40 @@ def _legacy_reads(ref_f, cut, res, amp, open_f, open_hz):
 
 
 def run_filter_case(case: dict, inject: str, keep_audio: bool, *,
-                    engine_path=None, engine: str | None = None,
-                    artifact_tag: str = "") -> dict:
+                    engine_path=None,
+                    response_dest: pathlib.Path | None = None) -> dict:
     """One F1 case, scored against its frozen Surge clip.
 
     `engine_path` replaces the model filter path with any object offering
-    `SelectedFilterPath`'s interface (`curve`, `record`, `probe_profile`,
+    `SelectedFilterPath`'s interface (`engine`, `curve`, `record`, `probe_profile`,
     `calibration`, `match`, `path_version`). That is how a case is anchored on
     another engine -- `tools/score_f1_rtl.py` passes the RTL filter chain -- and
     it exists so the RTL reading and the `fixed-model` reading it is compared
     with come out of the SAME estimators, references and tolerance policy. A
     second copy of this function would have been free to drift from its twin.
-    `engine` names what produced the numbers and lands on the record; a caller
-    that swaps the path and forgets the label is refused below.
+    The record's engine is the PATH's own `engine` attribute (the fixed model's
+    path declares `fixed-model`, the RTL chain `integrated-rtl`); there is no
+    second, independently selectable label to disagree with it (#1492). A
+    substituted path that declares none, or declares the fixed model's, is
+    refused below.
+
+    `response_dest` is the file the response curve is written to, resolved by
+    the caller from where the record goes (`response_destination`); both CLIs
+    pass it. Left at None, a caller that states no results directory gets the
+    established model path. This function never places the curve itself, which
+    is what let every caller's run share one file (#1412).
     """
     # Asserted before anything is loaded or rendered, so a caller that swaps the
     # engine and forgets to say so cannot spend twenty minutes of simulation
     # producing a record labelled with the wrong engine.
-    if engine_path is not None and (engine or ENGINE) == ENGINE:
-        raise Refused(f"a substituted filter path must name its engine; this one would "
-                      f"have been recorded as {ENGINE!r}")
-    if engine_path is not None and inject:
-        raise Refused("a substituted filter path and a reference-side injection cannot be "
-                      "combined: the control would not say which side moved")
-    record_engine = engine or ENGINE
+    if engine_path is not None:
+        record_engine = getattr(engine_path, "engine", None)
+        if not isinstance(record_engine, str) or record_engine.strip() in ("", ENGINE):
+            raise Refused(f"a substituted filter path must name its engine with a nonblank "
+                          f"string distinct from {ENGINE!r}, got {record_engine!r}")
+        if inject:
+            raise Refused("a substituted filter path and a reference-side injection cannot be "
+                          "combined: the control would not say which side moved")
     cid = case["case_id"]
     spec = filter_spec(cid)
     required = [m.strip() for m in case["required_measurements"].split(";") if m.strip()]
@@ -2578,8 +2679,11 @@ def run_filter_case(case: dict, inject: str, keep_audio: bool, *,
         raise Refused("the cutoff clip and the wide-open clip do not share one probe grid")
     import f1_filter_path as fp
     try:
-        path = engine_path if engine_path is not None else fp.SelectedFilterPath(
-            substitute_profile="legacy" if inject == "F1_LEGACY_SUBSTITUTE" else None)
+        path = engine_path
+        if path is None:
+            path = fp.SelectedFilterPath(
+                substitute_profile="legacy" if inject == "F1_LEGACY_SUBSTITUTE" else None)
+            record_engine = path.engine
         ours_g, ours_info = path.curve(dut_f, cut, spec["res_ours"], amp)
         ours_open_g, ours_open_info = path.curve(open_f, spec["open_hz"], spec["res_ours"], amp)
     except fp.Refused as e:
@@ -2613,7 +2717,8 @@ def run_filter_case(case: dict, inject: str, keep_audio: bool, *,
     audio = f"reference {spec['ref_clip']} (frozen, sha256 {meta['sha256'][:12]})"
     audio_path = "not written (--no-audio)"
     if keep_audio:
-        pth = AUDIO_OUT / f"{cid}-ours-response{artifact_tag}.json"
+        pth = (AUDIO_OUT / f"{cid}-ours-response.json"
+               if response_dest is None else response_dest)
         pth.parent.mkdir(parents=True, exist_ok=True)
         pth.write_text(json.dumps({"freqs_hz": [float(f) for f in dut_f],
                                    "reference_freqs_hz": [float(f) for f in ref_f],
@@ -2625,7 +2730,7 @@ def run_filter_case(case: dict, inject: str, keep_audio: bool, *,
                                    "cut_hz": cut, "res_ours": spec["res_ours"],
                                    "res_reference": spec["res_ref"], "amp": amp},
                                   indent=1) + "\n")
-        audio_path = str(pth.relative_to(ROOT))
+        audio_path = stated_path(pth.resolve())
         audio = f"{audio}; ours {audio_path}"
 
     import reference_rigs as rr
@@ -3186,6 +3291,11 @@ worktree_state = provenance.worktree_state
 _file_sha = provenance.file_sha
 _now = provenance.now
 
+# The bench prints this, whole, on the exit-0 path of an M5A run and nowhere
+# else. It is the question that is the M5A runner's own; whether the transcript
+# is one clean, un-injected PASS from a named simulator is `i2s_transcript`'s.
+M5A_SPI_I2S_VERIFIED = "M5A path verified from SPI pins through the production voice and I2S pins"
+
 
 def mono_reference_pulse_mapping(manifest: dict) -> str:
     """Summarize only waveform labels the reference actually classified."""
@@ -3416,7 +3526,7 @@ RUBRIC_CHANGE = "rubric change (measurement-version change), not a sound change"
 MODEL_TWIN_DIR = "model-twin"
 
 
-def result_destination(dest: pathlib.Path, res: dict) -> pathlib.Path:
+def result_destination(dest: pathlib.Path, res: dict, *, prepare: bool = True) -> pathlib.Path:
     """Where this result may be written, which is not always where it was asked
     to go.
 
@@ -3431,22 +3541,296 @@ def result_destination(dest: pathlib.Path, res: dict) -> pathlib.Path:
 
     So an anchor is kept and the model result is written beside it under
     `results/model-twin/`, with the swap announced. Neither is discarded, and
-    `tools/compare_ensemble_candidate.py` is the tool that compares them."""
+    `tools/compare_ensemble_candidate.py` is the tool that compares them.
+    Pass `prepare=False` to locate the record before writing a WAV or filter
+    curve beside it. The lookup skips directory creation and the write announcement."""
     if res.get("engine") == "integrated-rtl" or not dest.is_file():
         return dest
     try:
         held = json.loads(dest.read_text())
-    except (OSError, ValueError):
-        return dest
+    except (OSError, ValueError) as e:
+        # Unreadable is not "not an anchor": it may BE an anchor (a 25-minute
+        # RTL run) that is merely damaged, and the caller is about to write, so
+        # a model result must not overwrite it (#610). An integrated-rtl result
+        # returned `dest` above, but that only SELECTS the destination: the
+        # write path (`write_result`) then runs `carry_rubric_history`, which
+        # refuses the corrupt record too, so no engine repairs it. Restoring it
+        # from git is the only repair, by design.
+        raise Refused(f"{dest} is present but unreadable ({type(e).__name__}: {e}); "
+                      f"it may be an integrated-rtl anchor, so a {res.get('engine')} "
+                      f"result will not overwrite it. Restore it from git.")
     if held.get("engine") != "integrated-rtl":
         return dest
     twin = dest.parent / MODEL_TWIN_DIR / dest.name
+    if not prepare:
+        return twin
     twin.parent.mkdir(parents=True, exist_ok=True)
     print(f"{dest.stem}: {dest.name} holds an integrated-rtl measurement "
           f"({held.get('source_commit', '?')}); this {res.get('engine')} result is written to "
           f"{twin.relative_to(dest.parent.parent) if dest.parent.parent in twin.parents else twin}"
           f" rather than replacing it. Neither is discarded.")
     return twin
+
+
+def stated_path(path: pathlib.Path) -> str:
+    """A path as a record states it: relative to the checkout while it is
+    inside one, absolute once it is not.
+
+    `path.relative_to(ROOT)` raised for anything outside the checkout, so an
+    artefact written out there could not have been recorded at all."""
+    if path.is_relative_to(ROOT):
+        return str(path.relative_to(ROOT))
+    return str(path if path.is_absolute() else path.resolve())
+
+
+def on_board(results_dir: pathlib.Path) -> bool:
+    """Whether `--results` is the published results directory, however it is
+    spelled. The one question every artefact's placement asks, asked here so
+    that no writer answers it by a comparison of its own."""
+    return results_dir.resolve() == RESULTS.resolve()
+
+
+def artefact_directory(results_dir: pathlib.Path, *,
+                       model_record_case: str | None = None) -> pathlib.Path:
+    """Choose where to write a filter response curve or a rendered WAV.
+
+    A run that lands on the board keeps the established directory under
+    `build/scorecard`, because that is the path the published records name
+    (`provenance.artefacts`). Off the board, a drum or ensemble WAV and this
+    runner's model filter curve follow their model record into `model-twin/`
+    when an RTL anchor occupies the requested JSON path; `model_record_case`
+    names the case whose record the artefact is written beside. An artefact
+    whose record another CLI writes straight into the requested directory --
+    the RTL scorer's curve -- states no case, and stays there.
+    Mono cases use `model_wav_destination` because M1A publishes its WAV
+    beside its frozen reference.
+
+    Both CLIs (`main` here and `tools/score_f1_rtl.py` for the RTL curve)
+    refuse an injected run whose requested directory is `AUDIO_OUT`, where
+    the run could overwrite a board artefact."""
+    if on_board(results_dir):
+        return AUDIO_OUT
+    if model_record_case is not None:
+        # An RTL anchor can already exist beyond a not-yet-created "missing/..".
+        # Look it up in the eventual directory, keeping --results as spelled.
+        directory = results_dir.resolve()
+        record = result_destination(directory / f"{model_record_case}.json",
+                                    {"engine": ENGINE}, prepare=False)
+        return results_dir / record.parent.relative_to(directory)
+    return results_dir
+
+
+def response_destination(results_dir: pathlib.Path, case_id: str,
+                         tag: str = "") -> pathlib.Path:
+    """Where a filter case's response curve is written, resolved through
+    `artefact_directory` from the same decision as the record's destination
+    rather than independently of it.
+
+    Until #1412 the writer took a file-name SUFFIX and chose the directory
+    itself, so every run of an engine wrote one shared file: an injected
+    control given a `--results` of its own still replaced the clean board
+    curve, and the control's record named the clean run's curve as its own.
+
+    Off the board this runner's model curve follows its record (#1450): when
+    an RTL anchor in the requested directory sends the record to
+    `model-twin/`, the curve is written there too. Until then the curve alone
+    stayed in the requested directory, so copying `model-twin/` carried the F1
+    score without the response it was read from. The RTL scorer's curve
+    (a `tag`, `tools/score_f1_rtl.py`) does not follow: that CLI writes its
+    record straight into the requested directory, and its curve belongs
+    beside it.
+
+    Off the board, a destination that IS the board's own curve for this case
+    is refused rather than returned (#1430). `--results build/scorecard` is
+    not the board, so "beside the record" names the published curve itself,
+    and a clean run carries no `--inject` for the earlier refusal to catch.
+
+    The directory is chosen once, by the call that returns it, and the check
+    is asked of that directory: wherever the curve is finally written, the
+    check has looked at the same place."""
+    name = f"{case_id}-ours-response{tag}.json"
+    model_record = None if tag else case_id
+    directory = artefact_directory(results_dir, model_record_case=model_record)
+    if not on_board(results_dir):
+        _refuse_published(directory.absolute(), AUDIO_OUT / name, case_id,
+                          own="response curve", kind="response curve")
+    return directory / name
+
+
+RENDERED_WAV_SUFFIX = {"drum": "-ours.wav", "ensemble": "-mix.wav"}
+
+
+def wav_destination(results_dir: pathlib.Path | None, case_id: str,
+                    suffix: str, *, injected: bool = False) -> pathlib.Path:
+    """Where a rendered WAV is written: through `artefact_directory`, under the
+    writer's own file name (`-ours.wav` for a drum case, `-mix.wav` for an
+    ensemble case).
+
+    Until #1414 both writers took no results directory and wrote `AUDIO_OUT`
+    whatever `--results` said, so an injected control given a directory of its
+    own still replaced the WAV a published record names, and the control's
+    record named that shared file as its own.
+
+    Off the board, a destination that IS the board's own WAV for this case is
+    refused rather than returned (#1430), on the file it resolves to: through
+    `model-twin/`, through a symlinked directory, or through a link to the WAV.
+    An injected control (`injected`) is refused the same file on its own terms,
+    wherever its directory is (#1414).
+
+    `None` is a caller that states no results directory -- today the one
+    direct caller, `tools/clap_d12a_probe.py`, which takes the clap's numbers
+    alone and writes no record. It gets the established shared path, as
+    `run_filter_case` gives its curve."""
+    filename = f"{case_id}{suffix}"
+    directory = artefact_directory(results_dir or RESULTS, model_record_case=case_id)
+    candidate = directory / filename
+    published = AUDIO_OUT / filename
+    if injected and _names_one_file(candidate, published):
+        raise Refused(f"{case_id}: --inject refuses to write {stated_path(candidate.absolute())}, "
+                      f"which is the published WAV {stated_path(published.resolve())}. "
+                      "Pass another --results.")
+    if results_dir is not None and not on_board(results_dir):
+        _refuse_published(directory.absolute(), published, case_id,
+                          own="WAV", kind="WAV")
+    return candidate
+
+
+#: The plans whose case writes a model WAV that a published record names.
+MODEL_WAV_KINDS = ("mono", "mono-bass")
+
+
+def published_model_wav(kind: str, case_id: str) -> pathlib.Path:
+    """The model WAV a published record of a mono family case names in
+    `provenance.artefacts.ours`: under the shared directory for M5
+    (`results/M5B.json` names `build/scorecard/M5B-model.wav`), beside its
+    frozen reference for M1A (`results/M1A.json` names
+    `docs/scorecard/mono-m1a-miniv3/m1a-model.wav`). Two directories, which is
+    why the mono writers cannot take `wav_destination` as it stands."""
+    if kind == "mono":
+        return wav_destination(RESULTS, case_id, "-model.wav")
+    if kind == "mono-bass":
+        import mono_m1a_score
+        return mono_m1a_score.PUBLISHED_MODEL_WAV
+    raise Refused(f"a {kind} case has no model WAV")
+
+
+def _names_one_file(candidate: pathlib.Path, published: pathlib.Path) -> bool:
+    """Whether `candidate` and `published` are one file: the same path once
+    symlinks, `.` and `..` are resolved -- or, both existing, the same inode,
+    which is what a hard link is and no path comparison can see. Two paths of
+    which one does not exist are not one file."""
+    candidate = candidate.resolve()
+    published = published.resolve()
+    if candidate == published:
+        return True
+    if not (candidate.exists() and published.exists()):
+        return False
+    return os.path.samefile(candidate, published)
+
+
+def _refuse_published(directory: pathlib.Path, published: pathlib.Path, case_id: str, *,
+                      own: str, kind: str) -> None:
+    """Refuse an off-board artefact destination that is the board's own file
+    for the same case (#1430). `directory` is where the artefact would go,
+    spelled as the run spelled its `--results`; `published` is the board's
+    file for it. One file by `_names_one_file`'s two tests, and by neither
+    more nor less, so a destination helper cannot be stricter or looser than
+    its sisters.
+
+    The destination is named as it was given and the published file as it
+    resolves, because those are the two things a person needs to see that
+    `--results` and the board's artefact are one path."""
+    candidate = directory / published.name
+    if _names_one_file(candidate, published):
+        raise Refused(f"{case_id}: --results would put this run's {own} at "
+                      f"{stated_path(candidate)}, which is the published {kind} "
+                      f"{stated_path(published.resolve())} that "
+                      f"{stated_path(RESULTS / f'{case_id}.json')} names; "
+                      "pass another --results")
+
+
+def model_wav_destination(results_dir: pathlib.Path, kind: str, case_id: str, *,
+                          keep_audio: bool = True) -> pathlib.Path | None:
+    """Where a CLEAN run's model WAV is written for a case of a mono family,
+    or `None` when the run writes none.
+
+    On the board it is the published WAV, so a default run keeps the path its
+    published record names. Anywhere else it is beside the selected model
+    record (under model-twin/ for an RTL anchor) under the same file name,
+    so a directory outside the checkout is stated
+    absolutely (`stated_path`) -- except when "beside the record" IS the
+    published WAV. `--results build/scorecard` (M5B) and `--results
+    docs/scorecard/mono-m1a-miniv3` (M1A) are legal spellings of exactly that:
+    the run would put its own render under the board row's name, and no
+    `--inject` refusal applies because nothing is injected. That destination
+    is refused, as the file it resolves to and not as the spelling given.
+
+    Until #1422 neither mono writer was told the results directory, so every
+    clean run wrote the published WAV whatever `--results` said.
+
+    An injected control's WAV is tagged with its injection and is not routed
+    here. `keep_audio` counts where the writer has it: without audio neither
+    mono writer writes a WAV, so no destination of such a run can collide.
+    (Until #1430 M5's measurement wrote its WAV whatever `--no-audio` said,
+    so for an M5 case the destination was checked whatever the flag said.)"""
+    published = published_model_wav(kind, case_id)
+    if not keep_audio:
+        return None
+    if on_board(results_dir):
+        return published
+    directory = artefact_directory(results_dir, model_record_case=case_id)
+    _refuse_published(directory.absolute(), published, case_id, own="model WAV", kind="WAV")
+    return directory.resolve() / published.name
+
+
+def artefact_destination(results_dir: pathlib.Path, kind: str, case_id: str, *,
+                         keep_audio: bool = True, injected: bool = False) -> pathlib.Path | None:
+    """The artefact a run of `case_id` writes that a published record names,
+    or `None` when the run writes none: the one question `main` asks of every
+    chosen case before anything runs.
+
+    It asks through the helpers the family's writer will use, so a refusal
+    raised here is the writer's own, raised before `base_check` and before a
+    sample is rendered rather than from inside the writer -- and so the two
+    cannot disagree about where the artefact goes. A plan with no artefact, or
+    a run that will not write one, has nothing that can collide.
+
+    A clean run is asked of every family (#1430). An injected run is asked only
+    of the rendered WAVs, whose final path can enter `model-twin/` or be a hard
+    link even in an ordinary results directory (#1414): a mono control's WAV
+    is tagged with its injection and is never the published name."""
+    if injected:
+        if keep_audio and kind in RENDERED_WAV_SUFFIX:
+            # main creates --results before measuring. Inspect its eventual
+            # directory even if a component before ".." does not exist yet.
+            return wav_destination(results_dir.resolve(), case_id,
+                                   RENDERED_WAV_SUFFIX[kind], injected=True)
+        return None
+    if kind in MODEL_WAV_KINDS:
+        return model_wav_destination(results_dir, kind, case_id, keep_audio=keep_audio)
+    if not keep_audio:
+        return None
+    if kind in RENDERED_WAV_SUFFIX:
+        return wav_destination(results_dir, case_id, RENDERED_WAV_SUFFIX[kind])
+    if kind == "filter":
+        return response_destination(results_dir, case_id)
+    return None
+
+
+def write_result(case: dict, dest: pathlib.Path, res: dict, *,
+                 carry_history: bool = True) -> pathlib.Path:
+    """The batch write path, in the order it must run: choose WHERE
+    (`result_destination`), carry the record's earlier scores
+    (`carry_rubric_history`), and only then write. Returns the path written.
+
+    Both guards raise `Refused` before a byte changes, so a corrupt existing
+    record is never overwritten by any engine (#600, #610). A `Refused` is not
+    caught here; inside `--batch` it ends the run (#615)."""
+    dest = result_destination(dest, res)
+    if carry_history:
+        carry_rubric_history(case, dest, res)
+    dest.write_text(json.dumps(res, indent=2, sort_keys=False) + "\n")
+    return dest
 
 
 def carry_rubric_history(case: dict, dest: pathlib.Path, res: dict) -> None:
@@ -3462,10 +3846,14 @@ def carry_rubric_history(case: dict, dest: pathlib.Path, res: dict) -> None:
     import scorecard
     old = None
     if dest.exists():
+        # A record that is present but unreadable is REFUSED, not read as "no
+        # earlier record": that dropped its rubric_history and the write that
+        # follows then overwrote it (#600).
         try:
             old = json.loads(dest.read_text())
-        except Exception:
-            old = None
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+            raise Refused(f"{dest} is present but unreadable ({type(e).__name__}: "
+                          f"{e}); its rubric_history would be lost. Restore it from git.")
     history = list((old or {}).get("rubric_history") or [])
     if old is not None:
         before, after = scorecard.evaluate(case, old), scorecard.evaluate(case, res)
@@ -3536,13 +3924,8 @@ def measure_pair(name, units, est, ours, ref, tol_rule, ctx, est_ref=None) -> di
     # An estimate that says ok with a non-finite number is refused HERE, at
     # the point of use: json writes NaN happily and the board must never be
     # handed one as an error (review of #241).
-    def _finite(v) -> bool:
-        try:
-            return math.isfinite(float(v))
-        except (TypeError, ValueError):
-            return False
     for side, e in (("reference", b), ("ours", a)):
-        if e.ok and not _finite(e.value):
+        if e.ok and not is_finite_number(e.value):
             return invalid_metric(units, f"{side}: estimator returned a non-finite "
                                          f"value {e.value!r}")
     if not b.ok:
@@ -3590,6 +3973,16 @@ def drum_measurements(voice: str, ours_x, ours_sr: int, ref_x, ref_sr: int,
     # was need opposite responses.
     ref_y = prepare(ref_x, ref_sr, side=f"the reference recording {rel}")
     ours_y = prepare(ours_x, ours_sr, side=f"our {voice} render")
+    # #163: the two calls above READ as symmetric, and #101, #160 F2 and #161
+    # were three comparisons that read exactly that way and were not. So the
+    # pair asserts the state `prepare` left both sides in -- rates windowed
+    # alike in samples, the guaranteed lead on each side, finite, not silent --
+    # and REFUSES, naming every violating field, before any metric runs. It
+    # compares apparatus state only: first sample, peak and length are the
+    # sounds' own and legitimately differ. tools/preparation_contract.py.
+    prep_contract.check_prepared_pair(
+        prep_contract.Side(f"the reference recording {rel}", ref_y, ref_sr),
+        prep_contract.Side(f"our {voice} render", ours_y, ours_sr))
     ref, ours = (ref_y, ref_sr), (ours_y, ours_sr)
     windowing = {"ours": lead_report(ours_x, ours_sr),
                  "reference": lead_report(ref_x, ref_sr)}
@@ -3609,7 +4002,13 @@ def drum_measurements(voice: str, ours_x, ours_sr: int, ref_x, ref_sr: int,
     return metrics, windowing
 
 
-def run_drum_case(case: dict, refdir: pathlib.Path, inject: str, keep_audio: bool) -> dict:
+def run_drum_case(case: dict, refdir: pathlib.Path, inject: str, keep_audio: bool, *,
+                  results_dir: pathlib.Path | None = None) -> dict:
+    """One drum case: our solo render against its Fischer recording.
+
+    `results_dir` is where this run's record goes, and so where its WAV is
+    written (`wav_destination`). A caller that states none -- one that writes
+    no record anywhere -- gets the established shared path."""
     voice = DRUM_CASE_VOICE[case["case_id"]]
     required = [m.strip() for m in case["required_measurements"].split(";") if m.strip()]
     base = {"engine": ENGINE, "case_id": case["case_id"], "subject": case["subject"],
@@ -3638,9 +4037,10 @@ def run_drum_case(case: dict, refdir: pathlib.Path, inject: str, keep_audio: boo
     import drums_fx as dx
     audio_path, audio = "not written (--no-audio)", f"reference {rel}; ours not written"
     if keep_audio:
-        p = AUDIO_OUT / f"{case['case_id']}-ours.wav"
+        p = wav_destination(results_dir, case["case_id"], RENDERED_WAV_SUFFIX["drum"],
+                            injected=bool(inject))
         write_wav16(p, ours_x, ours_sr)
-        audio_path = str(p.relative_to(ROOT))
+        audio_path = stated_path(p)
         audio = f"reference {rel}; ours {audio_path}"
 
     base.update({
@@ -3680,7 +4080,12 @@ def run_drum_case(case: dict, refdir: pathlib.Path, inject: str, keep_audio: boo
     return base
 
 
-def run_ensemble_case(case: dict, keep_audio: bool) -> dict:
+def run_ensemble_case(case: dict, keep_audio: bool, *,
+                      results_dir: pathlib.Path | None = None, injected: bool = False) -> dict:
+    """One ensemble case: the final mix against its own stems and schedule.
+
+    `results_dir` is where this run's record goes, and so where its WAV is
+    written (`wav_destination`), as in `run_drum_case`."""
     patch, dense = ENSEMBLE_CASES[case["case_id"]]
     required = [m.strip() for m in case["required_measurements"].split(";") if m.strip()]
     r = render_ensemble(patch, dense)
@@ -3731,9 +4136,10 @@ def run_ensemble_case(case: dict, keep_audio: bool) -> dict:
 
     audio = "not written (--no-audio)"
     if keep_audio:
-        p = AUDIO_OUT / f"{case['case_id']}-mix.wav"
+        p = wav_destination(results_dir, case["case_id"], RENDERED_WAV_SUFFIX["ensemble"],
+                            injected=injected)
         write_wav16(p, mix / 32768.0, sr)
-        audio = str(p.relative_to(ROOT))
+        audio = stated_path(p)
 
     return {
         "engine": ENGINE, "case_id": case["case_id"], "subject": case["subject"],
@@ -3784,7 +4190,13 @@ def run_case(case: dict, refdir: pathlib.Path, inject: str = "",
     records the read. A holdout scored like an ordinary development case is the
     failure this repository could not detect after the fact -- "there is no way
     to tell afterwards which it was" -- and it costs one function call to make
-    impossible."""
+    impossible.
+
+    `results_dir` is where this run's records go, and so where a filter case's
+    response curve, a drum or ensemble case's WAV and a mono case's model WAV
+    are placed beside the record (`response_destination`, `wav_destination`,
+    `model_wav_destination`); a caller that leaves it unstated gets the
+    established board path for them."""
     cid = case["case_id"]
     kind = plan_for(cid)
     if kind == "not-run":
@@ -3806,7 +4218,7 @@ def run_case(case: dict, refdir: pathlib.Path, inject: str = "",
             if inject:
                 res["INJECTED_CONTROL"] = inject
             return res
-    res = _measure_case(case, refdir, inject, keep_audio)
+    res = _measure_case(case, refdir, inject, keep_audio, results_dir=results_dir)
     if res is None:
         return None
     if block is not None:
@@ -3829,7 +4241,7 @@ def run_case(case: dict, refdir: pathlib.Path, inject: str = "",
 
 
 def _measure_case(case: dict, refdir: pathlib.Path, inject: str = "",
-                  keep_audio: bool = True) -> dict | None:
+                  keep_audio: bool = True, *, results_dir: str = "") -> dict | None:
     """The measurement itself. `run_case` is the entry point: it holds the
     holdout gate, which must not be reachable around."""
     cid = case["case_id"]
@@ -3839,21 +4251,44 @@ def _measure_case(case: dict, refdir: pathlib.Path, inject: str = "",
     base = _empty_record(case, refdir, inject)
     required = [m.strip() for m in (case.get("required_measurements") or "").split(";")
                 if m.strip()]
+    # Where this run's record goes, for every artefact written beside it; None
+    # when the caller states none, and each writer then takes the established
+    # shared path.
+    record_dir = pathlib.Path(results_dir) if results_dir else None
     try:
         if kind == "mono-bass":
             import mono_m1a_score
-            return mono_m1a_score.run(case, inject, keep_audio)
+            # An injected control's WAV keeps its injection-tagged name under the
+            # shared directory; a clean run's follows its record.
+            wav = None
+            if inject:
+                wav = AUDIO_OUT / f"M1A-{inject}-model.wav"
+            elif record_dir is not None:
+                wav = model_wav_destination(record_dir, kind, cid, keep_audio=keep_audio)
+            return mono_m1a_score.run(case, inject, keep_audio, wav_dest=wav)
         if kind == "drum":
-            return run_drum_case(case, refdir, inject, keep_audio)
+            return run_drum_case(case, refdir, inject, keep_audio, results_dir=record_dir)
         if kind == "ensemble":
-            return run_ensemble_case(case, keep_audio)
+            return run_ensemble_case(case, keep_audio, results_dir=record_dir,
+                                     injected=bool(inject))
         if kind == "filter":
-            return run_filter_case(case, inject, keep_audio)
+            # asked only of a run that will write the curve: `--no-audio` into
+            # the published directory is an ordinary off-board run (#1430)
+            dest = (response_destination(record_dir, cid)
+                    if record_dir is not None and keep_audio else None)
+            return run_filter_case(case, inject, keep_audio, response_dest=dest)
         if kind == "mono":
-            control_audio = (ROOT / f"build/scorecard/{cid}-model-control-{inject}.wav"
-                             if inject else None)
+            if inject:
+                output_path = AUDIO_OUT / f"{cid}-model-control-{inject}.wav"
+            elif record_dir is not None:
+                output_path = model_wav_destination(record_dir, kind, cid, keep_audio=keep_audio)
+            else:
+                # a caller that states no results directory: the writer's own path
+                output_path = None
+            # `keep_audio` reaches the writer itself (#1430): with it off no
+            # WAV is written, wherever this run's destination was going to be
             measured = mono_m5a.measure(case_id=cid, engine="selected", inject=inject,
-                                         output_path=control_audio)
+                                         output_path=output_path, keep_audio=keep_audio)
             report_path = None
             smoke_sha = None
             if cid == "M5A":
@@ -3869,9 +4304,21 @@ def _measure_case(case: dict, refdir: pathlib.Path, inject: str = "",
                     cwd=ROOT, capture_output=True, text=True, timeout=3600)
                 report_path.parent.mkdir(parents=True, exist_ok=True)
                 report_path.write_text(smoke.stdout + smoke.stderr)
-                if (smoke.returncode != 0 or "PASS --" not in report_path.read_text()
-                        or "M5A path verified" not in report_path.read_text()):
-                    raise mono_m5a.Refused(f"SPI-to-I2S M5A smoke did not pass; see {report_path.relative_to(ROOT)}")
+                text = report_path.read_text()
+                where = report_path.relative_to(ROOT)
+                if smoke.returncode != 0:
+                    raise mono_m5a.Refused(f"SPI-to-I2S M5A smoke did not pass; see {where}")
+                wav_path = smoke_dir / "m5a-i2s.wav"
+                if not wav_path.is_file():
+                    raise mono_m5a.Refused(f"SPI-to-I2S M5A smoke wrote no decoded WAV; see {where}")
+                # The transcript must be ONE clean PASS and must digest the WAV
+                # the bench wrote beside it: a control run, a run that also said
+                # `FAIL --` (#1376) or a transcript from another WAV is not evidence.
+                i2s_transcript.validate_clean_pass(
+                    text, wav_sha256=hashlib.sha256(wav_path.read_bytes()).hexdigest(),
+                    refuse=mono_m5a.Refused, prefix=f"SPI-to-I2S M5A smoke ({where}): ")
+                if M5A_SPI_I2S_VERIFIED not in text:
+                    raise mono_m5a.Refused(f"SPI-to-I2S M5A smoke did not verify the M5A path; see {where}")
                 smoke_sha = hashlib.sha256(report_path.read_bytes()).hexdigest()
             profile = mono_m5a.MANIFESTS[cid]
             manifest = json.loads(profile.read_text())
@@ -4005,8 +4452,7 @@ def control_outcome(expect: str, inject: str, case_ids: list[str],
 
     def valid_measurement(v: tuple) -> bool:
         state, worst = v[:2]
-        return (state in ("pass", "fail") and worst is not None
-                and math.isfinite(float(worst)))
+        return state in ("pass", "fail") and is_finite_number(worst)
 
     for cid in case_ids:
         baseline, result = clean[cid], injected[cid]
@@ -4042,6 +4488,9 @@ def control_outcome(expect: str, inject: str, case_ids: list[str],
 
 
 def cmd_list(cases: list[dict]) -> int:
+    if not cases:
+        print("0 cases match the selection")
+        return 0
     print(f"{'case':<7}{'family':<10}{'batch':<14}{'plan':<11}reason / reference")
     print("-" * 100)
     counts = {}
@@ -4092,7 +4541,11 @@ def main(argv=None) -> int:
     ap.add_argument("--list", action="store_true", help="print the plan and stop")
     ap.add_argument("--refs", default=str(configured_refs()),
                     help=f"the Fischer TR-808 corpus (default {REFS_DEFAULT}, ${REFS_ENV})")
-    ap.add_argument("--results", default=None, help="where result JSON goes")
+    ap.add_argument("--results", default=None,
+                    help="where result JSON goes; off the board, a filter case's "
+                         "response curve, a drum or ensemble case's WAV and a mono "
+                         "case's model WAV go beside it. A directory whose file would "
+                         "be the board's own published artefact is refused")
     ap.add_argument("--inject", default="",
                     choices=["", "REF_F0_20PCT", "REF_MISSING", "REF_CORNER_2X",
                              "MONO_PITCH_UP_25_CENTS", "CB_GATE_THE_SUM",
@@ -4103,7 +4556,8 @@ def main(argv=None) -> int:
                     choices=["", "pass", "fail", "no verdict", "changed"],
                     help="exit 1 unless every case lands in this state (for controls); "
                          "'changed' compares injected results with a clean run")
-    ap.add_argument("--no-audio", action="store_true", help="do not write the rendered WAVs")
+    ap.add_argument("--no-audio", action="store_true",
+                    help="do not write the rendered WAVs or response curves (any family)")
     ap.add_argument("--allow-stale", action="store_true",
                     help="run even though this tree is behind origin/main, and say so "
                          "on every record it writes")
@@ -4119,7 +4573,18 @@ def main(argv=None) -> int:
             sel = [c for c in sel if c["family"] == a.family]
         return cmd_list(sel)
 
-    by_id = {c["case_id"]: c for c in all_cases}
+    by_id = {}
+    for c in all_cases:
+        # keyed by case id, so of two rows of one id only the later would be
+        # selected and run, the earlier never seen (#2222). cases.csv is read
+        # by a bare csv.DictReader: no validator sits ahead of this.
+        if c["case_id"] in by_id:
+            n = sum(1 for other in all_cases if other["case_id"] == c["case_id"])
+            print(f"REFUSED: cases.csv holds case {c['case_id']!r} {n} times, and the runner "
+                  "selects a case by id: of two rows only the later would be run",
+                  file=sys.stderr)
+            return 2
+        by_id[c["case_id"]] = c
     chosen: list[dict] = []
     for cid in a.cases:
         if cid not in by_id:
@@ -4149,6 +4614,30 @@ def main(argv=None) -> int:
     if a.inject and outdir.resolve() == RESULTS.resolve():
         print("--inject refuses to write into docs/scorecard/results; pass --results",
               file=sys.stderr)
+        return 2
+    # Nor into the directory the board's response curves and rendered WAVs live
+    # in: a filter case's curve and a drum or ensemble case's WAV are written
+    # beside the results, so a control whose --results IS that directory would
+    # replace the clean board's own (#1412, #1414).
+    if a.inject and outdir.resolve() == AUDIO_OUT.resolve():
+        print(f"--inject refuses to write into {stated_path(AUDIO_OUT)}, where the "
+              "board's response curves and rendered WAVs live; pass another --results",
+              file=sys.stderr)
+        return 2
+    # Check every selected artefact before starting the batch. The final path
+    # can enter model-twin/ or be a hard link even in an ordinary results
+    # directory. A clean run is asked of every family: its artefact follows its
+    # record, so a --results whose "beside the record" IS the published one
+    # would put this run's own render or curve under the board row's name with
+    # nothing injected to refuse it (#1422 for the mono families, #1430 for the
+    # rest). An injected run is asked only what can overwrite a board file
+    # from an ordinary directory (#1414).
+    try:
+        for c in chosen:
+            artefact_destination(outdir, plan_for(c["case_id"]), c["case_id"],
+                                 keep_audio=not a.no_audio, injected=bool(a.inject))
+    except Refused as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
         return 2
 
     # The premise of the batch, asserted before any of it runs. A stale
@@ -4209,10 +4698,11 @@ def main(argv=None) -> int:
         injected_verdicts[cid] = (state, worst, why, res.get("note", ""))
         res.setdefault("provenance", {})["outcome_code"] = OUTCOME_CODE[state]
         if not a.dry_run:
-            dest = result_destination(outdir / f"{cid}.json", res)
-            if not a.inject:
-                carry_rubric_history(c, dest, res)
-            dest.write_text(json.dumps(res, indent=2, sort_keys=False) + "\n")
+            # A `Refused` from here (a corrupt existing record, #600/#610) is
+            # deliberately NOT caught: it ends the whole batch, because
+            # skipping the case would leave a stale record on the board that
+            # reads as current. Documented and tested (#615).
+            write_result(c, outdir / f"{cid}.json", res, carry_history=not a.inject)
         states[state] = states.get(state, 0) + 1
         code = max(code, OUTCOME_CODE[state])
         if "traceback" in res:

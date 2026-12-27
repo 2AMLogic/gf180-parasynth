@@ -15,7 +15,7 @@ python3 -m pytest tools/probes/dc_blocker.py tools/probes/test_dc_blocker_appara
 
 ## What the measurement says
 
-`COUPLE_K` is deliberately not in `docs/sensitivity/registry.json` yet: nothing ships (`COUPLE_OFF`), the corner is read off C49 / R176‖R177 rather than chosen, and `cutoff.txt` already sweeps K = 8…13 against a closed-form prediction; it must be registered in #510 before anything enables a corner.
+**Superseded note (2026-10-09): `coupling-k.json` is now in the registry (#551); the sentence below is the prototype-era record, kept as written.** `COUPLE_K` is deliberately not in `docs/sensitivity/registry.json` yet: nothing ships (`COUPLE_OFF`), the corner is read off C49 / R176‖R177 rather than chosen, and `cutoff.txt` already sweeps K = 8…13 against a closed-form prediction; it must be registered in #510 before anything enables a corner.
 
 At the circuit's own corner (`COUPLE_K = 10`, 7.46 Hz, read off the BD's C49 /
 R176‖R177 network), coupling on the drum bus before the output stage's clamp:
@@ -83,8 +83,7 @@ adding one sample of high-frequency content. The cymbal's HF *share* rises
 87.13 % → 91.50 % under coupling while its absolute 5–20 kHz energy moves
 **+0.00 dB**. `share_rise_is_lf_removal` is the rule that separates the two, and
 every share in `measure-*.txt` is labelled by it. No verdict in this directory
-is read off a share.
-<!-- claim: test=tools/probes/dc_blocker.py::test_band_energy_is_absolute_and_a_share_is_not -->
+is read off a share. <!-- claim: test=tools/probes/dc_blocker.py::test_band_energy_is_absolute_and_a_share_is_not -->
 The same rule must *not* fire when harmonics really are added, which is the
 control that makes it a discriminator rather than a filter.
 <!-- claim: test=tools/probes/dc_blocker.py::test_the_trap_rule_does_not_fire_on_real_new_harmonics -->
@@ -183,3 +182,10 @@ real work with its own verifiable deliverables — a register-contract decision
 (enable bit, whether K is a field), the RTL stage, bit-exactness against the
 model, then the I²S decode through `fpga/verify_fixture.py`. That is **#510**, filed rather than
 smuggled in here.
+
+## Residual-voice follow-up (2026-10-09, #152)
+
+The non-cymbal residual screen, the CH/RS detail and the offset-vs-skirt
+apparatus live in [`docs/residual-dc/`](../residual-dc/README.md). This
+directory's prototype findings are unchanged; one inherited explanation (the
+start-up tail as the cause of CH's shortfall) is NOT SUPPORTED there.

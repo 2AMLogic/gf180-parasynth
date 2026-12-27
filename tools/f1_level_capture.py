@@ -34,7 +34,9 @@ PRECONDITIONS, asserted at the point of use; each one REFUSES (exit 2)
   * host block and sample rate equal the frozen profile's (512 / 48 kHz). No
     clip automates a parameter, so the block rate cannot enter a number; it is
     asserted anyway because it is part of the rig's recorded state
-  * the rendered clip is finite, not silent, and its wide-open low band sits
+  * the rendered clip is finite, not EMPTY (#2066: an empty buffer is finite,
+    and summarising it raised `ValueError` where a refusal belongs), not
+    silent, and its wide-open low band sits
     within 6 dB of the frozen wide-open clip's (a gross wrong-state guard: a
     stray high cut or mute reads tens of dB down; it is NOT a level-dependence
     test, which is what the captures are for)
@@ -44,7 +46,8 @@ Octave: the stimulus enters through the Audio In oscillator, so no oscillator
 pitch/range setting is in the path; the held MIDI note only opens the gate.
 
 Exit: 0 verified, 1 a clip is present and is not what the manifest says,
-2 refused.
+2 refused (a clip the archive does not hold: nothing was compared). A run with
+both is 1 -- a measured disagreement outranks a refusal.
 """
 from __future__ import annotations
 
@@ -65,6 +68,8 @@ sys.path.insert(0, str(ROOT / "model"))
 sys.path.insert(0, str(ROOT / "tools"))
 
 import refprofile as rp        # noqa: E402
+import refusal
+import audio_measure as AM     # noqa: E402
 
 OK, FAIL, REFUSED = 0, 1, 2
 OUT_DIR = ROOT / "docs" / "scorecard" / "f1-level" / "captures"
@@ -87,8 +92,14 @@ READBACK_TOL = 0.005
 OPEN_GUARD_DB = 6.0
 
 
-class Refused(Exception):
+class Refused(refusal.Refused, Exception):
     pass
+
+
+class Unbindable(Refused):
+    """A precondition of ONE capture: the manifest does not name it, or the
+    archive does not hold the member it names. No comparison ran, so `verify`
+    counts it REFUSED; a capture that is present and disagrees is FAIL."""
 
 
 def amp_tag(amp: float) -> str:
@@ -191,6 +202,15 @@ def worker(amp: float, take: int, out: pathlib.Path) -> dict:
                           f"{dev.text(dev.I['f1_sub'])!r}")
         if abs(read - cut) / cut > READBACK_TOL:
             raise Refused(f"{cond}: cutoff readback {read} Hz vs commanded {cut} Hz")
+        # #2066: finiteness, then "is there a sample at all", then the level.
+        # An empty buffer is finite -- no sample in it is non-finite -- so the
+        # first half of the line below is False for it, the second half ran,
+        # and its `.max()` raised `ValueError` on zero samples where a refusal
+        # belongs. A SILENT render was refused correctly; only the empty buffer
+        # was missing, and it gets its own words so the two are not confused
+        # (`refprofile.EMPTY_RENDER_WHY`).
+        if rp.is_empty_render(y):
+            raise Refused(f"{cond}: {rp.EMPTY_RENDER_WHY}")
         if not np.all(np.isfinite(y)) or float(np.abs(y).max()) <= 1e-9:
             raise Refused(f"{cond}: non-finite or silent render")
         if cond == "open20k":
@@ -334,7 +354,7 @@ def load_capture(cond: str, amp: float, take: int, manifest: dict | None = None,
     m = manifest or load_manifest()
     key = clip_key(cond, amp, take)
     if key not in m["clips"]:
-        raise Refused(f"{key} is not a capture in the manifest")
+        raise Unbindable(f"{key} is not a capture in the manifest")
     meta = m["clips"][key]
     want = meta["sha256"]
     if inject == "TAMPERED":
@@ -343,7 +363,7 @@ def load_capture(cond: str, amp: float, take: int, manifest: dict | None = None,
         try:
             b = z.read(meta["archive_member"])
         except KeyError:
-            raise Refused(f"{key}: {meta['archive_member']} is absent from the archive")
+            raise Unbindable(f"{key}: {meta['archive_member']} is absent from the archive")
     if _sha(b) != want:
         raise Refused(f"{key} hashes {_sha(b)[:16]}, the manifest says {want[:16]}")
     from scipy.io import wavfile
@@ -368,17 +388,21 @@ def verify() -> int:
     except Refused as e:
         print(f"REFUSED  {e}")
         return REFUSED
-    bad = 0
+    bad = refused = 0
     for key, meta in sorted(m["clips"].items()):
         cond, tag, take = key.split("/")
         try:
             load_capture(cond, float(tag[1:]), int(take[4:]), m)
             print(f"ok       {key}  {meta['sha256'][:12]}")
+        except Unbindable as e:
+            refused += 1
+            print(f"REFUSED  {e}")
         except Refused as e:
             bad += 1
             print(f"FAIL     {e}")
-    print(f"{len(m['clips']) - bad} verified, {bad} failed")
-    return FAIL if bad else OK
+    print(f"{len(m['clips']) - bad - refused} verified, {bad} failed"
+          + (f", {refused} refused" if refused else ""))
+    return FAIL if bad else REFUSED if refused else OK
 
 
 def main(argv=None) -> int:
@@ -408,7 +432,7 @@ def main(argv=None) -> int:
                 print(f"take-to-take {k}: bit_identical={v['bit_identical']} "
                       f"max_abs_diff={v['max_abs_diff']}")
             return OK
-    except (Refused, rp.Refused) as e:
+    except (Refused, rp.Refused, AM.InsufficientEvidence, AM.NonFiniteAudio) as e:
         print(f"REFUSED  {e}")
         return REFUSED
     return verify()

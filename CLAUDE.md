@@ -130,12 +130,24 @@ What we have already found and had NOT filed until someone asked:
   does not say so.** The flow completes and yields a plausible-looking layout
   with no power delivery. Now klayout-tools#2086.
 
-Both sat in `pnr/klt/ladder_dp/run-klt.sh` as comments for weeks. The work of
-discovering them was done; only the filing was missing.
+Both sat as comments in `pnr/klt/ladder_dp/run-klt.sh` for weeks. The work of
+discovering them was done; only the filing was missing. Both fixes landed
+upstream in September and the script's patches were retired in #765 -- the
+historical script is `git show b9930a4a:pnr/klt/ladder_dp/run-klt.sh`, and
+`pnr/klt/ladder_dp/run_klt.py` is what runs the flow now.
+
+- **A killed `klt place-and-route` keeps routing and writes into the repo
+  hours later.** `openroad` is a containerised wrapper, so reaping the agent
+  does not reap the container: this directory acquired two sets of routed
+  artefacts with no response, no commit record and no invocation to attribute
+  them to, 14 h and 5 h after their runs had died. If your session is killed
+  mid-route, **do not trust what you find in the output directory** -- check
+  for a leftover container first. Now klayout-tools#5726
+  (`docs/tool-findings.md`).
 
 **The rule.** If you work around a tool rather than a bug in our design, the
 workaround is evidence and it goes upstream -- `2AMLogic/klayout-tools` for
-layout and flow, `rjwalters/loom` for agent orchestration. Record the exact
+layout and flow, `2AMLogic/loom` for agent orchestration. Record the exact
 version, the exact error, and the patch you applied. A workaround that lives
 only in a shell script is a finding nobody else can use.
 
@@ -379,15 +391,15 @@ Do not commit in the main checkout, and do not edit files another agent owns —
 your brief says which are yours. Expect to merge.
 
 <!-- BEGIN LOOM ORCHESTRATION -->
-This repository uses [Loom](https://github.com/rjwalters/loom) for AI-powered development orchestration — see the Loom repository for the full guide (roles, labels, worktrees, configuration). When installed, Loom also writes a locally-substituted copy of that guide to `.loom/CLAUDE.md`.
+This repository uses [Loom](https://github.com/2AMLogic/loom) for AI-powered development orchestration — see the Loom repository for the full guide (roles, labels, worktrees, configuration). When installed, Loom also writes a locally-substituted copy of that guide to `.loom/CLAUDE.md`.
 <!-- END LOOM ORCHESTRATION -->
 
 <!-- BEGIN LOOM ORCHESTRATION (AGENTS) -->
-This repository uses [Loom](https://github.com/rjwalters/loom) for AI-powered development orchestration (dual-runtime: Claude Code reads `CLAUDE.md`; OpenAI Codex CLI and other AGENTS.md-aware runtimes read this file). See the Loom repository for the full guide (roles, labels, worktrees, configuration). When installed, Loom also writes a locally-substituted copy of the runtime-neutral guide to `.loom/AGENTS.md`.
+This repository uses [Loom](https://github.com/2AMLogic/loom) for AI-powered development orchestration (dual-runtime: Claude Code reads `CLAUDE.md`; OpenAI Codex CLI and other AGENTS.md-aware runtimes read this file). See the Loom repository for the full guide (roles, labels, worktrees, configuration). When installed, Loom also writes a locally-substituted copy of the runtime-neutral guide to `.loom/AGENTS.md`.
 <!-- END LOOM ORCHESTRATION (AGENTS) -->
 
 <!-- BEGIN REPO-SKILLS -->
-This repository has [Repo Skills](https://github.com/rjwalters/repo) v0.19.5 installed —
+This repository has [Repo Skills](https://github.com/rjwalters/repo) v0.26.1 installed —
 general repository hygiene and environment commands invoked as `/repo:<command>`. Run
 `/repo:help` for the command list, or see `.claude/skills/repo/SKILL.md` for the full
 guide. Hygiene commands apply safe, reversible fixes by default and report each

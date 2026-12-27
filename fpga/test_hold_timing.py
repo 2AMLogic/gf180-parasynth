@@ -168,6 +168,52 @@ def test_a_stalled_burst_is_refused_and_the_note_released():
     assert v == ht.REFUSED and m["device"]["off"] is not None, why
 
 
+# ---- the declared domain's upper edge, and #458's probe inside it -------------
+@pytest.mark.parametrize("hold, runs", [(uh.HOLD_MAX_FRAMES, True),
+                                        (uh.HOLD_MAX_FRAMES + 1, False)])
+def test_the_domains_upper_edge(hold, runs):
+    """HOLD_MAX_FRAMES is declared, not estimated: the hold at exactly that
+    many frames is delivered, one frame more REFUSES before a byte leaves."""
+    m = ht.measure(ht.HELD_COMMANDS["held-default"], hold_frames=hold)
+    if runs:
+        v, why = ht.hold_verdict(m)
+        assert v == ht.PASS and m["actual_hold"] == hold, (why, m.get("host_record"))
+    else:
+        v, why = ht.hold_verdict(m, expect_refusal=True)
+        assert v == ht.REFUSED and "exceeds" in m["stderr_tail"], why
+        assert m["_harness"].sim.writes == [], "a refused hold left a write on the device"
+
+
+@pytest.mark.parametrize("rtt_ms", [0, 1, 5, 20, 50, 100])
+def test_the_wrap_guard_probe_never_narrows_the_declared_domain(rtt_ms):
+    """#458's probe runs before the domain's upper bound so an unreachable
+    hold is refused in the guard's own words. It must then refuse NOTHING the
+    domain admits -- a hold at HOLD_MAX_FRAMES passes the probe at every
+    anchor and round trip -- and must still refuse the historical 48000. Its
+    defeating input, stated: a probe lead wider than the 2048-frame margin
+    HOLD_MAX_FRAMES keeps below WRAP_HALF."""
+    for anchor in range(0, 1 << 16, 4093):
+        for hold in (uh.hold_min_frames(), 24_000, uh.HOLD_MAX_FRAMES):
+            uh.Bridge._refuse_unreachable_hold(
+                hold, rtt_frames=round(rtt_ms * uh.SR / 1000), lead=uh.MIN_LEAD_FRAMES + 1,
+                baud=uh.DEFAULT_BAUD, anchor_frame=anchor)
+        with pytest.raises(uh.Refused, match="use a shorter hold"):
+            uh.Bridge._refuse_unreachable_hold(
+                48_000, rtt_frames=round(rtt_ms * uh.SR / 1000), lead=uh.MIN_LEAD_FRAMES + 1,
+                baud=uh.DEFAULT_BAUD, anchor_frame=anchor)
+
+
+def test_an_unreachable_hold_is_refused_in_the_guards_words_before_any_write():
+    """Through the CLI (#1075's bringup contract): the 48000-frame hold is
+    REFUSED with the wrap guard's reason and the operator's instruction, and
+    the device's log holds no write at all."""
+    m = ht.measure(ht.HELD_COMMANDS["held-default"], hold_frames=48_000)
+    assert m["rc"] == 2, (m["rc"], m["stderr_tail"])
+    assert "inside the wrap guard" in m["stderr_tail"], m["stderr_tail"]
+    assert "use a shorter hold" in m["stderr_tail"], m["stderr_tail"]
+    assert m["_harness"].sim.writes == []
+
+
 # ---- the rolling verifier now enforces the hold it reports --------------------
 def test_the_rolling_verifier_enforces_the_requested_hold():
     """verify_rolling_playback's held branch used to record a number it called

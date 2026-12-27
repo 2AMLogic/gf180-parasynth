@@ -60,9 +60,18 @@ sys.path.insert(0, str(ROOT / "model"))
 import numpy as np  # noqa: E402
 
 import run_case as rc  # noqa: E402
+import refusal
+import run_all  # noqa: E402
 
 OUT_DIR = ROOT / "docs" / "scorecard" / "clap-d12a"
 RECORD = ROOT / "docs" / "scorecard" / "results" / "D12A.json"
+COMMITTED_RECORD_FIELDS = ("metrics", "windowing", "diagnostics", "source_commit", "analysis_run", "audio")
+
+
+def write_json(path, obj, default=None) -> None:
+    """Atomic replace (#882): a kill mid-write leaves the previous record
+    standing, not a truncated one."""
+    run_all.write_json_atomic(str(path), obj, default=default)
 MANIFEST_DEFAULT = pathlib.Path.home() / "dev" / "refs" / "tr808-fischer-85fbecf.sha256"
 PINNED_COMMIT = "85fbecf"
 
@@ -87,7 +96,7 @@ CANDIDATES = [
 ]
 
 
-class Refused(Exception):
+class Refused(refusal.Refused, Exception):
     """A precondition failed: the probe says so instead of producing numbers."""
 
 
@@ -370,6 +379,10 @@ def known_answer() -> dict:
 # ---------------------------------------------------------------------------
 def reproduce(refdir) -> tuple:
     committed = json.loads(RECORD.read_text())
+    missing = [f for f in COMMITTED_RECORD_FIELDS if f not in committed]
+    if missing:
+        raise Refused(f"the committed D12A record {RECORD} lacks {', '.join(missing)} -- "
+                      f"a partial record; nothing was compared")
     res = rc.run_drum_case(dict(case_id="D12A", subject="Clap / anchor",
                                 required_measurements="Burst timing; burst/tail ratio; decay"),
                            refdir, "", keep_audio=False)
@@ -598,7 +611,11 @@ def main(argv=None) -> int:
     ap.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 1))
     ap.add_argument("--known-answer-only", action="store_true")
     a = ap.parse_args(argv)
-    ka = known_answer()
+    try:
+        ka = known_answer()
+    except refusal.Refused as e:
+        print(f"REFUSED: {e}")
+        return 2
     print(f"known answer: {'PASS' if ka['ok'] else 'FAIL'} "
           f"({len(ka['cases'])} signals, {sum(len(r['mutants']) for r in ka['cases'])} mutant runs)")
     if a.known_answer_only:
@@ -616,8 +633,7 @@ def main(argv=None) -> int:
         print(f"REFUSED: {e}")
         return 2
     p = pathlib.Path(a.out)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(out, indent=1, sort_keys=False) + "\n")
+    write_json(p, out)
     print(f"reproduced D12A: {out['reproduction']['metrics']['burst/tail ratio']['error']} dB error; "
           f"ours sha256 {out['reproduction']['ours_float64_sha256'][:16]}")
     for r in out["sensitivity"]:

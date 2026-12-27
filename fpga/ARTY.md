@@ -102,6 +102,18 @@ Its start-red is the pre-#315 file that R0 and R1 were routed against, which
 fails `hier_separators` on lines 42 and 46.
 <!-- claim: test=fpga/test_verify_xdc_binding.py::test_red_first_the_constraints_r0_and_r1_shipped_fail_by_name -->
 
+The same binding on the REAL routed netlist — the only check that opens R1's
+checkpoint rather than a model of it — is `tools/probe_xdc_bindings.py`: it
+runs `xdc_bindings.tcl_assertions` twice in Vivado on the routed R1 `.dcp`
+(fixed XDC must bind its objects, R1's own XDC must make the assertion REFUSE
+on lines 42 and 46, R1 as-built must fail `uart_false`), asserting the
+checkpoint's digest before and after. It is a build-box probe: without Vivado
+or the named checkpoint it refuses (exit 2), which is the only outcome any
+other host ever sees of it, and that refusal is pinned by
+`fpga/test_probe_xdc_bindings.py` under `make verify` / `make verify-fast`.
+The checkpoint it wants is the one recorded in
+`reports/arty/r1-player-preview-2025.1/dsp-dpreg-evidence/routed_dcp.sha256`.
+
 What the wider scope also answers is the published images — R1
 (`r1-player-preview-2025.1`) was built on a branch that did not carry
 `383f10b`, so **its only divergence from this tree is the XDC**, which the
@@ -220,7 +232,9 @@ its predecessor only in the DSP fields and `published_evidence_sha256`, and
 `publish_arty.py <dir> --rederive-dsp` is a fixed point on it. To repeat:
 `python tools/dsp_dpreg_extract.py --box <host> --dcp <routed.dcp> \
 --dcp-sha256 <digest> --drc-rpt <drc.rpt> --evidence <fresh dir>/dsp-dpreg-evidence`,
-then `tools/dsp_dpreg_analyse.py --evidence …` and publish. If a checkpoint
+then `tools/dsp_dpreg_analyse.py --evidence …` and publish. When already on the
+Vivado host, pass `--box local` instead of a hostname: it runs the same steps on
+the box itself via `bash -c` / `cp` instead of `ssh` / `scp`. If a checkpoint
 no longer exists, its flag stays false until a re-implementation is
 extracted.
 
@@ -377,6 +391,15 @@ below mean **connector positions**, not FPGA package pins.
 | JB4 | C15 | external controller CS_N |
 | JB5 or JB11 | ground | controller ground |
 
+**DAC control pins are part of the wiring.** The PCM5102A's XSMT, FMT, FLT and
+DEMP inputs have no internal pull-ups. Adafruit 6250 supplies them on the
+board, so its MU/FM/FIL/DE pads are left unconnected. A generic purple PCM5102
+breakout does not: tie **XSMT to 3.3 V** (floating = hard mute), **FMT, FLT and
+DEMP to GND** (or confirm its back jumpers do). Omitting this is silent: every
+FPGA-side check passes with no sound (#460). No bitstream drives these pins:
+`arty_a7_sd_top` has no port for them and its XDC leaves the other JA positions
+unconstrained. Procedure: `docs/capture-r0.md` section 3.
+
 Use 3.3 V logic and a common ground. Power off while wiring. The
 [Adafruit breakout](https://www.adafruit.com/product/6250) accepts 3–5 V supply
 and 3.3 V data. Its default I2S configuration needs BCLK, WSEL and DIN, with no
@@ -453,8 +476,7 @@ with the reason written beside it, not a token output delay.
 `output_delay_exceptions == ["i2s_bclk"]` and binds evidence by wrapper
 (`VERIFICATION_BY_WRAPPER`). #406 decided that this wrapper is never a release
 image, rather than scoping the gate per wrapper. `publish_arty.py` refuses it
-because it has no entry, and `fpga/test_arty_sd_top.py` asserts that absence.
-<!-- claim: test=fpga/test_arty_sd_top.py::test_never_published_as_a_release_image -->
+because it has no entry, and `fpga/test_arty_sd_top.py` asserts that absence. <!-- claim: test=fpga/test_arty_sd_top.py::test_never_published_as_a_release_image -->
 Its build gate is `fpga/build_arty_sd.py`. It requires internal timing to pass
 (WNS ≥ 0, zero failing endpoints) and every XDC query to bind. The routed
 report's output ports must be classified as exactly: nothing unconstrained,
@@ -508,8 +530,9 @@ JA1 (G13) is driven low for SCK, BCK is on JA2 (B11), DIN on JA3 (A11), LCK
 on JA4 (D12), GND on JA5 and VIN on JA6. The published R0/R1 images keep the
 jumper layout in §Wiring (BCK on JA1, LCK on JA2, DIN on JA3), so **do not
 plug the breakout straight into an R0/R1 image**. The power pins line up, so
-nothing is damaged, but the signals are wrong. The breakout's back jumpers
-must set XSMT high (unmuted) and FMT low (I2S).
+nothing is damaged, but the signals are wrong. The breakout's control pins (or back jumpers)
+must set XSMT high (unmuted), FMT low (I2S), and FLT and DEMP low; see
+§Wiring.
 
 **On the bench.** Rebuild with `python fpga/build_arty_sd.py` on a Vivado 2025.1
 host. Load with `openFPGALoader -b arty_a7_100t

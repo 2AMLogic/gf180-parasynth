@@ -124,11 +124,15 @@ import numpy as np
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "model"))
 sys.path.insert(0, str(ROOT / "audition"))
+sys.path.insert(0, str(ROOT / "tools"))
 
 # ONE implementation of "is this audio made of numbers", shared with every other
 # boundary (#134). `audio_measure` imports nothing but `math` and `numpy`, so
 # this costs a reader of the profile nothing.
 import audio_measure as am                                          # noqa: E402
+import refusal
+import manifest                                                     # noqa: E402
+import run_all                                                      # noqa: E402
 
 PROFILE_DIR = ROOT / "refprofile"
 PROFILE_JSON = PROFILE_DIR / "profile.json"
@@ -164,9 +168,23 @@ CLIP_PROSE_KEYS = ("why", "readback_note", "stimulus", "parts_note")
 OK, FAIL, REFUSED = 0, 1, 2
 
 
-class Refused(Exception):
+class Refused(refusal.Refused, Exception):
     """A precondition of the apparatus failed. REFUSED is a first-class
     outcome here, distinct from pass and from fail."""
+
+
+class NotQualified(Refused):
+    """The one refusal from `require_capability` that IS an answer: the
+    capability was measured, and the answer is no.
+
+    Everything else it refuses on is a question it cannot answer -- a rig it
+    does not know, a host the verdict is not scoped to, a capability nobody
+    has defined or measured -- and a handler that books those as a FAILED
+    verdict publishes a measurement that was never taken (#1873, the shape
+    #1854 was filed for). The split is at the type so a handler never has to
+    read the message to tell a verdict from a gap. `except Refused` still
+    catches this, so `run_case.capability_refusal` and every other handler
+    that wants the refusal's WORDS is unchanged."""
 
 
 def _rel(p) -> str:
@@ -655,7 +673,13 @@ def require_capability(rig: str, host: str, capability: str) -> dict:
     missing qualification run, and the true statement -- "Mini V3 is not
     qualified for envelope timing; it IS qualified for pitch, waveform and
     sustained filter" -- sends them to the one calibration that is actually
-    missing. The first wording parked 32 cases."""
+    missing. The first wording parked 32 cases.
+
+    The refusal has two types, and the difference is the caller's exit code
+    (`capability_pack`): `NotQualified` when the capability was MEASURED and
+    rejected -- a verdict, which a gate may FAIL on -- and plain `Refused`
+    when there is no verdict to report, which a gate must REFUSE on and never
+    FAIL."""
     v = verdict_for(rig, host, capability)
     q = v["qualified"]
     if q is True:
@@ -664,10 +688,12 @@ def require_capability(rig: str, host: str, capability: str) -> dict:
              else "has NO VERDICT for (nobody has measured it)")
     ok = [c for c in CAPABILITIES
           if (v.get("capabilities") or {}).get(c) is True]
-    raise Refused(
-        f"{rig} under {host} {state} {capability}. "
-        f"It IS qualified for: {', '.join(ok) or '(nothing)'}. "
-        f"Why: {v.get('why') or '(no reason recorded)'}")
+    msg = (f"{rig} under {host} {state} {capability}. "
+           f"It IS qualified for: {', '.join(ok) or '(nothing)'}. "
+           f"Why: {v.get('why') or '(no reason recorded)'}")
+    if q is False:
+        raise NotQualified(msg)
+    raise Refused(msg)
 
 
 def qualified_rigs(host: str | None = None, capability: str | None = None) -> list:
@@ -788,6 +814,41 @@ def level_refusal(what: str, pk: float) -> str:
     return why
 
 
+#: The finding at every site in this file, and in `f1_level_capture.worker`, where
+#: a plugin's render holds no sample at all (#2066). One sentence, so a same-shape
+#: search for `EMPTY_RENDER_WHY` finds every site that refuses one.
+#:
+#: WHY IT IS ITS OWN CASE, and not covered by the finiteness check before it or
+#: the level floor after it: `require_finite` asks whether every sample is a
+#: number, and an empty buffer has no sample that is not one, so it passes; the
+#: next line, `np.abs(y).max()`, then raises `ValueError` on zero samples. An
+#: empty buffer is also not silent. Silence has samples and they are all zero --
+#: a fault of the patch, in `level_refusal`'s terms -- and an empty buffer has
+#: no sample to be at any level, which is a fault of the apparatus: the host
+#: returned nothing. `audio_measure.is_silent` answers True for an empty buffer
+#: (its `peak` is 0.0 when there is nothing to peak), which is exactly how the
+#: two get collapsed if a site reads only that.
+#:
+#: WHAT THIS GUARD DOES NOT CATCH (rule 8): what satisfies it while violating
+#: its intent is a buffer with at least one sample that is not a render -- one
+#: sample of value 0.5 passes it, clears the level floor, and would be frozen
+#: as a one-frame clip. The length a render must have is not known here (it is
+#: the stimulus's, and each clip's stimulus differs), so no minimum is stated;
+#: `load_clip` reads `frames` back from the profile, which is written from the
+#: same render, and so cannot see it either. A measured short-render case is
+#: what would reopen that.
+EMPTY_RENDER_WHY = ("the host returned an empty buffer (0 frames): there is no "
+                    "sample to be at any level, which is a fault of the apparatus "
+                    "and not a silent render")
+
+
+def is_empty_render(y) -> bool:
+    """True when a render holds no sample at all (#2066). `.size` and not
+    `len()`: `np.abs(y).max()` raises on zero ELEMENTS, and a `(2, 0)` array
+    has a length."""
+    return np.asarray(y).size == 0
+
+
 #: The estimator floors this profile's clips are read through, stated here so a
 #: consumer can refuse a row inside one. Issue #92: a floor that is published
 #: and not actually constant is worse than none.
@@ -854,7 +915,8 @@ def worktree_state() -> dict:
             h.update(b"?")
     return {"commit": (_git("rev-parse", "--short", "HEAD").strip() or "?"),
             "branch": (_git("rev-parse", "--abbrev-ref", "HEAD").strip() or "?"),
-            "dirty": bool(diff.strip() or untracked),
+            # `_git` returns "" on failure; unanswered git is not "clean" (#615)
+            "dirty": bool(diff.strip() or untracked) or not _git("rev-parse", "HEAD").strip(),
             "uncommitted_sha256": h.hexdigest()[:16],
             "untracked_files": len(untracked)}
 
@@ -863,12 +925,29 @@ def file_sha256(path) -> str:
     return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
 
 
+def _binary_dirs() -> tuple[str, ...]:
+    """Where a `.vst3` bundle may keep its binary, this platform's own layout
+    first. `reference_rigs.VST3_BINARY_DIR` is the one table of the layouts the
+    VST3 spec defines (imported here, lazily, because it is a heavy module and
+    reading the profile should not be). The macOS layout stays as the fallback:
+    it is where every record before #1980 was hashed from, and on a platform
+    that cannot load such a binary the load refuses long before this matters."""
+    import reference_rigs as rr
+    own, mac = rr.VST3_BINARY_DIR.get(sys.platform), "Contents/MacOS"
+    return (own, mac) if own and own != mac else (mac,)
+
+
 def plugin_identity(vst3_path: str) -> dict:
     """What produced the audio, in enough detail that a plugin update is a
     visible change rather than a silent one. The version string is what the
     bundle claims; the binary hash is what it actually is, and they answer
     different questions -- a vendor who ships a fix without bumping the version
-    moves only the second."""
+    moves only the second.
+
+    The binary hashed is the one THIS platform loads (#1980). Only
+    `Contents/MacOS` was read before, so a native Linux or Windows build --
+    two of the three layouts the spec defines -- had no binary here, and
+    `environment_tuple` then refused a bundle its host had just loaded."""
     p = pathlib.Path(vst3_path)
     out = {"path": str(p), "present": p.exists()}
     if not p.exists():
@@ -881,7 +960,11 @@ def plugin_identity(vst3_path: str) -> dict:
             out["bundle_id"] = d.get("CFBundleIdentifier")
         except Exception as e:                                   # pragma: no cover
             out["bundle_version_error"] = f"{type(e).__name__}: {e}"
-    binaries = sorted((p / "Contents" / "MacOS").glob("*")) if (p / "Contents" / "MacOS").exists() else []
+    binaries: list = []
+    for rel in _binary_dirs():
+        binaries = sorted((p / rel).glob("*")) if (p / rel).is_dir() else []
+        if binaries:
+            break
     if binaries:
         out["binary"] = binaries[0].name
         out["binary_sha256"] = file_sha256(binaries[0])
@@ -1050,8 +1133,14 @@ def write_clip(path: pathlib.Path, y: np.ndarray, sr: int = SR) -> None:
 
 
 def read_clip_file(path: pathlib.Path) -> tuple[np.ndarray, int]:
+    """The bytes at `path` as (mono float64, sr). REFUSES a path that is not
+    a readable WAV file (#1861) -- a hash says the bytes are the profile's,
+    not that they are audio."""
     from scipy.io import wavfile
-    sr, y = wavfile.read(str(path))
+    try:
+        sr, y = wavfile.read(str(path))
+    except (OSError, ValueError) as exc:
+        raise Refused(f"{path}: unreadable WAV ({exc})") from exc
     y = np.asarray(y, dtype=np.float64)
     if y.ndim > 1:
         y = y.mean(axis=1)
@@ -1116,15 +1205,31 @@ def merge_notes(evidence: dict, notes: dict) -> dict:
     return merged
 
 
+def _load_json_refused(path: pathlib.Path, what: str) -> dict:
+    """`manifest.load_json_refused` re-typed as this module's `Refused` (#882):
+    a truncated profile must refuse with its path and the way to restore it,
+    never a bare JSONDecodeError that reads as a bug in the reader."""
+    try:
+        return manifest.load_json_refused(path, what)
+    except manifest.Refused as e:
+        raise Refused(str(e)) from e
+
+
+def write_json(dest: pathlib.Path, obj) -> None:
+    """Atomic replace (#882): a kill mid-write leaves the previous profile at
+    `dest` standing -- run_case/scorecard read it as apparatus state."""
+    run_all.write_json_atomic(str(dest), obj)
+
+
 def load_profile() -> dict:
     if not PROFILE_JSON.exists():
         raise Refused(f"no frozen reference profile at {_rel(PROFILE_JSON)}")
-    d = json.loads(PROFILE_JSON.read_text(encoding="utf-8"))
+    d = _load_json_refused(PROFILE_JSON, "reference profile")
     if d.get("schema") != SCHEMA:
         raise Refused(f"profile schema is {d.get('schema')!r}, this tool reads {SCHEMA!r}")
     notes_path = notes_path_for(PROFILE_JSON)
     if notes_path.exists():
-        notes = json.loads(notes_path.read_text(encoding="utf-8"))
+        notes = _load_json_refused(notes_path, "profile notes")
         d = merge_notes(d, notes)
     return d
 
@@ -1182,7 +1287,7 @@ def load_clip(clip_id: str, profile: dict | None = None) -> tuple[np.ndarray, in
     # #134: one shared implementation now (`audio_measure.require_finite`), used
     # by every boundary where audio enters -- this reader, `write_clip`,
     # `render`'s freeze decision, `run_case.load_reference`, `run_case.prepare`,
-    # `reference_rigs._Plugin.render` and `audio_measure._as_float`. Which
+    # `reference_rigs.render_midi_note` and `audio_measure._as_float`. Which
     # boundaries those are is written down in `tools/nan_guard_audit.py`, whose
     # `--check` asserts each one still makes the assertion.
     try:
@@ -1314,6 +1419,19 @@ def check_pins_post_render(dev) -> tuple[list, list]:
     return bad, aliased
 
 
+def _probed(y) -> dict:
+    """What one of `disqualification_probe`'s renders measured (#2066): `peak`
+    and `silent` when there is a sample to measure, and `empty` told apart
+    from both. An empty buffer has no peak and is not silent --
+    `audio_measure.is_silent` answers True for it, because its peak is 0.0
+    when there is nothing to peak -- so it gets `None` for the two and `True`
+    for its own."""
+    if is_empty_render(y):
+        return {"peak": None, "silent": None, "empty": True}
+    return {"peak": float(np.abs(y).max()), "silent": bool(am.is_silent(y)),
+            "empty": False}
+
+
 def disqualification_probe() -> dict:
     """The measurements behind the `qualified: false` verdicts, taken here so
     they are evidence in a committed file rather than lore in a docstring.
@@ -1321,7 +1439,13 @@ def disqualification_probe() -> dict:
     Each of these is a plugin that BUILDS -- its pinned settings hold, the rig
     does not refuse it -- and is still unusable. A rig that qualifies is not the
     same as a reference that works, and the gap between the two is where a
-    silent wrong answer lives."""
+    silent wrong answer lives.
+
+    A recorder, not a decision path: a render that comes back EMPTY is recorded
+    as what it is, beside `rig_builds: True` (#2066). Until that, the
+    `.max()` on an empty buffer raised inside each `try` and the handler wrote
+    `rig_builds: False` with the error text -- a rig that did not build, which
+    is not what happened. `render` refuses the same buffer; this records it."""
     import audio_measure as am
     import reference_rigs as rr
     out = {}
@@ -1336,17 +1460,32 @@ def disqualification_probe() -> dict:
         md.note = 48
         y = md.render(np.zeros(1), 2.0)
         ring = md.ring(0.75, 0.95, 1.5)
+        note, self_osc = _probed(y), _probed(ring)
+        # The verdict is a measurement too, so it may not say "exact silence"
+        # about a buffer that has no sample. For any render WITH samples it is
+        # the committed sentence, unchanged.
+        if note["empty"] or self_osc["empty"]:
+            with_what = " and ".join(
+                what for what, m in (("the oscillator on", note),
+                                     ("the filter self-oscillating", self_osc))
+                if m["empty"])
+            opening = (f"returns NO SAMPLES UNDER DAWDREAMER 0.9.0, with {with_what}: "
+                       f"{EMPTY_RENDER_WHY}. ")
+        else:
+            opening = ("renders exact silence UNDER DAWDREAMER 0.9.0, with the "
+                       "oscillator on AND with the filter self-oscillating. ")
         out["modeld"] = {
             "rig_builds": True,
-            "osc1_on_note48_peak": float(np.abs(y).max()),
-            "osc1_on_note48_silent": bool(am.is_silent(y)),
-            "self_oscillation_peak": float(np.abs(ring).max()),
-            "self_oscillation_silent": bool(am.is_silent(ring)),
-            "verdict": "renders exact silence UNDER DAWDREAMER 0.9.0, with the "
-                       "oscillator on AND with the filter self-oscillating. This "
-                       "verdict is about the (plugin, host) pair and not about the "
-                       "plugin: see `modeld-pedalboard`, which is NOT silent under "
-                       "pedalboard. Not usable as a reference under this host.",
+            "osc1_on_note48_peak": note["peak"],
+            "osc1_on_note48_silent": note["silent"],
+            "osc1_on_note48_empty": note["empty"],
+            "self_oscillation_peak": self_osc["peak"],
+            "self_oscillation_silent": self_osc["silent"],
+            "self_oscillation_empty": self_osc["empty"],
+            "verdict": opening + ("This verdict is about the (plugin, host) pair "
+                                  "and not about the plugin: see `modeld-pedalboard`, "
+                                  "which is NOT silent under pedalboard. Not usable "
+                                  "as a reference under this host."),
         }
         del md
     except Exception as e:                                       # pragma: no cover
@@ -1368,10 +1507,22 @@ def disqualification_probe() -> dict:
             mv.set(mv.I['emphasis'], 0.0)
             mv.note = 48
             y = mv.render(np.zeros(1), 1.5)[int(0.3 * SR):]
+            # #2066: the trim above can leave NOTHING. A render shorter than
+            # 0.3 s slices to an empty buffer -- the shape
+            # `render_midi_note`'s latency trim has, once the reported latency
+            # reaches the render length -- and `dominant_frequency` calls that
+            # "silent" (`is_silent` of an empty buffer is True) whereupon the
+            # `.max()` below raised, and the rig was recorded as not built.
+            if is_empty_render(y):
+                got[label] = {"peak": None, "f0_hz": None, "empty": True,
+                              "f0_why": "nothing left after the 0.3 s trim: the render "
+                                        f"is shorter than the trim. {EMPTY_RENDER_WHY}"}
+                continue
             f = am.dominant_frequency(y, 10.0, 4000.0)
             got[label] = {"peak": float(np.abs(y).max()),
                           "f0_hz": (float(f.value) if f.ok else None),
-                          "f0_why": (None if f.ok else f.reason)}
+                          "f0_why": (None if f.ok else f.reason),
+                          "empty": False}
         out["miniv3"] = {
             "rig_builds": True, "note": 48, "note_hz": float(vf.note_hz(48)),
             "measured": got,
@@ -1525,6 +1676,14 @@ def render(probe_disqualified: bool = True) -> dict:
             am.require_finite(y, f"{cid}'s render")
         except am.NonFiniteAudio as why:
             raise Refused(f"{cid}: refusing to freeze it -- {why}") from why
+        # #2066: and BETWEEN finiteness and the floor, "is there a sample at
+        # all". An empty buffer is finite -- no sample in it is non-finite --
+        # so the check above passed it, and the `.max()` below raised
+        # `ValueError` on zero samples: a traceback where a refusal belongs.
+        # The floor check after it handles a SILENT render correctly; only the
+        # empty buffer was missing (`EMPTY_RENDER_WHY`).
+        if is_empty_render(y):
+            raise Refused(f"{cid}: refusing to freeze it -- {EMPTY_RENDER_WHY}")
         pk = float(np.abs(y).max())
         # `not (pk > LEVEL_FLOOR)` rather than `pk <= LEVEL_FLOOR`: the two
         # differ ONLY for a non-finite `pk`, which is exactly the case that
@@ -1690,9 +1849,8 @@ def main(argv=None) -> int:
         evidence, notes = split_profile(prof)
         dest = pathlib.Path(a.out) if a.out else PROFILE_JSON
         notes_dest = notes_path_for(dest)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(json.dumps(evidence, indent=1, sort_keys=False) + "\n", encoding="utf-8")
-        notes_dest.write_text(json.dumps(notes, indent=1, sort_keys=False) + "\n", encoding="utf-8")
+        write_json(dest, evidence)
+        write_json(notes_dest, notes)
         print(f"\nwrote {dest} and {notes_dest} -- {len(evidence['clips'])} clips. "
               f"Review the diff: {dest.name} IS the reference; {notes_dest.name} is "
               f"commentary and is never a hashed input (#129).")

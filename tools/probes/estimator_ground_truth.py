@@ -30,6 +30,17 @@ FOUR OUTCOMES, NOT TWO
     FAIL            the reading contradicted the known answer, or the
                     estimator refused where the fixture is inside its domain
 
+WHAT THE EXIT STATUS COUNTS (#1458)
+-----------------------------------
+`check` exits 0 only when at least one outcome in `GREEN` or `RED` was
+recorded and nothing failed; 1 when anything failed -- an estimator row in
+`RED`, or an axis, inventory or conversion check -- with its diagnostics; and
+2 / NO VERDICT when no estimator was exercised and nothing failed. SKIP and
+NOT-MEASURED rows are printed and counted in the table but are not outcomes,
+and neither is a passing bookkeeping check. `--estimator` with a name that
+matches nothing is accepted without a word and selects nothing; before #1458
+that printed `All checks passed.` and exited 0 under `make verify`.
+
 THE AMBIGUITY RULE (#517 acceptance criterion 4, #115)
 ------------------------------------------------------
 A record holding more than one decay constant -- a beating pair with
@@ -1101,6 +1112,58 @@ def c_glide_law(fx):
                  f"confident law for a record whose frequency does not move"))
 
 
+def _unreported_submultiple(value: float, period: float, fx,
+                            min_lag_s: float = 0.05, tol: float = 0.02):
+    """`(lag_s, n_periods)` of an integer divisor of `value` that is still in
+    the estimator's lag band and is itself a whole number of carrier periods --
+    or None. #780.
+
+    THIS IS THE PREDICATE THAT USED TO BE MISSING, and its absence is why this
+    suite reported green while `repeat_period` returned 4x the true period on
+    half of its own domain (#780). "A whole multiple of the carrier" was the
+    only thing asked, and 22x satisfies it exactly as well as 11x does. On a
+    STATIONARY record both are true statements and only the shortest is the
+    answer, so the check has to ask the second question.
+
+    Only integer DIVISORS of the reported lag are searched, which is neither
+    laziness nor a coincidence: it is exactly what
+    `audio_measure._shortest_submultiple` guarantees and nothing more. A
+    predicate demanding the globally shortest in-band repeat would fail
+    legitimately -- a 110 Hz carrier at 48 kHz has a period of 436.36 samples,
+    so its only whole-period lags that are also whole SAMPLE counts are
+    multiples of 11 periods, and 4800 samples really is the shortest repeat in
+    band even though 2618 is nearer `min_lag`.
+
+    `tol` IS AN ABSOLUTE TOLERANCE IN PERIODS, not the lag-relative one the
+    enclosing check uses, and the difference is load-bearing at high period
+    counts: a 660 Hz carrier reported at 77 periods has a candidate at 38.5
+    periods, which is HALF A PERIOD OUT and not a repeat of anything, yet half
+    a period is only 0.65 % of a 77-period lag. The first draft of this helper
+    used the relative form and flagged exactly that candidate on two records.
+    An absolute 0.02 periods also removes any dependence on `round`'s
+    half-to-even rule, which is what turns 38.5 into 38.
+
+    THE INHARMONIC CARVE-OUT IS DECLARED BY THE FIXTURE, not fitted to the
+    failures. A record carrying a planted inharmonic partial
+    (`truth['inharmonic_share_db']`) does not repeat at a multiple of its
+    carrier at all -- the partial only realigns further out -- so a submultiple
+    of the carrier is not a repeat and declining to fold to it is correct. Those
+    three records are the catalogue's own evidence that the margin in
+    `REPEAT_SUBMULTIPLE_MARGIN_PERMILLE` must stay small: measured, the -30 dB
+    member is folded to 11x from 5 thousandths upward and is right at 1.
+    """
+    if fx.truth.get("inharmonic_share_db") is not None:
+        return None
+    for k in range(2, max(2, int(value / min_lag_s)) + 1):
+        cand = value / k
+        if cand < min_lag_s - 1e-12:
+            break
+        m = cand / period
+        if abs(m - round(m)) <= tol and round(m) >= 1:
+            return cand, int(round(m))
+    return None
+
+
 def c_repeat_period(fx):
     if fx.kind == "repeated_hits":
         want = fx.truth["period_s"]
@@ -1156,9 +1219,18 @@ def c_repeat_period(fx):
     best = min((abs(e.value / pp - round(e.value / pp)) * pp / e.value, pp)
                for pp in periods)
     if best[0] <= 0.02:
+        folded = _unreported_submultiple(e.value, best[1], fx)
+        if folded is not None:
+            return _bad(f"reported {e.value*1e3:.2f} ms = "
+                        f"{e.value/best[1]:.3f} x the {best[1]*1e3:.4f} ms "
+                        f"carrier, but {folded[0]*1e3:.2f} ms ({folded[1]} x "
+                        f"the same carrier) is an integer submultiple of it "
+                        f"and is still inside the lag band -- a whole multiple "
+                        f"of a repeat is not the repeat (#780)")
         return _ok(f"{e.value*1e3:.2f} ms = {e.value/best[1]:.3f} x the "
                    f"{best[1]*1e3:.4f} ms carrier period, to "
-                   f"{100*best[0]:.2f} %")
+                   f"{100*best[0]:.2f} %, with no integer submultiple of it "
+                   f"left in band")
     return _bad(f"reported {e.value*1e3:.2f} ms, which is not a whole number "
                 f"of any known carrier period "
                 f"({[round(e.value/pp, 3) for pp in periods]})")
@@ -1861,6 +1933,50 @@ def c_dc_plateau_db(fx):
                       f"{m.value:.4f} dB, not {want + shift:.4f}"))
 
 
+def c_corner_dc_referenced(fx):
+    """`corner_dc_referenced` against the same `filtered_noise` corner truth
+    `c_corner_from_curve` uses, driven with the arguments `c_dc_plateau_db`
+    hands `dc_plateau_db` -- because this estimator is the two of them
+    composed, and a band it refuses is a band it must refuse here too.
+
+    WHAT THIS CHECK DOES NOT COVER, and it is the thing a later reader will
+    get wrong: a green verdict here does NOT qualify the DC-referenced
+    CONVENTION. The reason `corner_dc_referenced` exists is the moving-band
+    bias of #546 -- a reference band whose top approaches a fixed grid floor
+    as the commanded cutoff falls, so the band median carries a different
+    amount of the filter's own droop at each cutoff. This family cannot
+    provoke it: its band top is a FIXED fraction (fc/4) of the cutoff, so the
+    plateau- and median-referenced corners agree to within 0.1 % on every
+    member -- worst 0.0985 % on the order=1 fc=1200 Hz member, better than
+    0.014 % on the rest -- against the 2 % tolerance below, so a mutant
+    restoring the median fallback is BLIND here (measured, reddens 0 of the
+    16, which is why the control declared against this pair in
+    `estimator_ground_truth_controls.py` is a -6 dB convention error and not
+    that fallback). The convention's own ground truth is algebraic and lives
+    in `tools/probes/corner_reference_convention.py`, which derives the corner
+    from four identical real poles and carries its own `--inject` controls.
+    What this check covers is the composition: the gates, the argument
+    plumbing, and that the answer tracks a truth that moves over the grid's
+    four cutoffs, which a constant cannot follow."""
+    if fx.kind != "filtered_noise":
+        return _nm("defined on a MEASURED frequency-response curve, not on a "
+                   "time record")
+    if fx.truth["kind"] != "lowpass":
+        return _nm("reads its reference by extrapolating a LOW-pass passband "
+                   "to DC; a highpass has no DC passband and a resonant "
+                   "response has no plateau, which is the same gate "
+                   "dc_plateau_db is checked behind")
+    f, db_ = _curve(fx)
+    want = fx.truth["corner_hz"]
+    e = am.corner_dc_referenced(f, db_, ref_band=(f[0], fx.truth["fc"] / 4),
+                                scale_hz=fx.truth["fc"])
+    if not e.ok:
+        return _ref(e.reason)
+    return (_ok(f"{_err(e.value, want)} against the DC-extrapolated plateau "
+                f"{e.detail.get('plateau_db', float('nan')):.4f} dB")
+            if near(e.value, want, 0.02) else _bad(_err(e.value, want)))
+
+
 def c_spectrum(fx):
     """The definitional check: the largest bin of a stationary record at a
     known f0 is at f0, to within half a bin."""
@@ -2079,6 +2195,8 @@ SPECS = [
     Spec("slope_db_oct", c_slope_db_oct, RESPONSE, _WHY_RESPONSE),
     Spec("plateau_db", c_plateau_db, RESPONSE, _WHY_RESPONSE),
     Spec("dc_plateau_db", c_dc_plateau_db, RESPONSE, _WHY_RESPONSE),
+    Spec("corner_dc_referenced", c_corner_dc_referenced, RESPONSE,
+         _WHY_RESPONSE),
 ]
 
 #: STRUCK is used by the shorthands above; named so a reader can see the four
@@ -2266,39 +2384,83 @@ def print_matrix(verdicts, kinds):
 
 
 def cmd_check(args) -> int:
-    kinds = args.kind or list(ef.FAMILIES)
+    kinds = list(dict.fromkeys(args.kind or ef.FAMILIES))
     fixtures = ef.catalogue(kinds)
     print("=" * 78)
     print("estimator ground truth: audio_measure against synthetic fixtures")
     print("=" * 78)
-    print(f"  {len(fixtures)} fixtures over {len(kinds)} families, "
+    family_noun = "family" if len(kinds) == 1 else "families"
+    print(f"  {len(fixtures)} fixtures over {len(kinds)} {family_noun}, "
           f"{len(SPECS)} estimator checks")
 
     print("\n" + "-" * 78)
     print("0. Axis coverage of the fixture catalogue")
     print("-" * 78)
+    axis_rows = list(ef.axis_coverage(fixtures))
+    axis_swept = 0
+    axis_not_applicable = 0
     axis_bad = []
-    for kind, axis, n, spread, ok, note in ef.axis_coverage(fixtures):
+    for kind, axis, n, spread, ok, note in axis_rows:
+        note_text = "" if note is None else str(note)
         if not ok:
             axis_bad.append(f"{kind}/{axis}: {n} values, spread {spread:g}")
-        if note.startswith("NOT APPLICABLE"):
-            print(f"  SKIP {kind:22s} {axis:10s} {note}")
-    print(f"  {len(ef.AXES)} axes x {len(kinds)} families: "
-          f"{'all swept' if not axis_bad else str(len(axis_bad)) + ' NOT swept'}")
+            detail = f"{n} values, spread {spread:g}"
+            if note_text:
+                detail = f"{detail} ({note_text})"
+            print(f"  FAIL {kind:22s} {axis:10s} {detail}")
+        elif note_text.startswith("NOT APPLICABLE"):
+            axis_not_applicable += 1
+            print(f"  SKIP {kind:22s} {axis:10s} {note_text}")
+        else:
+            axis_swept += 1
+    pair_noun = "pair" if len(axis_rows) == 1 else "pairs"
+    print(f"  {len(axis_rows)} family/axis {pair_noun} observed: "
+          f"{axis_swept} swept, {axis_not_applicable} not applicable, "
+          f"{len(axis_bad)} failed")
+    print(f"  declarations: {len(ef.AXES)} axes x {len(ef.FAMILIES)} families "
+          f"({len(ef.AXES) * len(ef.FAMILIES)} declared pairs)")
 
     print("\n" + "-" * 78)
     print("1. Inventory: every public callable in audio_measure is declared")
     print("-" * 78)
+    inv_rows = list(inventory())
+    inv_specs = 0
+    inv_not_fx = 0
+    inv_types = 0
+    inv_undeclared = 0
     inv_bad = []
-    for n, where, why, ok in inventory():
-        if not ok:
+    for n, where, why, ok in inv_rows:
+        where_text = "" if where is None else str(where).strip()
+        why_text = "" if why is None else str(why)
+        valid_entry = (bool(ok) and where_text != "UNDECLARED"
+                       and bool(where_text) and bool(why_text.strip()))
+        if not valid_entry:
             inv_bad.append(n)
-            print(f"  FAIL {n:30s} {why}")
-    print(f"  {len(public_callables())} public callables; "
-          f"{len({s.extra.get('target', s.name) for s in SPECS})} fixture-checked, "
-          f"{len(NOT_FIXTURE_CHECKED)} declared not fixture-checkable, "
-          f"{len(NOT_CALLABLE_ESTIMATORS)} dataclasses/exceptions, "
-          f"{len(inv_bad)} UNDECLARED")
+            if where_text == "UNDECLARED":
+                inv_undeclared += 1
+            print(f"  FAIL {n:30s} {why_text}")
+        elif where_text == "SPECS":
+            inv_specs += 1
+        elif where_text == "dataclass/exception":
+            inv_types += 1
+        else:
+            inv_not_fx += 1
+    inv_classified = inv_specs + inv_not_fx + inv_types
+    declared_specs = len({s.extra.get("target", s.name) for s in SPECS})
+    row_noun = "row" if len(inv_rows) == 1 else "rows"
+    call_noun = "callable" if inv_classified == 1 else "callables"
+    type_noun = ("dataclass/exception" if inv_types == 1
+                 else "dataclasses/exceptions")
+    print(f"  {len(inv_rows)} inventory {row_noun} observed: "
+          f"{inv_classified} {call_noun} classified "
+          f"({inv_specs} assigned to SPECS fixtures, "
+          f"{inv_not_fx} declared not fixture-checkable, "
+          f"{inv_types} {type_noun}), "
+          f"{len(inv_bad)} failed ({inv_undeclared} UNDECLARED)")
+    print(f"  declarations: {len(public_callables())} public callables in "
+          f"audio_measure ({declared_specs} SPECS targets, "
+          f"{len(NOT_FIXTURE_CHECKED)} NOT_FIXTURE_CHECKED, "
+          f"{len(NOT_CALLABLE_ESTIMATORS)} NOT_CALLABLE_ESTIMATORS)")
 
     print("\n" + "-" * 78)
     print("2. Closed-form conversions (no signal, so no fixture)")
@@ -2355,9 +2517,21 @@ def cmd_check(args) -> int:
               FAIL, AMBIGUOUS):
         if counts.get(k):
             print(f"  {k:14s} {counts[k]:5d}")
+    # EXERCISED, not merely present (#1458): an outcome in GREEN or RED is an
+    # estimator having answered a fixture, a refusal on purpose included.
+    # SKIP, NOT-MEASURED and any status this vocabulary does not know are rows
+    # of the record and not outcomes, and the axis, inventory and conversion
+    # checks are bookkeeping. None of them says an estimator was exercised, so
+    # none of them may satisfy the verdict; `len(verdicts)` would.
+    exercised = sum(counts.get(s, 0) for s in GREEN + RED)
+    not_outcomes = ", ".join(f"{n} {s}" for s, n in sorted(counts.items())
+                             if s not in GREEN + RED) or "none"
+    noun = "outcome" if exercised == 1 else "outcomes"
     bad = len(reds) + len(inv_bad) + len(conv_bad) + len(axis_bad)
     if bad:
-        print(f"\n{bad} check(s) FAILED:")
+        # A failure outranks no verdict, with nothing exercised as well.
+        print(f"\n{exercised} estimator {noun} exercised; "
+              f"{bad} check(s) FAILED:")
         for a in axis_bad:
             print(f"  - axis not swept: {a}")
         for n in inv_bad:
@@ -2368,7 +2542,15 @@ def cmd_check(args) -> int:
             print(f"  - {v.status} {v.estimator} on {v.kind} [{v.label}]: "
                   f"{v.detail}")
         return 1
-    print("\nAll checks passed.")
+    if exercised == 0:
+        print("\n  No estimator outcome was exercised this run. Rows present but")
+        print(f"  not outcomes: {not_outcomes}.")
+        print("  The axis, inventory and conversion checks recorded no failures.")
+        print("  Check the --estimator / --kind selection.")
+        print(f"{exercised} estimator {noun} exercised "
+              f"-- NO VERDICT (NO ESTIMATOR EXERCISED)")
+        return 2
+    print(f"\n{exercised} estimator {noun} exercised -- All checks passed.")
     return 0
 
 

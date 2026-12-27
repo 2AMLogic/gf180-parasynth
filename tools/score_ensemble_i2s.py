@@ -68,6 +68,9 @@ import numpy as np
 import run_case as rc
 import scorecard
 import verify_synth_top as vst
+import i2s_transcript
+import refusal
+import manifest as mf
 
 SR = 48000
 STEM_PARTS = ("mix", "voice", "drum-mix", "body")
@@ -77,7 +80,8 @@ CONTROL_INJECT = "DRUM_BUS_STALE"
 #: Sources whose content decides what this number means. Hashed onto the record
 #: so a later reader can tell a stale anchor from a current one.
 MEASUREMENT_SOURCES = (
-    "tools/score_ensemble_i2s.py", "tools/compare_ensemble_candidate.py",
+    "tools/score_ensemble_i2s.py", "tools/i2s_transcript.py",
+    "tools/compare_ensemble_candidate.py",
     "tools/run_case.py", "tools/scorecard.py", "model/audio_measure.py",
     "model/drums_fx.py", "model/voice_fx.py", "model/synth_top_model.py",
     "audition/patches.py",
@@ -88,7 +92,7 @@ MEASUREMENT_SOURCES = (
 )
 
 
-class Refused(Exception):
+class Refused(refusal.Refused, Exception):
     """This apparatus could not answer. Distinct from a pass and from a fail."""
 
 
@@ -176,12 +180,30 @@ _LATENCY_RE = re.compile(r"worst host-to-register latency ([+-]?\d+) frame")
 _PERIODS_RE = re.compile(r"PASS -- (\d+) I2S periods decoded from the wire")
 
 
+def _binding_problem(part: str, report_text: str, wav_path: pathlib.Path,
+                     schedule_path: pathlib.Path) -> tuple[str, str, str | None]:
+    """The two sidecars' digests, and the first way this report fails to bind
+    exactly the files at these paths (None when it does bind them).
+
+    One byte-identity check with two readers: `validate_part` refuses on the
+    problem, and the control-reuse predicate re-runs on it, so a cached
+    negative control can no longer be credited from a swapped WAV or schedule
+    its report never digested."""
+    if not wav_path.is_file() or not schedule_path.is_file():
+        return "", "", f"{part}: the decoded WAV or the schedule is missing"
+    wav_sha, schedule_sha = _sha256(wav_path), _sha256(schedule_path)
+    if f"decoded I2S WAV sha256 {wav_sha}" not in report_text:
+        return wav_sha, schedule_sha, f"{part}: the report does not bind this decoded WAV"
+    if f"ensemble schedule sha256 {schedule_sha}" not in report_text:
+        return wav_sha, schedule_sha, f"{part}: the report does not bind this schedule"
+    return wav_sha, schedule_sha, None
+
+
 def validate_part(case_id: str, part: str, report_text: str, wav_path: pathlib.Path,
                   schedule_path: pathlib.Path) -> dict:
     """The preconditions of using this part as evidence, asserted at the point
     of use. Raises Refused with the reason; never returns a partial verdict."""
-    if "INJECT_BUG_" in report_text:
-        raise Refused(f"{part}: a mutation run cannot provide sound evidence")
+    i2s_transcript.refuse_mutation(report_text, refuse=Refused, prefix=f"{part}: ")
     required = (
         f"ENSEMBLE {case_id} part {part}:",
         f"{case_id} ensemble part {part} verified from SPI pins through the COMBINED "
@@ -191,29 +213,22 @@ def validate_part(case_id: str, part: str, report_text: str, wav_path: pathlib.P
     missing = [token for token in required if token not in report_text]
     if missing:
         raise Refused(f"{part}: the report is not a passing complete ensemble run")
-    for bad in ("REFUSED", "FAIL --", "NO-VERDICT"):
-        if bad in report_text:
-            raise Refused(f"{part}: the report contains {bad}")
-    simulator = next((name for name in ("verilator", "iverilog")
-                      if f"simulator backend {name}" in report_text), None)
-    if simulator is None:
-        raise Refused(f"{part}: the report omits the simulator backend")
+    simulator = i2s_transcript.validate_clean_pass(report_text, refuse=Refused,
+                                                   prefix=f"{part}: ")
     gains = _GAINS_RE.search(report_text)
     if not gains:
         raise Refused(f"{part}: the report omits the three bus gain words")
     if tuple(int(g) for g in gains.groups()) != vst.ensemble_part_gains(part):
         raise Refused(f"{part}: the report's bus gains are not this part's")
-    if not wav_path.is_file() or not schedule_path.is_file():
-        raise Refused(f"{part}: the decoded WAV or the schedule is missing")
-    wav_sha, schedule_sha = _sha256(wav_path), _sha256(schedule_path)
-    if f"decoded I2S WAV sha256 {wav_sha}" not in report_text:
-        raise Refused(f"{part}: the report does not bind this decoded WAV")
-    if f"ensemble schedule sha256 {schedule_sha}" not in report_text:
-        raise Refused(f"{part}: the report does not bind this schedule")
+    wav_sha, schedule_sha, unbound = _binding_problem(part, report_text, wav_path,
+                                                      schedule_path)
+    if unbound is not None:
+        raise Refused(unbound)
     try:
         schedule = json.loads(schedule_path.read_text())
     except json.JSONDecodeError as exc:
         raise Refused(f"{part}: the schedule is not readable: {exc}") from exc
+    mf.require_keys(schedule, "case_frames", f"{part}: the schedule at {schedule_path}", refused=Refused)
     if schedule.get("case_id") != case_id or schedule.get("part") != part:
         raise Refused(f"{part}: the schedule names a different case or part")
     if schedule.get("i2s_delay_periods") != 1 or schedule.get("sample_rate_hz") != SR:
@@ -226,6 +241,8 @@ def validate_part(case_id: str, part: str, report_text: str, wav_path: pathlib.P
         raise Refused(f"{part}: the WAV holds {len(samples)} samples, the report decoded "
                       f"{periods.group(1)} periods")
     case_frames = int(schedule["case_frames"])
+    if case_frames <= 0:
+        raise Refused(f"{part}: no case frames to score (case_frames={case_frames})")
     if len(samples) < case_frames:
         raise Refused(f"{part}: the run is {case_frames - len(samples)} frame(s) short of "
                       f"{case_id}'s {case_frames}-frame phrase")
@@ -335,16 +352,36 @@ def measure(case_id: str, evidence: dict) -> tuple[dict, dict]:
 
 def _reusable_control_run(paths: dict, case_id: str, part: str) -> bool:
     """An injected run already on disk that is THIS case, THIS part and THIS
-    mutation, and that turned the bench red. A control whose report does not
-    say all four is re-run: reuse must never be able to launder a stale or
-    foreign result into a fired control."""
-    if not (paths["report"].is_file() and paths["wav"].is_file()
-            and paths["schedule"].is_file()):
+    mutation, that turned the bench red, and whose report binds the exact WAV
+    and schedule beside it. A control whose report does not say all of that is
+    re-run: reuse must never be able to launder a stale or foreign result --
+    or a swapped sidecar the report never digested -- into a fired control.
+
+    A report holding MORE THAN ONE run is not reused either, whatever it says.
+    This predicate reads by substring, so a caught run followed by an escaped
+    one -- whose `PASS --`, WAV and schedule sit beside it -- reads as caught,
+    with the earlier run's numbers (#1580). One run prints each of its
+    once-per-run records once, and a caught run prints no PASS verdict, so
+    any repeated record is a second capture.
+
+    It also asserts the same floor `i2s_transcript.validate_clean_pass` does on
+    the simulator backend declaration: count `0` is a cache miss (#1659). A
+    control report cannot go through `validate_clean_pass` because it is never
+    a clean PASS, yet the bench prints `simulator backend <sim>` unconditionally
+    before running the simulation, so a report with no backend declaration is
+    truncated or hand-edited text from an unnamed apparatus and must be re-run
+    rather than credited."""
+    if not paths["report"].is_file():
         return False
     text = paths["report"].read_text()
+    counts = i2s_transcript.record_counts(text)
+    if (any(count > 1 for count in counts.values())
+            or counts["simulator backend declaration"] < 1):
+        return False
     return (f"ENSEMBLE {case_id} part {part}:" in text
             and f"INJECT_BUG_{CONTROL_INJECT}" in text
-            and f"negative control {CONTROL_INJECT} CAUGHT" in text)
+            and f"negative control {CONTROL_INJECT} CAUGHT" in text
+            and _binding_problem(part, text, paths["wav"], paths["schedule"])[2] is None)
 
 
 def _injected_event_timing(case_id: str, stop: str, outdir: pathlib.Path, *,
@@ -368,6 +405,8 @@ def _injected_event_timing(case_id: str, stop: str, outdir: pathlib.Path, *,
         return {"stop": stop, "measured": False,
                 "why": "the injected run produced no decoded WAV or schedule"}
     schedule = json.loads(paths["schedule"].read_text())
+    mf.require_keys(schedule, (), f"{part}: the injected run's schedule at {paths['schedule']}",
+                    refused=Refused)
     rows = schedule.get("stops", {}).get(stop) or []
     if not rows:
         return {"stop": stop, "measured": False, "why": "no raise in the injected schedule"}
@@ -509,6 +548,9 @@ def fixed_model_comparison(case_id: str, record: dict, *candidates: pathlib.Path
             held = json.loads(candidate.read_text())
         except json.JSONDecodeError:
             continue
+        # Not skipped like an unparseable file: a twin that parses but is not
+        # a record would drop the comparison this function exists to keep.
+        mf.require_keys(held, (), f"the fixed-model twin record at {candidate}", refused=Refused)
         if held.get("engine") == "integrated-rtl":
             continue                         # an earlier anchor, not the model twin
         twin, twin_path = held, candidate
@@ -745,7 +787,11 @@ def main(argv=None) -> int:
     record["provenance"]["config"]["scored_audio_artifact_sha256"] = _sha256(audio)
 
     # ---- the fixed-model twin, preserved and compared -----------------------
-    comparison = fixed_model_comparison(a.case, record, out, twin)
+    try:
+        comparison = fixed_model_comparison(a.case, record, out, twin)
+    except Refused as exc:
+        print(f"score_ensemble_i2s: REFUSED -- {exc}")
+        return 2
     if comparison is not None:
         twin.parent.mkdir(parents=True, exist_ok=True)
         source = ROOT / comparison.pop("twin_read_from")

@@ -33,6 +33,11 @@ address. `Refused` is not a failed check: it is the tool declining to answer.
   --check    the gate: named properties, and a properties x defects matrix
   --json P   write the evidence record
 
+Exit status: 0 the run answered; 1 `--check` failed; 3 REFUSED, the status
+this file already used. When no realisation can be chosen the record still
+carries `"chosen": {"refused": ...}` and the report still ends on
+`REFUSED: ...`, and the run exits 3, not 0 (#1767). A failed `--check` stays 1.
+
 No recording is read. This is transfer-function arithmetic against the nodal
 network and two committed digitised artifacts, which is exactly why the render
 in `tools/cymbal_tone_render.py` still has to be run.
@@ -57,6 +62,7 @@ import cymbal_bands as cb                  # noqa: E402
 import cymbal_tone_knob as ctk             # noqa: E402
 import cymbal_tone_realisation as tr       # noqa: E402
 import tone_stage_schematic as ts          # noqa: E402
+import refusal
 
 SR = float(dx.SR)
 
@@ -140,7 +146,7 @@ SPAN_MIN_DB = 6.0
 MAP_LAST_MODE = (dx.A_RESET - dx.A_MODE) // dx.MODE_STRIDE      # 19
 
 
-class Refused(RuntimeError):
+class Refused(refusal.Refused, RuntimeError):
     """A precondition this instrument needs is not met. Not a failed check."""
 
 
@@ -381,7 +387,9 @@ def choose(band, cfg, *, anchor=ANCHOR) -> dict:
     if best is None:
         raise Refused(f"{band}: no enumerated realisation at all ({rejected} rejected)")
     got = best[1]
-    if got["worst_db"] > SHAPE_BOUND_DB:
+    # best[0][0] is the full-precision `worst > SHAPE_BOUND_DB` verdict; the
+    # recorded worst_db is rounded to 3 dp and would accept 3.0004 as 3.0.
+    if best[0][0]:
         raise Refused(f"{band}: the best realisation the bank can hold is "
                       f"{got['worst_db']:.2f} dB, outside the {SHAPE_BOUND_DB} dB bound")
     return got
@@ -400,10 +408,13 @@ def rev3_realisation(band, cfg) -> dict:
     errs = {c: shape_error_db(band, alpha_of(c, cfg), poles, dcz, cfg) for c in CODES}
     fig = {c: shape_error_db(band, alpha_of(c, cfg), poles, dcz, cfg,
                              target=fig9_target_db(band, tr.THIRDS, cfg)) for c in CODES}
+    worst_nodal = max(errs.values())
     return {"band": band, "poles": [round(p, 1) for p in poles], "dc_zeros": dcz,
-            "worst_nodal_db": round(max(errs.values()), 3),
+            "worst_nodal_db": round(worst_nodal, 3),
+            "worst_nodal_db_raw": worst_nodal,
             "worst_fig9_db": round(max(fig.values()), 3),
-            "per_tone_nodal_db": {c: round(errs[c], 3) for c in CODES}}
+            "per_tone_nodal_db": {c: round(errs[c], 3) for c in CODES},
+            "per_tone_nodal_db_raw": dict(errs)}
 
 
 # ---------------------------------------------------------------------------
@@ -494,7 +505,7 @@ def properties(cfg=None) -> dict:
 
     # 3. revision 3's low band is outside the bound at every TONE position.
     r3 = {b: rev3_realisation(b, cfg) for b in BANDS}
-    worst_low = min(r3["low"]["per_tone_nodal_db"].values())
+    worst_low = min(r3["low"]["per_tone_nodal_db_raw"].values())
     out["rev3-low-out-of-bound"] = {
         "value_db": round(worst_low, 3), "bound_db": SHAPE_BOUND_DB,
         "ok": worst_low > SHAPE_BOUND_DB,
@@ -651,6 +662,20 @@ def check(cfg=None) -> tuple[bool, list[str]]:
 # ---------------------------------------------------------------------------
 # reporting
 # ---------------------------------------------------------------------------
+def realisation(cfg=None) -> tuple[dict, dict | None, str | None]:
+    """`(chosen, budget, refusal)`: the realisation `cfg` selects and what it
+    costs, or -- when `chosen` or `budget` declines it -- the in-band
+    `{"refused": reason}` marker, None and the reason. The one place that
+    refusal is caught, so `report()`, `record()` and `main` cannot disagree
+    about whether a realisation was chosen."""
+    cfg = cfg if cfg is not None else config()
+    try:
+        ch = chosen(cfg)
+        return ch, budget(ch), None
+    except Refused as exc:
+        return {"refused": str(exc)}, None, str(exc)
+
+
 def report(cfg=None) -> list[str]:
     cfg = cfg if cfg is not None else config()
     out = [f"anchor TONE {ANCHOR} (alpha {alpha_of(ANCHOR, cfg):.4f}); "
@@ -661,12 +686,11 @@ def report(cfg=None) -> list[str]:
         r = rev3_realisation(b, cfg)
         out.append(f"  {b:6s} {str(r['poles']):22s} {r['dc_zeros']:5d} "
                    f"{r['worst_fig9_db']:12.2f} {r['worst_nodal_db']:10.2f}"
-                   + ("   <-- OUTSIDE BOUND" if r["worst_nodal_db"] > SHAPE_BOUND_DB else ""))
+                   + ("   <-- OUTSIDE BOUND" if r["worst_nodal_db_raw"] > SHAPE_BOUND_DB else ""))
     out.append("")
-    try:
-        ch = chosen(cfg)
-    except Refused as exc:
-        out.append(f"REFUSED: {exc}")
+    ch, bud, why = realisation(cfg)
+    if why is not None:
+        out.append(f"REFUSED: {why}")
         return out
     out.append("the chosen realisation (poles from the network's own pole set, fixed at the anchor):")
     out.append(f"  {'band':6s} {'poles (Hz)':22s} {'zeros':>5s} {'new':>4s} {'worst':>7s}  per-TONE")
@@ -675,7 +699,6 @@ def report(cfg=None) -> list[str]:
         out.append(f"  {b:6s} {str(v['poles']):22s} {v['dc_zeros']:5d} {v['new_sections']:4d} "
                    f"{v['worst_db']:7.2f}  " + " ".join(f"{c}:{v['per_tone_db'][c]:.2f}" for c in CODES))
     out.append("")
-    bud = budget(ch)
     out.append(f"budget: {cc.N_MODES} -> {bud['modes']} modes, {cc.N_PATH} -> {bud['paths']} paths, "
                f"N_NUMS {bud['nums']}; bank pads to {bud['bank_pad']}")
     out.append(f"        mode {bud['last_mode']} is the last; its num register is "
@@ -696,17 +719,14 @@ def report(cfg=None) -> list[str]:
 def record(cfg=None) -> dict:
     cfg = cfg if cfg is not None else config()
     ok, lines = check(cfg)
-    try:
-        ch = chosen(cfg)
-        bud = budget(ch)
-    except Refused as exc:
-        ch, bud = {"refused": str(exc)}, None
+    ch, bud, _ = realisation(cfg)
     return {"anchor": ANCHOR, "codes": list(CODES),
             "alpha": {c: round(alpha_of(c, cfg), 6) for c in CODES},
             "bounds": {"shape_db": SHAPE_BOUND_DB, "cross_db": CROSS_BOUND_DB,
                        "pole_hz": POLE_TOL_HZ, "track_db": TRACK_TOL_DB,
                        "span_db": SPAN_MIN_DB},
-            "rev3": {b: rev3_realisation(b, cfg) for b in BANDS},
+            "rev3": {b: {k: v for k, v in rev3_realisation(b, cfg).items()
+                         if not k.endswith("_raw")} for b in BANDS},
             "chosen": ch, "budget": bud,
             "tone_gain_db": tone_gain_db(cfg),
             "properties": properties(cfg), "check_ok": ok, "check": lines}
@@ -731,9 +751,18 @@ def main(argv=None) -> int:
         if a.json:
             a.json.parent.mkdir(parents=True, exist_ok=True)
             a.json.write_text(json.dumps(record(), indent=1, default=json_leaf) + "\n")
-    except Refused as exc:
+    except refusal.Refused as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 3
+    # (#1767) A refusal that `report()`/`record()` wrote in band still has to
+    # reach the exit status: a batch runner reads that and nothing else, so
+    # exit 0 here rendered a run that chose nothing as PASS. Everything above
+    # is printed and written first; a red gate (1) is the stronger statement.
+    if rc_ == 0:
+        why = realisation()[2]
+        if why is not None:
+            print(f"REFUSED: {why}", file=sys.stderr)
+            return 3
     return rc_
 
 

@@ -35,10 +35,11 @@ material that is weaker evidence than its file count suggests.**
 > `~/dev/refs` did not exist. Every field is sourced to a committed file. A
 > field that cannot be established that way carries the literal string
 > `unknown -- operator with the corpus mounted must fill this in` and is listed
-> by `tools/corpus_lineage.py open`; **five** such fields exist today — the unit
-> and chain of `boutique-808` and `ableton-factory-808`, and the chain of
-> `legowelt-minimoog-5529`. They are **declared gaps, not estimates**:
-> `check --strict` exits 2 while any remains.
+> by `tools/corpus_lineage.py open`; **eight** such fields exist today — the unit
+> and chain of `boutique-808` and `ableton-factory-808`, the chain of
+> `legowelt-minimoog-5529`, and the WAV bit depth of those same three packs
+> (none is a WAV corpus a committed file describes). They are **declared gaps,
+> not estimates**: `check --strict` exits 2 while any remains.
 
 > **Wrong before it was right, once, and the control caught it.** The first
 > version of rule R5 below banned every lineage that was not `documented` from
@@ -58,8 +59,9 @@ material that is weaker evidence than its file count suggests.**
 - [The packs, by lineage](#the-packs-by-lineage)
 - [The three groups, and the rule that assigns them](#the-three-groups-and-the-rule-that-assigns-them)
 - [The three targets, which are not the same question](#the-three-targets-which-are-not-the-same-question)
+- [Plugin reference suites, which are not packs](#plugin-reference-suites-which-are-not-packs)
 - [Adding a pack: the procedure](#adding-a-pack-the-procedure)
-- [Where the corpus path comes from, and four places it disagrees with itself](#where-the-corpus-path-comes-from-and-four-places-it-disagrees-with-itself)
+- [Where the corpus path comes from, and four places it disagreed with itself](#where-the-corpus-path-comes-from-and-four-places-it-disagreed-with-itself)
 - [What is mechanical here and what is not](#what-is-mechanical-here-and-what-is-not)
 
 ## What this document is not
@@ -85,18 +87,18 @@ Pack ids are the manifest's. `tools/corpus_lineage.py check` fails if this table
 and the manifest disagree, in either direction, including on order.
 
 <!-- corpus-lineage:packs -->
-| pack | instrument | unit | lineage | dry/processed | groups |
-|---|---|---|---|---|---|
-| `fischer-tr808-103852` | Roland TR-808 | **s/n 103852**, a real machine | documented | dry (individual voice outputs) | threshold-calibration, held-out-validation |
-| `dirt-samples-808` | Roland TR-808 | s/n 103852 — **the same bytes** | documented | dry | *none — would double-count one lineage* |
-| `808-from-mars` | Roland TR-808 | Samples From Mars's machine, serial unpublished | claimed | processed (**including the subset named "Clean"**) | analyzer-development, threshold-calibration |
-| `808-from-mars-legacy` | Roland TR-808 | as above — a **second session**, years apart | claimed | processed | threshold-calibration |
-| `808-loops-from-mars` | Roland TR-808 | as above | claimed | processed | *none — never read* |
-| `boutique-808` | "a TR-808" | unknown | unknown | unknown | analyzer-development |
-| `ableton-factory-808` | "a TR-808" | unknown | unknown | unknown | *none — does not decode* |
-| `mini-from-mars` | Moog Minimoog | Samples From Mars's machine, serial unpublished | claimed | processed | *none — never read* |
-| `micro-from-mars` | Moog Micromoog | Samples From Mars's machine, serial unpublished | claimed | processed | *none — never read* |
-| `legowelt-minimoog-5529` | Moog Minimoog | **s/n 5529**, Legowelt's 1970s unit | documented | unknown | analyzer-development |
+| pack | instrument | unit | lineage | dry/processed | bits | groups |
+|---|---|---|---|---|---|---|
+| `fischer-tr808-103852` | Roland TR-808 | **s/n 103852**, a real machine | documented | dry (individual voice outputs) | 16 | threshold-calibration, held-out-validation |
+| `dirt-samples-808` | Roland TR-808 | s/n 103852 — **the same bytes** | documented | dry | 16 | *none — would double-count one lineage* |
+| `808-from-mars` | Roland TR-808 | Samples From Mars's machine, serial unpublished | claimed | processed (**including the subset named "Clean"**) | 24 (1,754) / 16 (192) | analyzer-development, threshold-calibration |
+| `808-from-mars-legacy` | Roland TR-808 | as above — a **second session**, years apart | claimed | processed | 24 (1,290) / 16 (110) | threshold-calibration |
+| `808-loops-from-mars` | Roland TR-808 | as above | claimed | processed | 24 | *none — never read* |
+| `boutique-808` | "a TR-808" | unknown | unknown | unknown | unknown (AIFF) | analyzer-development |
+| `ableton-factory-808` | "a TR-808" | unknown | unknown | unknown | unknown (AIFF-C) | *none — does not decode* |
+| `mini-from-mars` | Moog Minimoog | Samples From Mars's machine, serial unpublished | claimed | processed | 24 | *none — never read* |
+| `micro-from-mars` | Moog Micromoog | Samples From Mars's machine, serial unpublished | claimed | processed | 24 | *none — never read* |
+| `legowelt-minimoog-5529` | Moog Minimoog | **s/n 5529**, Legowelt's 1970s unit | documented | unknown | unknown | analyzer-development |
 <!-- /corpus-lineage:packs -->
 
 The manifest carries, per pack, the fields this table cannot: known settings,
@@ -258,6 +260,24 @@ that editing noise and calls it the floor, *"a machine spread beneath it is not
 a measurement."* A floor derived there is honest. A fidelity claim derived there
 is not.
 
+## Plugin reference suites, which are not packs
+
+The commercial Minimoog-emulation reference **suites** for the voice family are
+declared in the manifest's `plugin_reference_suites` section (#1050, under the
+voice-only ruling #1048): `miniv3-frozen` — Arturia Mini V3 3.12.0.3422, whose
+three scorecard record directories are frozen (never regenerated, never edited,
+hash-checked by `tools/check_reference_freeze.py` against
+`docs/scorecard/reference-suite-freeze.sha256`) — and `miniv4`, Arturia Mini V4
+4.0.4.6366, declared with no renders yet. They sit beside the packs rather than
+in them on purpose: a suite is a plugin build and a licence state, not a
+machine, so the groups, lineage tiers and descent-test rules above do not apply
+to it, and no group assignment is made. The one rule that does apply is the
+comparison rule: **a record from one suite is never graded against another
+suite's expectation**, which `tools/reference_suites.py` refuses at the scoring
+boundary. The V4 case list and render settings live in
+`docs/scorecard/miniv4-suite/suite.json`; renders happen on an operator Mac in
+an attended session, never on a fleet worker.
+
 ## Adding a pack: the procedure
 
 1. **Ask what lineage it is, before anything else.** Is it a new recording of a
@@ -352,7 +372,7 @@ question is **meaningless if it turns out to be that unit re-pressed**, which
 nobody has checked. A pack can be useful, currently used, and still carry an
 open hole at the centre of its one job.
 
-## Where the corpus path comes from, and four places it disagrees with itself
+## Where the corpus path comes from, and four places it disagreed with itself
 
 The canonical resolver is `tools/run_case.py`:
 
@@ -375,9 +395,20 @@ the corpus git head does not start with the pin. Set
 `GF180_REQUIRE_TR808_REFS=1` where a missing corpus must fail rather than skip,
 *"because a required job that goes green through skips has checked nothing."*
 
-**"The one place the corpus location is decided" is not, today, the only place.**
-Four readers resolve it differently, found by grepping every corpus-path
-reference in the tree on 2026-10-02:
+**Resolved by #522.** Every reader now calls `run_case.configured_refs()`.
+Settled in the process:
+
+- `$GF180_TR808_REFS` names the **Fischer repository root** (`<refs>/bd8/BD5050.WAV`),
+  never its parent. `tools/measure_promoted_bands.py` no longer carries its own
+  deeper default, and `fpga/reports/r2/settled/go.sh` exports
+  `.../dev/refs/sounds-tr808-fischer`.
+- `$TR808_REFS` is a documented **alias** inside `configured_refs()`; setting both
+  to different values raises instead of picking one.
+- `tools/test_corpus_path_single_source.py` fails if any module other than
+  `run_case` (and its own test) names the variable, the alias, the default path
+  or `REFS_DEFAULT`, so the next divergence is a red run.
+
+The table below is the pre-#522 audit, kept as the record of what was wrong:
 
 | reader | what it resolves | consequence |
 |---|---|---|
@@ -385,13 +416,6 @@ reference in the tree on 2026-10-02:
 | `tools/measure_promoted_bands.py` | same variable, but default `~/dev/refs/sounds-tr808-fischer` | a **different layout** is the default: one level deeper than what `fpga/reports/r2/settled/go.sh` exports (`GF180_TR808_REFS=/home/ubuntu/dev/refs`). Both cannot be the corpus root |
 | `tools/measure_partial_balance.py` | `$TR808_REFS`, else `/tmp/tr808-ref` — **a different variable name** | setting `GF180_TR808_REFS` does not reach it. Three probes (`rs_guard_band`, `rs_mode_drive`, `balance_line_shape`) accept **both** names, which is how the divergence stayed invisible |
 | `tools/probes/estimator_defects.py` | `rc.REFS_DEFAULT` **directly**, not `configured_refs()` | `$GF180_TR808_REFS` has **no effect** on this probe; it only ever looks in `/tmp/tr808-ref` |
-
-This is a *preconditions assumed rather than asserted* defect of the shape
-`CLAUDE.md` warns about — a correct instrument in a wrong state, where the wrong
-state is "pointed at a path the operator thinks they configured". It is **not
-fixed here**: this issue is documentation, the fix touches five modules and
-needs its own controls, so it is filed as **#522**. What this document does is
-stop it being invisible.
 
 ## What is mechanical here and what is not
 

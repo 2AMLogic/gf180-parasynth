@@ -20,6 +20,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "model"), str(ROOT / "tools")]
 import voice_fx as vf
 import mono_m5a_score as score
+import audio_measure as am
+import refusal
+from exit_contract import REFUSED
 from measure_m5a_filter_oversample import _compare_incremental
 from compare_m5a_i2s_candidate import _event_errors
 
@@ -42,7 +45,7 @@ RECT_GAIN_Q15 = getattr(vf, "_OS2_RECT_GAIN_Q15", vf._OS2_SUBSTEP_GAIN_Q15)
 def set_rect_gain(q15: int):
     global RECT_GAIN_Q15
     if not 0 < int(q15) <= 32767:
-        raise ValueError(f"rectangle gain {q15} outside Q0.15")
+        raise score.Refused(f"rectangle gain {q15} outside Q0.15")
     RECT_GAIN_Q15 = int(q15)
 
 
@@ -168,14 +171,30 @@ def measure(case_id, directory):
     return report
 
 
-if __name__ == "__main__":
+def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", choices=("M5A", "M5B"), required=True)
     parser.add_argument("--out", type=Path, default=ROOT / "build/mono-pulse-2x")
     parser.add_argument("--rect-gain-q15", type=int, default=None,
                         help="rectangle gain for the candidate AND the gain-only control "
                              "(default: the model's own; 24248 is the #333 headroom value)")
-    args = parser.parse_args()
-    if args.rect_gain_q15 is not None:
-        set_rect_gain(args.rect_gain_q15)
-    measure(args.case, args.out)
+    args = parser.parse_args(argv)
+    try:
+        if args.rect_gain_q15 is not None:
+            set_rect_gain(args.rect_gain_q15)
+        measure(args.case, args.out)
+    # The estimator's own refusal is listed BY CLASS beside `Refused` (#1751,
+    # #1763, #1907): `score.measure` reaches `harmonic_signature` unguarded on
+    # every stage vector, and `InsufficientEvidence` subclasses AssertionError,
+    # so this clause could not see it -- a stage the estimator cannot measure
+    # left as an exit-1 traceback, a refusal rendered as FAIL. Not
+    # AssertionError, not Exception: an unrelated fault stays an execution
+    # error (test_measure_mono_pulse_2x.py carries that control).
+    except (refusal.Refused, am.InsufficientEvidence) as exc:
+        print(f"REFUSED: {exc}")
+        return REFUSED
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

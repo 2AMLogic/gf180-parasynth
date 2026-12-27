@@ -22,9 +22,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import pathlib
-import re
 import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -32,6 +33,7 @@ import yaml
 
 import check_workflows as cw
 import manifest as mf
+from makefile_recipe import makefile_recipe
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -39,23 +41,6 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 # =============================================================================
 # The gate on this suite's own wiring
 # =============================================================================
-def _makefile_recipe(target: str) -> str:
-    """The recipe lines of one Makefile target, joined. Used to assert that a
-    check is enumerated where CI will actually reach it."""
-    lines = (ROOT / "Makefile").read_text().split("\n")
-    out, inside = [], False
-    for line in lines:
-        if re.match(rf"^{re.escape(target)}\s*:", line):
-            inside = True
-            continue
-        if inside:
-            if line and not line[0].isspace():
-                break
-            out.append(line)
-    assert out, f"no recipe found for Makefile target {target!r}"
-    return "\n".join(out)
-
-
 def test_this_suite_is_enumerated_in_a_target_a_ci_job_actually_runs():
     """"Check that the thing you are testing is the thing that ships"
     (CLAUDE.md), applied to this suite itself.
@@ -67,7 +52,7 @@ def test_this_suite_is_enumerated_in_a_target_a_ci_job_actually_runs():
     comment states the rule: a gate nothing invokes fails exactly the same way
     as one that passes. This test fails if that wiring is ever removed.
     """
-    recipe = _makefile_recipe("verify-fast")
+    recipe = makefile_recipe("verify-fast")
     assert "tools/test_manifest.py" in recipe, (
         "tools/test_manifest.py must be enumerated in `make verify-fast`, which "
         "is the target rungs.yml's m5a-fast job runs; the broad `pytest tools/` "
@@ -81,6 +66,36 @@ def test_this_suite_is_enumerated_in_a_target_a_ci_job_actually_runs():
         "rungs.yml's m5a-fast job no longer runs `make verify-fast` in a way "
         f"that can block a pull request -- this suite's only CI path is "
         f"gone or neutered: {reason}")
+
+
+def test_makefile_recipe_returns_only_live_lines(tmp_path):
+    """The shared parser drops comment lines, not just collects them. A
+    control disabled the ordinary debugging way -- `#` after the leading tab,
+    invocation text intact -- never runs. The failure mode depends on the
+    recipe's shape, not position alone: a *final* recipe line is dropped
+    silently (rc 0, one entry gone), while a *mid-recipe* line ends the
+    command at the `#` and what happens next depends on that shape. In a
+    sequence of shell commands -- this fixture's shape -- `echo C` then runs
+    as its own command (rc 0 here) and `echo B` is the only entry dropped;
+    in a recipe that is one continued command taking quoted arguments, as
+    `controls:`/`verify-fast:` are, the orphaned argument string becomes a
+    bogus command and make fails loudly (`Error 127`), dropping every later
+    entry (issue #855). Either way the entry does not run, which is the only
+    property the assertion needs. The substring assertions above are
+    defeater-resistant only because this filter sits in the parser both
+    suites share; in raw recipe text the disabled invocation would still
+    match."""
+    (tmp_path / "Makefile").write_text(
+        "t:\n"
+        "\t@echo A \\\n"
+        "\t#  echo B \\\n"
+        "\techo C\n"
+    )
+    recipe = makefile_recipe("t", root=tmp_path)
+    assert "echo A" in recipe and "echo C" in recipe
+    assert "echo B" not in recipe, (
+        "echo B sits behind a `#`: make never runs it, so the parser must "
+        "not return it as recipe text")
 
 
 def test_every_permanent_injected_defect_still_has_something_to_inject_into():
@@ -98,14 +113,38 @@ def test_every_permanent_injected_defect_still_has_something_to_inject_into():
             f"{rel} -- update tools/inject_manifest_defects.py")
 
 
-def test_the_injected_defect_control_refuses_rather_than_reporting_green(monkeypatch):
+def test_the_injected_defect_control_refuses_rather_than_reporting_green(monkeypatch, capsys):
     """The control's own only failure mode that matters: an injection that did
-    not apply must be REFUSED (exit 2), never counted as a fired control."""
+    not apply must be REFUSED (exit 2), never counted as a fired control.
+
+    The bogus control names a real test on purpose, and the refusal is
+    asserted by its wording. Since the baseline (#1125) runs before the loop,
+    a control naming NO test is refused without reaching its injection -- and
+    the first version of that baseline refused for a third reason instead, an
+    unselected pytest, so this test passed with its anchor check never run.
+    """
     import inject_manifest_defects as inj
 
     monkeypatch.setattr(inj, "INJECTIONS",
+                        [("bogus", "tools/manifest.py", "NOT IN THE SOURCE", "x",
+                          [f"{inj.TESTS}::test_hash_is_reproducible_across_calls_for_the_same_config"])])
+    assert inj.main([]) == 2
+    assert "no longer present" in capsys.readouterr().out
+
+
+def test_the_injection_harness_refuses_a_control_that_names_no_test(monkeypatch, capsys):
+    """A control with no test named has no selection: its pytest would collect
+    whatever the staged tree holds and its red would be nobody's. REFUSED
+    before any pytest runs."""
+    import inject_manifest_defects as inj
+
+    ran = []
+    monkeypatch.setattr(inj.subprocess, "run", lambda *a, **k: ran.append(a))
+    monkeypatch.setattr(inj, "INJECTIONS",
                         [("bogus", "tools/manifest.py", "NOT IN THE SOURCE", "x", [])])
     assert inj.main([]) == 2
+    assert "REFUSED" in capsys.readouterr().out
+    assert not ran, "pytest ran with nothing to prove green"
 
 
 def test_the_injection_harness_refuses_when_the_interpreter_loaded_stale_bytecode(tmp_path):
@@ -158,6 +197,50 @@ def test_the_injection_harness_refuses_when_the_interpreter_loaded_stale_bytecod
     assert not list(tree.rglob("__pycache__")), (
         "the shipped run must leave no bytecode cache in the staged tree at all "
         "-- that is what makes the next injection's compile unconditional")
+
+
+def test_the_injection_harness_refuses_when_a_declared_test_is_red_before_any_injection(
+        tmp_path, monkeypatch, capsys):
+    """#1125, rule 8. `main()` read `pytest exited non-zero` as RED (caught)
+    without ever running the named tests on the UNMUTATED tree, so a declared
+    test that was red for a reason of its own -- drifted, or broken by the
+    same edit that moved its injection -- satisfied every control naming it:
+    `9/9 controls fired`, exit 0, with the injections contributing nothing.
+
+    The input that must defeat that is planted here: a declared test replaced
+    by `assert 0`, before any injection is applied. `main()` must REFUSE
+    (exit 2) and must not run the loop. The second half is the falsifiability
+    check: on an untouched staged tree the same baseline is green, so the
+    gate discriminates rather than refusing unconditionally.
+    """
+    import inject_manifest_defects as inj
+
+    declared = {t for injection in inj.INJECTIONS for t in injection[4]}
+    red = "test_wav_quantisation_rounds_rather_than_truncating"
+    assert f"{inj.TESTS}::{red}" in declared
+    real_stage = inj._stage
+
+    def stage_with_that_test_red(dest):
+        real_stage(dest)
+        suite = dest / inj.TESTS
+        # A later definition shadows the earlier one in the module namespace,
+        # so this is the declared test pytest collects.
+        suite.write_text(suite.read_text() + f"\n\ndef {red}():\n    assert 0\n")
+
+    monkeypatch.setattr(inj, "_stage", stage_with_that_test_red)
+    assert inj.main([]) == 2, (
+        "a declared test red before any injection is not evidence of an "
+        "injection")
+    out = capsys.readouterr().out
+    assert "REFUSED" in out and red in out
+    assert "controls fired" not in out, (
+        "the loop ran, and counted a red the injections did not cause")
+
+    monkeypatch.setattr(inj, "_stage", real_stage)
+    tree = tmp_path / "tree"
+    real_stage(tree)
+    rc, detail = inj.baseline(tree)
+    assert rc == 0, detail
 
 
 def test_the_bound_ledger_defaults_to_a_tracked_path():
@@ -286,6 +369,23 @@ def test_render_refuses_to_overwrite_a_retained_wav_with_different_audio(tmp_pat
     # an error: this is the ordinary "re-run the case" path.
     again = mf.render("T1", {"hz": 440.0}, lambda: _tone(hz=440.0), runs_dir=runs)
     assert again["wav_sha256"] == first["wav_sha256"]
+
+
+@pytest.mark.parametrize("text, why", [("[1, 2, 3]", "not a JSON object"),
+                                       ("5", "not a JSON object"),
+                                       ("null", "not a JSON object"),
+                                       ('{"render_id": "x"}', "'wav_sha256'")])
+def test_render_refuses_a_prior_manifest_that_cannot_be_read(tmp_path, text, why):
+    """A prior manifest.json that is not a JSON object is REFUSED, not read
+    with `.get()` (#1863): the comparison this function exists to make -- the
+    retained WAV against the one about to replace it -- cannot be made against
+    a record that carries no keys. One that is an object but names no WAV
+    hash is refused for that, rather than told it records a DIFFERENT one."""
+    runs = tmp_path / "runs"
+    first = mf.render("T1", {"hz": 440.0}, lambda: _tone(hz=440.0), runs_dir=runs)
+    (runs / first["render_id"] / "manifest.json").write_text(text)
+    with pytest.raises(mf.Refused, match=why):
+        mf.render("T1", {"hz": 440.0}, lambda: _tone(hz=440.0), runs_dir=runs)
 
 
 # =============================================================================
@@ -784,3 +884,279 @@ def test_retroactive_reanalysis_separates_the_sound_fix_from_the_measurement_fix
     # criterion 5 -- so this whole reanalysis was possible from disk alone.
     assert (runs / render_a["render_id"] / "raw.wav").exists()
     assert (runs / render_b["render_id"] / "raw.wav").exists()
+
+
+# =============================================================================
+# #881: the bound ledger is written atomically and read with a declared refusal
+# =============================================================================
+# `history_path.write_text(_dumps(history))` is the #842 shape on a *tracked*
+# file: truncate-then-write, so a kill landing inside it (a session reaped, a
+# laptop dying) leaves `spec/acceptance-bounds-history.json` short, and every
+# later `accept()` dies on a bare JSONDecodeError until a human restores the
+# file. The same injected-kill control PR #862 established for the DAG records.
+
+def test_a_kill_during_the_ledger_write_leaves_the_previous_ledger_intact(tmp_path, monkeypatch):
+    """THE CONTROL (start red): this failed against the bare `write_text`.
+
+    Both hooks simulate the same physical event -- a kill inside the write --
+    on whichever writer is live: truncate-then-half-write-then-die for
+    `write_text`, die-after-tmp-before-replace for `write_json_atomic`.
+    Pre-fix the first hook fired and the ledger was left truncated; post-fix
+    the original ledger survives both."""
+    runs, jobs = tmp_path / "runs", tmp_path / "jobs"
+    render_rec = mf.render("T1", {"hz": 440.0}, lambda: _tone(), runs_dir=runs)
+    analysis = _analysis_with(12.3, jobs, render_rec)
+    hist = jobs / "_bounds_history.json"
+    mf.accept(analysis, {"decay": {"lo": 0.0, "hi": 20.0, "rationale": "spec"}},
+              jobs_dir=jobs, history_path=hist)
+    original = hist.read_bytes()
+
+    def kill_mid_truncate_write(self, data, *a, **k):
+        with self.open("w") as fh:
+            fh.write(data[: len(data) // 2])
+        raise RuntimeError("injected: killed mid truncate-then-write")
+
+    def kill_before_replace(src, dst):
+        raise RuntimeError("injected: killed after tmp write, before replace")
+
+    monkeypatch.setattr(pathlib.Path, "write_text", kill_mid_truncate_write)
+    monkeypatch.setattr(os, "replace", kill_before_replace)
+
+    with pytest.raises(RuntimeError):
+        mf.accept(analysis, {"decay": {"lo": 2.0, "hi": 22.0, "rationale": "moved"}},
+                  jobs_dir=jobs, history_path=hist)
+
+    assert json.loads(hist.read_bytes()) == json.loads(original), (
+        "a kill during the ledger write corrupted the previous complete ledger")
+    assert list(jobs.glob("*tmp*")) == [], (
+        f"a tmp sibling survived the failed write: {list(jobs.glob('*tmp*'))}")
+
+
+def test_a_truncated_bound_ledger_is_refused_with_its_path_not_a_traceback(tmp_path):
+    """The read half of #842: a ledger left short by a killed write must make
+    the next accept() REFUSE -- naming the file and how to restore it -- not
+    die with a bare JSONDecodeError that reads as a bug in the reader rather
+    than a corrupted input."""
+    runs, jobs = tmp_path / "runs", tmp_path / "jobs"
+    render_rec = mf.render("T1", {"hz": 440.0}, lambda: _tone(), runs_dir=runs)
+    analysis = _analysis_with(12.3, jobs, render_rec)
+    hist = jobs / "_bounds_history.json"
+    hist.write_text('{"T1": {"decay": {"lo": 0.0')  # a kill's leftover
+
+    with pytest.raises(mf.Refused, match="_bounds_history\\.json"):
+        mf.accept(analysis, {"decay": {"lo": 0.0, "hi": 20.0, "rationale": "spec"}},
+                  jobs_dir=jobs, history_path=hist)
+
+
+def test_the_ledger_write_keeps_its_format_and_ignores_a_stale_tmp_sibling(tmp_path):
+    """The ledger's bytes stay the serialisation it already shipped
+    (`json.dumps(..., indent=2, sort_keys=True)` plus the atomic writer's
+    trailing newline), and a `.tmp-<pid>` leftover from an earlier killed run
+    is neither read as history nor picked up by the next write."""
+    runs, jobs = tmp_path / "runs", tmp_path / "jobs"
+    render_rec = mf.render("T1", {"hz": 440.0}, lambda: _tone(), runs_dir=runs)
+    analysis = _analysis_with(12.3, jobs, render_rec)
+    hist = jobs / "_bounds_history.json"
+    stale = jobs / "_bounds_history.json.tmp-999999"
+    jobs.mkdir(parents=True, exist_ok=True)
+    stale.write_text('{"garbage": true')  # a previous kill's leftover
+
+    rec = mf.accept(analysis, {"decay": {"lo": 0.0, "hi": 20.0, "rationale": "spec"}},
+                    jobs_dir=jobs, history_path=hist)
+
+    loaded = json.loads(hist.read_text())
+    assert hist.read_bytes() == (json.dumps(loaded, indent=2, sort_keys=True) + "\n").encode(), (
+        "the atomic write changed the ledger's serialisation")
+    assert list(loaded) == [rec["case_id"]] and stale.read_bytes() == b'{"garbage": true', (
+        "a stale tmp sibling was consumed as history or clobbered by the new write")
+
+
+# =============================================================================
+# load_json_refused: a record truncated mid-UTF-8-character is REFUSED, not a
+# bare traceback (#909)
+# =============================================================================
+@pytest.mark.parametrize("glyph", ["é", "—", "\U0001D11E"])  # 2-, 3- and 4-byte sequences
+def test_load_json_refused_refuses_a_record_truncated_mid_multibyte_utf8(tmp_path, glyph):
+    """A ledger truncated inside a multi-byte UTF-8 character dies in
+    `Path.read_text()` with `UnicodeDecodeError` -- not `JSONDecodeError` --
+    so the #883 helper's single except clause let it escape as a bare
+    traceback instead of a `Refused` naming the path and the restore step
+    (#909). Truncation is exercised at the 2-, 3- and 4-byte sequence
+    boundaries; every one refuses with the same shape as a torn-JSON record."""
+    p = tmp_path / "ledger.json"
+    good = json.dumps({"case_id": "SD/01", "note": f"kept {glyph} intact"},
+                      ensure_ascii=False).encode()
+    i = good.index(glyph.encode())
+    p.write_bytes(good[: i + 1])  # cut mid-character: the #842 kill's leftover shape
+
+    with pytest.raises(mf.Refused,
+                       match=r"ledger\.json.*not valid UTF-8.*unexpected end of data"
+                             r".*git checkout"):
+        mf.load_json_refused(p, "bound ledger")
+
+
+def test_load_json_refused_refuses_invalid_utf8_that_is_not_a_truncation(tmp_path):
+    """Invalid UTF-8 that is not a truncation -- a lone continuation byte
+    after an ASCII character -- dies the same way and gets the same refusal,
+    so the branch cannot be written to only answer the truncated-tail case."""
+    p = tmp_path / "record.json"
+    good = json.dumps({"case_id": "SD/01"}).encode()
+    p.write_bytes(good.replace(b"SD", b"S\x80"))
+
+    with pytest.raises(mf.Refused,
+                       match=r"record\.json.*not valid UTF-8.*invalid start byte"
+                             r".*git checkout"):
+        mf.load_json_refused(p, "analysis record")
+
+
+_LOCALE_ENVS = {
+    # The decoder `read_text()` would pick is the host locale's. C with coercion
+    # and UTF-8 mode off is ASCII; the Latin-1 locale is the judge's (#1849).
+    "c-ascii": {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"},
+}
+
+
+def _load_in_fresh_interpreter(path, env_extra):
+    code = ("import sys, pathlib; sys.path.insert(0, %r); import manifest as mf; "
+            "print(sorted(mf.load_json_refused(pathlib.Path(sys.argv[1]), 'record')))"
+            % str(pathlib.Path(__file__).parent))
+    return subprocess.run([sys.executable, "-c", code, str(path)],
+                          env={**os.environ, **env_extra}, capture_output=True, text=True)
+
+
+def test_load_json_refused_reads_valid_utf8_whatever_the_host_locale(tmp_path):
+    """POSITIVE control that runs on CI's UTF-8 hosts: a valid UTF-8 record
+    holding a non-ASCII character must load under the C locale. A bare
+    `read_text()` decodes with the locale (ASCII here) and refuses it; this
+    fails on the unpinned helper and passes with `encoding="utf-8"` (#1849)."""
+    p = tmp_path / "record.json"
+    p.write_bytes(json.dumps({"note": "caf\u00e9"}, ensure_ascii=False).encode("utf-8"))
+    r = _load_in_fresh_interpreter(p, _LOCALE_ENVS["c-ascii"])
+    assert r.returncode == 0, r.stderr
+    assert "note" in r.stdout
+
+
+def test_load_json_refused_refuses_latin1_bytes_whatever_the_host_locale(tmp_path):
+    """A Latin-1 record (0xe9 inside a JSON string, otherwise valid JSON) is
+    refused as non-UTF-8 and names the path, not accepted by a Latin-1 locale."""
+    p = tmp_path / "record.json"
+    p.write_bytes(json.dumps({"note": "caf\u00e9"}, ensure_ascii=False).encode("latin-1"))
+    with pytest.raises(mf.Refused, match=r"record\.json.*not valid UTF-8"):
+        mf.load_json_refused(p, "record")
+
+
+# =============================================================================
+# load_json_refused: a record that is ABSENT or UNREADABLE is REFUSED too, not
+# a bare OSError (#1939 row 1)
+# =============================================================================
+def unreadable_record(path, how):
+    """A present path `read_text()` cannot read: mode 000, or a directory
+    where the record should be (the test's `absent` case calls nothing and
+    leaves no file). The 000 case asserts its own precondition: a root runner
+    reads the file anyway, and a verdict from that run is about the runner,
+    not the reader -- the directory case covers the class there."""
+    if how == "directory":
+        path.mkdir()
+        return
+    path.write_text("{}")
+    path.chmod(0o000)
+    try:
+        path.read_text()
+    except OSError:
+        return
+    pytest.skip(f"{path.name} is still readable after chmod 000 (running as root?)")
+
+
+@pytest.mark.parametrize("how, reason", [
+    ("absent", "No such file or directory"),
+    ("unreadable", "Permission denied"),
+    ("directory", "Is a directory"),
+])
+def test_load_json_refused_refuses_a_record_it_cannot_read_naming_the_path(tmp_path, how, reason):
+    """`read_text()` raises FileNotFoundError, PermissionError or
+    IsADirectoryError before json.loads is reached, and none is a
+    JSONDecodeError or UnicodeDecodeError, so the #881/#909 clauses let it
+    out: a bare OSError at every caller that handles `Refused` only --
+    refprofile.load_profile(), check_reference_freeze and stage_case, each
+    measured on origin/main @ e2d1bae7. It is the #842 shape and gets the
+    same refusal as a torn record: the path, the reason, the restore step."""
+    p = tmp_path / "ledger.json"
+    if how != "absent":
+        unreadable_record(p, how)
+    with pytest.raises(mf.Refused,
+                       match=rf"ledger\.json.*could not be read \({reason}\)"
+                             r".*git checkout") as raised:
+        mf.load_json_refused(p, "bound ledger")
+    assert isinstance(raised.value.__cause__, OSError)
+
+
+# =============================================================================
+# require_keys: a record that PARSES but cannot be READ is REFUSED, in the
+# caller's own Refused class (#1604)
+# =============================================================================
+class _CallerRefused(mf.refusal.Refused):
+    """Stands in for a reader module's own `Refused`: a sibling of
+    `mf.Refused`, not a subclass of it, so a test can tell which was raised."""
+
+
+def test_require_keys_accepts_a_record_that_carries_every_key():
+    assert mf.require_keys({"state": "CAPTURED", "takes": {}}, ("state", "takes"),
+                           "the capture record", refused=_CallerRefused) is None
+
+
+def test_require_keys_raises_the_callers_declared_refusal():
+    # `record["takes"]` on this record is the KeyError that exited 1 by
+    # traceback before #1604; the refusal names the record and the key.
+    with pytest.raises(_CallerRefused, match=r"the capture record.*'takes'") as raised:
+        mf.require_keys({"state": "CAPTURED"}, "takes", "the capture record", refused=_CallerRefused)
+    # the caller's main() catches its own class, not this module's
+    assert not isinstance(raised.value, mf.Refused)
+
+
+def test_require_keys_without_the_callers_class_is_a_type_error():
+    # A default of mf.Refused would raise a class the caller's main() does not
+    # catch: the traceback this helper exists to replace, reintroduced quietly.
+    with pytest.raises(TypeError):
+        mf.require_keys({"state": "CAPTURED"}, ("takes",), "the capture record")
+
+
+def test_require_keys_names_every_offending_key_not_only_the_first():
+    with pytest.raises(_CallerRefused) as raised:
+        mf.require_keys({"diagnostics": None, "audio": "x.wav"}, ("diagnostics", "audio", "metrics"),
+                        "the M1A board record", refused=_CallerRefused)
+    msg = str(raised.value)
+    assert "is missing required key(s) 'metrics'" in msg
+    assert "carries null for required key(s) 'diagnostics'" in msg
+    assert "'audio'" not in msg.partition(" -- ")[0]      # present and non-null: not named
+
+
+@pytest.mark.parametrize("record, kind", [
+    (None, "null"), ([], "a JSON list"), (5, "a JSON int"), ("x", "a JSON str"), (True, "a JSON bool")])
+def test_require_keys_refuses_a_record_that_is_not_a_json_object(record, kind):
+    # `"takes" not in record` cannot answer this: on a list it is merely true,
+    # which would read as a missing key; on a number it is a TypeError.
+    with pytest.raises(_CallerRefused, match=f"the capture record is {kind}, not a JSON object"):
+        mf.require_keys(record, "takes", "the capture record", refused=_CallerRefused)
+
+
+def test_require_keys_refuses_a_null_and_reads_a_bare_string_as_one_key():
+    with pytest.raises(_CallerRefused, match=r"carries null for required key\(s\) 'takes'"):
+        mf.require_keys({"takes": None}, "takes", "the capture record", refused=_CallerRefused)
+    with pytest.raises(_CallerRefused) as raised:
+        mf.require_keys({}, "takes", "the capture record", refused=_CallerRefused)
+    assert "'takes'" in str(raised.value) and "'t'" not in str(raised.value)
+
+
+def test_require_keys_pins_the_limit_that_a_values_type_is_not_checked():
+    # Pins what the docstring discloses (#1639): presence and non-null are all
+    # this function asserts. `{"takes": 5}` passes here and then dies in the
+    # reader -- `record["takes"].items()` is the AttributeError that exits 1
+    # in place of the REFUSED (2) a `null` or absent key gets. That is a stated
+    # limit, not an oversight. A type check is a deliberate change: it turns
+    # this red, and must update the docstring in the same commit.
+    record = {"state": "CAPTURED", "takes": 5}
+    assert mf.require_keys(record, "takes", "the capture record",
+                           refused=_CallerRefused) is None
+    with pytest.raises(AttributeError,
+                       match="'int' object has no attribute 'items'"):
+        record["takes"].items()

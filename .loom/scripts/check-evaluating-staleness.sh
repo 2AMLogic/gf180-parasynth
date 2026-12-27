@@ -31,7 +31,7 @@
 #   check-evaluating-staleness.sh --issue <N> [--label <label>] [--threshold-minutes <n>]
 #
 # --label defaults to "loom:evaluating"; --threshold-minutes defaults to
-# LOOM_STALE_EVALUATING_MINUTES (or 15 if unset) — the same env var name and
+# LOOM_STALE_EVALUATING_MINUTES (or 45 if unset, longer than a Champion step's 30-minute timeout, #11909) — the same env var name and
 # default champion-issue-promo.md's Claim section already documents.
 #
 # Output (stdout — one KEY=VALUE per line, machine-parseable):
@@ -59,7 +59,7 @@ set -uo pipefail
 
 ISSUE=""
 LABEL="loom:evaluating"
-THRESHOLD_MIN="${LOOM_STALE_EVALUATING_MINUTES:-15}"
+THRESHOLD_MIN="${LOOM_STALE_EVALUATING_MINUTES:-45}"
 
 usage() {
   echo "Usage: $0 --issue <N> [--label <label>] [--threshold-minutes <n>]" >&2
@@ -127,7 +127,7 @@ LABELS_JSON="$(gh issue view "$ISSUE" --json labels 2>"$GH_STDERR")" || {
 }
 CURRENT_LABELS="$(jq -r '[.labels[].name] | join(",")' <<<"$LABELS_JSON" 2>/dev/null || true)"
 
-if ! echo ",$CURRENT_LABELS," | grep -q ",$LABEL,"; then
+if ! grep -q ",$LABEL," <<< ",$CURRENT_LABELS,"; then
   emit "NOT_PRESENT" "0" ""
   exit 10
 fi

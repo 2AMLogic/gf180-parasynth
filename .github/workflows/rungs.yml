@@ -12,7 +12,25 @@
 # reports, which would leave a required check waiting forever (#287).
 name: nodes
 
-on: [push, pull_request, workflow_dispatch]
+# Triggers (#540, #463; operator ruling 2026-10-15): `push` is limited to main
+# plus measure/** and release/** -- branches that land work with no PR, so no
+# pull_request copy verifies them. A branch with an open PR runs once, as the
+# PR, instead of twice (a bare push + pull_request ran every PR commit twice).
+# moog-acceptance.yml keeps its own triggers (#264 header). Measured 7 days to
+# 2026-10-06: ~74 main job-min/day (5%) saved by this and the cancel rule.
+on:
+  push:
+    branches: [main, 'measure/**', 'release/**']
+  pull_request:
+  workflow_dispatch:
+
+# Cancel superseded pull_request runs so rapid pushes on a PR don't pile up
+# duplicate suites. Key by PR number on pull_request and full ref on push so
+# push and pull_request never cancel each other, and a started main/measure/
+# release run is never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Which suites this change can affect: tools/ci_changes.py. Every job below
@@ -42,11 +60,19 @@ jobs:
       # exists'), which read as a red pulse2x-rtl with no defect behind it.
       # Key by PR number / full ref so the two event kinds queue separately.
       group: pulse2x-short-${{ github.event.pull_request.number || github.ref }}
-      cancel-in-progress: true
+      # Only a PR run is superseded; a started main run is never cancelled.
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-py312-pip-scipy-${{ hashFiles('.github/workflows/rungs.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-py312-pip-scipy-
+            ${{ runner.os }}-py312-pip-
       - run: python -m pip install numpy scipy pytest
       - run: sudo apt-get update && sudo apt-get install -y iverilog autoconf flex libfl-dev bison help2man
       - uses: actions/cache@v4
@@ -56,15 +82,15 @@ jobs:
       - run: python tools/setup_ci_verilator.py
       - name: simulator identity and independent converter diagnostic
         run: |
-          verilator --version
+          python tools/setup_ci_verilator.py --assert-path
           python tools/verify_rate_conv_2x.py --simulator verilator
       - name: pulse candidate, transport, deadlines and disabling control
         run: >-
-          python tools/run_all.py --jobs 2 --timeout 900 --json build/pulse2x-ci.json
+          python tools/run_controls.py --jobs 2 --timeout 900 --json build/pulse2x-ci.json
           "python rtl-sketch/verify_voice.py --set quick --only waves3 --filter2x --pulse2x --outdir build/pulse-voice"
           "python rtl-sketch/verify_voice.py --set quick --only waves3 --filter2x --pulse2x --simulator verilator --outdir build/pulse-voice-verilator"
-          "python rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --pulse2x --simulator verilator --outdir build/pulse-smoke"
-          "python rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --pulse2x --simulator verilator --inject VOICE_PULSE2X_OFF --expect-fail --outdir build/pulse-off"
+          "@baseline=pulse-smoke python rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --pulse2x --simulator verilator --outdir build/pulse-smoke"
+          "@after=pulse-smoke python rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --pulse2x --simulator verilator --inject VOICE_PULSE2X_OFF --expect-fail --outdir build/pulse-off"
           "python rtl-sketch/verify_synth_top.py --filter2x --pulse2x --simulator verilator --outdir build/pulse-drums"
       - uses: actions/upload-artifact@v4
         if: always()
@@ -72,8 +98,6 @@ jobs:
           name: pulse2x-ci
           path: |
             build/pulse2x-ci.json
-            build/pulse2x-phrases.json
-            build/pulse-evidence/
 
   reference-controls:
     needs: changes
@@ -85,6 +109,13 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-py312-pip-scipy-${{ hashFiles('.github/workflows/rungs.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-py312-pip-scipy-
+            ${{ runner.os }}-py312-pip-
       - run: python -m pip install numpy scipy pytest
       - name: restore and verify the frozen Surge audio
         run: |
@@ -108,7 +139,12 @@ jobs:
     # The explicitly scoped sound-development gate stays independent of the
     # broad model suite below, so a long repository run cannot hide its result.
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Paired with `verify-fast`'s `--timeout 1200` in the Makefile (#2352), and
+    # tools/test_m5a_fast_workflow.py asserts the pair. run_all's per-job cap
+    # prints a NO-VERDICT; this cap kills the job with no summary, so it must
+    # stay ahead of that cap plus setup and any late-starting unit. Raise both
+    # together; nothing `needs` this job, so the larger cap delays nothing.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -116,6 +152,13 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-py312-pip-yaml-${{ hashFiles('.github/workflows/rungs.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-py312-pip-yaml-
+            ${{ runner.os }}-py312-pip-
       - run: python -m pip install --upgrade pip numpy scipy pytest pyyaml
       - run: sudo apt-get update && sudo apt-get install -y iverilog
       - name: focused sound and selected-path gate
@@ -125,7 +168,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.scope != 'none' && needs.changes.outputs.scope != 'docs' }}
     # GitHub-hosted (free on a public repo) since the 2026-09-30 Blacksmith
-    # outage and the operator's move of every public repo off Blacksmith (D5).
+    # outage and the operator's move of every public repo off Blacksmith
+    # (2am `docs/ci.md` §"Blacksmith: decided 2026-09-28, retire").
     runs-on: ubuntu-24.04
     # 30 was already marginal before the claim-checker steps below: the two
     # runs on this PR took 14m39s and 27m20s, so the job's own variance nearly
@@ -194,9 +238,24 @@ jobs:
           # the step fails on every run -- which tools/check_workflows.py caught
           # in this very file, on its first outing.
           fetch-depth: 0
+          # The roadmap step below renders the DAG from annotated tags: the
+          # committed README carries STAMPED rows, and without tags those
+          # nodes render a different status, so --check fails on a README
+          # that is consistent (#906 measured this; #940 filed it). Stated
+          # here where the precondition is used, not inherited from
+          # fetch-depth's undocumented tag side effect -- nightly.yml's
+          # full-rtl checkout states the same precondition the same way.
+          fetch-tags: true
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
-      - run: python -m pip install --upgrade pip numpy scipy pytest pyyaml
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-py312-pip-python-${{ hashFiles('.github/workflows/rungs.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-py312-pip-python-
+            ${{ runner.os }}-py312-pip-
+      - run: python -m pip install --upgrade pip numpy scipy pytest pytest-xdist pyyaml
 
       # The checking machinery is the one artefact nothing checked, and four CI
       # defects landed in one session because of it. An unparseable workflow is
@@ -207,27 +266,42 @@ jobs:
 
       # The roadmap is compiled from evidence, not maintained by hand. This
       # document twice carried findings that had already been fixed -- the
-      # modal_dp exc hazard, and red on four repaired drum circuits. --check
-      # fails if README's diagram is out of date, or if any node is STALE:
-      # a green claim whose evidence has gone out from under it.
-      # The roadmap is compiled from evidence that is ACTUALLY EXECUTED here,
-      # not from the presence of a file. An earlier version of this script
-      # called a node green when its test file existed -- so a suite with every
-      # assertion deleted would have rendered green, which is the exact failure
-      # the tool exists to prevent.
+      # modal_dp exc hazard, and red on four repaired drum circuits. Non-strict
+      # --check fails when the README disagrees with the recorded evidence. It
+      # does not fail merely because a node is RED or STALE; that
+      # project-health gate is nightly's `--check --strict` (nightly.yml).
+      # The evidence is ACTUALLY EXECUTED here, not merely present: an earlier
+      # version of this script called a node green when its test file existed
+      # -- so a suite with every assertion deleted would have rendered green,
+      # which is the exact failure the tool exists to prevent.
       #
-      # --run executes each fast node's suite and records pass/fail with the
-      # commit. --check then fails if README disagrees, if a node is RED, or if
-      # a node is STALE -- passed once, but a file it `covers` has changed
-      # since, so the result no longer describes this code. Slow nodes
-      # (iverilog, hours) carry their status from the nightly job.
-      # On a PR branch the dag workflow does not run, so this is what keeps a
-      # pull request honest about what it claims. On main the bot regenerates
-      # and commits instead -- see .github/workflows/dag.yml.
+      # The check runs FIRST, against the README AS COMMITTED on this branch.
+      # #906 had the order inverted: --run regenerates README.md, so a --check
+      # placed after it verified the file the line above had just written and
+      # could not fail for the only thing non-strict --check asserts -- README
+      # staleness. Measured: PR #818's head (30f1b41e) fails `--check` outright
+      # on its committed tree while the old step passed. On a red gate the
+      # regen does not run (the step stops at the check); the author
+      # regenerates locally (`python tools/compile_dag.py`) and commits the
+      # result, which is exactly the honesty this step exists to demand of a
+      # pull request. On main the bot regenerates and commits instead -- see
+      # .github/workflows/dag.yml.
+      #
+      # Why not regen-then-`git diff --exit-code -- README.md`: suite details
+      # render VERBATIM into the table and carry wall-clock timings ("105
+      # passed in 472.54s"), so every fresh --run rewrites the README and the
+      # diff churns red on every run. tools/test_rungs_gate.py pins the step's
+      # shape: RED on a stale committed README, GREEN on a regenerated one --
+      # where the pre-fix ordering was green on both.
+      #
+      # --run still executes each fast node's suite and records pass/fail with
+      # this commit, after the check. The `|| true` is deliberate: a RED node
+      # is a result to record, not a reason to stop. RED and STALE nodes are
+      # reported in the job log, not failed here.
       - name: the roadmap matches the evidence
         run: |
-          python tools/compile_dag.py --run || true   # a RED node is a result
-          python tools/compile_dag.py --check
+          python tools/compile_dag.py --check        # the committed README vs the committed evidence
+          python tools/compile_dag.py --run || true  # a RED node is a result
 
       # First on purpose: every node above F1 measures with these estimators,
       # so a suite built on untested analysers measures the analysers.
@@ -262,7 +336,7 @@ jobs:
       - name: F3 -- measurement ground truth
         run: python -m pytest model/test_audio_measure.py -q
       - name: M2 -- the voice is musically a Minimoog
-        run: python -m pytest model/test_moog_acceptance.py -q
+        run: python -m pytest model/test_moog_acceptance.py -q -n auto
       # The two instruments issue #422 added live under tools/, which
       # `pytest model/ spec/` does not collect and which no job runs in full --
       # exactly the gap #390 found, where the SN tone-stage derivation was
@@ -306,7 +380,7 @@ jobs:
       - name: everything else
         run: >-
           python tools/run_with_rss.py --require-thread-pins --
-          python -m pytest model/ spec/ -q
+          python -m pytest model/ spec/ -q -n auto
 
       # ---------------------------------------------------------------------
       # THE GATES THEMSELVES. Every step from here to the end of this job is a
@@ -339,6 +413,14 @@ jobs:
       # its controls are guaranteed to run.
       - name: the CI change classifier and its wiring
         run: python -m pytest tools/test_ci_changes.py -q
+
+      # The FPGA fit reporter (#565). report.sh used to print "RESULT: routed."
+      # from the absence of an ERROR line, so an empty or killed nextpnr log
+      # read as a fit. Its injected-bug controls and the fake-executable
+      # `make -C fpga` tests need no EDA tools. Named explicitly: this does not
+      # depend on how #482 ends up collecting the other fpga/test_*.py files.
+      - name: the FPGA fit reporter refuses incomplete place-and-route logs
+        run: python -m pytest fpga/test_pnr_report.py -q
 
       # Same argument, one file over: the oscillator-1 Shape/Width table in
       # model/reference_rigs.py is a hand transcription of
@@ -486,13 +568,24 @@ jobs:
   # Gated on `changes` like every other suite job (#457): tools/ is always
   # `full`, so an edit to a tool or its test always runs this. GitHub-hosted
   # since the operator's 2026-09-30 move of every public repo off Blacksmith
-  # (D5); the 60-minute cap is ~2.9x the ~21 min measured on Blacksmith, the
-  # same kind of headroom the `python` job's 70 gives over its hosted max.
+  # (2am `docs/ci.md` §"Blacksmith: decided 2026-09-28, retire").
+  #
+  # 105, not the 60 that survived the move (#1236): the ~21 min Blacksmith
+  # measurement did not. Hosted, the directory grew to 56m49s-59m19s
+  # whole-job across five green runs on main (Actions API, 2026-11-24),
+  # ~95-96% of a 60-minute cap, and a PR run that crossed the cap was
+  # cancelled at [96%] with NO pytest summary -- the failing tests' identity
+  # had to be re-derived from dot-progress by index. A cap a growing suite
+  # reaches nondeterministically is a red unrelated to the diff, and a
+  # cancelled run reports nothing where a verdict belongs. 105 is ~1.75x the
+  # 59m44s hosted maximum, the same headroom the `python` job's 70 gives
+  # over its own 40.3 min hosted max. Re-measure once more hosted runs
+  # accumulate.
   tools:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.scope != 'none' && needs.changes.outputs.scope != 'docs' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@v4
         with:
@@ -502,8 +595,24 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
-      - run: python -m pip install --upgrade pip numpy scipy pytest pyyaml
-      # Three files under tools/ shell out to iverilog (test_check_f1_rtl_record,
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-py312-pip-tools-${{ hashFiles('.github/workflows/rungs.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-py312-pip-tools-
+            ${{ runner.os }}-py312-pip-
+      # soundfile IS installed (unlike sympy below): the #1183 control
+      # tools/test_measure_repeatability_refusal.py::
+      # test_cut_into_strike_reference_exits_refused_2 reaches its subprocess
+      # only via pytest.importorskip("soundfile"), so without it the control
+      # silently skips and the refusal boundary it guards is never exercised.
+      # Measured (#1262): with soundfile the 12 files that import the
+      # soundfile-using modules give 376 passed / 0 skipped, vs 375 passed /
+      # 1 skipped without; no corpus-gated test or probe misreports.
+      - run: python -m pip install --upgrade pip numpy scipy pytest pytest-xdist pyyaml soundfile
+      # Five files under tools/ shell out to iverilog (test_check_f1_rtl_record,
+      # test_check_iverilog_generate_case_string, test_run_controls,
       # test_score_f1_rtl, test_trial). sympy is deliberately NOT installed:
       # test_tone_stage_schematic's sympy witness is meant to be a VISIBLE skip
       # beside two numpy-only witnesses of the same fact that do run.
@@ -521,8 +630,188 @@ jobs:
       # exclusion would retire itself. main's re-capture (a224050, #443) made
       # them pass -- the guard step's own "now PASS" branch, run on this merge --
       # so the deselects and the guard go with the merge that brought it in.
+      # `-n 2`, NOT `-n auto` (measured on 18 hosted ubuntu-24.04 runs in
+      # docs/ci-tools-xdist-measurement-2026-11-28.md, #1947): `-n 2` cuts
+      # wall time 1.77x on the same CPU model (32.9-48.8 min vs 50.2-85.8 min
+      # single-process) with identical outcomes (6649 passed, 27 skipped, 2
+      # xfailed), every test collected and run once, and 49% max deadline
+      # headroom. `-n auto` (4 workers) pushes 1-min load average past 4 vCPUs,
+      # causing fpga/midi_session.py's host_overloaded() check to skip 7 CLI
+      # refusal controls in tools/test_midi_session_kit_refusal.py and pushing
+      # subprocess deadline controls to 83%. `-n 2` follows `tools/ -q` so
+      # substring guards for `python -m pytest tools/ -q` stay intact.
       - name: every tools/ test, by directory
-        run: python -m pytest tools/ -q
+        run: python -m pytest tools/ -q -n 2
+
+  # The fpga/ test files no other CI job runs (#853) -- the fpga half of the
+  # #404 shape (tools/ above is the same repair; pnr/ is #851). Measured on a
+  # hosted-runner equivalent, 2026-11-16: all 16 pass under
+  # spec/trial-environment.json -- 320 tests in ~57 s; none needs Vivado, a
+  # flashed Arty or the TR808 corpus at runtime (the "hardware" strings in
+  # these files are paths and manifest keys -- measured, not device access).
+  #
+  # The pins are the point, not a nicety: the release-bound trials preflight
+  # the spec and return NO VERDICT on drift, and the pty harness refuses
+  # without pyserial -- so the unpinned `pip install numpy scipy pytest
+  # pyyaml` the other jobs use reads here as six red tests, not a pass. The
+  # spec, not hand-written versions, is the single source of pins;
+  # --no-toolchain because no file in this set runs the simulator (their
+  # trial manifests preflight no tools).
+  #
+  # No ignores and no deselects (the tools-job rule); there is nothing to
+  # deselect: every file measured runnable, zero skips. The floor step is the
+  # exclusion control: collection must stay at or above the FLOOR= below, so
+  # an `--ignore`, a moved file or a deleted test cannot achieve an exclusion
+  # silently -- and tools/test_fpga_uncovered_workflow.py (run by the tools
+  # job, by directory) pins that floor to a live collection of the same
+  # paths, so the number itself cannot drift.
+  fpga-uncovered:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.scope != 'none' && needs.changes.outputs.scope != 'docs' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # ONE list, and both steps read it: the run executes it, the floor
+      # counts it. fpga/release/ is collected by directory so a new
+      # release-evidence file there is collected automatically (#853).
+      FPGA_UNCOVERED_PATHS: >-
+        fpga/release/
+        fpga/test_bringup_arty.py
+        fpga/test_ext_io_extract.py
+        fpga/test_ext_io_timing.py
+        fpga/test_play_song.py
+        fpga/test_record_compare.py
+        fpga/test_uart_host_hold_refused.py
+        fpga/test_uart_host_pty.py
+        fpga/test_verify_flash.py
+        fpga/test_verify_live_midi_unwrap.py
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # trial receipts record HEAD / origin/main / merge-base provenance
+          # (tools/trial.py identities()); not answerable from a shallow clone.
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      # Not set here, on purpose: GF180_TR808_REFS (the tools-job rule). No file
+      # in this set reads the corpus -- measured -- so nothing would skip; the
+      # rule costs nothing and keeps every suite job shaped the same.
+      - name: install the spec, not guesses (idempotent; refuses on drift)
+        run: python tools/trial_env.py bootstrap --no-toolchain
+      - name: the fpga/ files no other CI job runs
+        run: python -m pytest $FPGA_UNCOVERED_PATHS -q
+      - name: collection floor -- an exclusion cannot be silent
+        run: |
+          FLOOR=346
+          st=0
+          out=$(python -m pytest $FPGA_UNCOVERED_PATHS --collect-only -q 2>&1) || st=$?
+          n=$(printf '%s\n' "$out" | sed -n 's/^\([0-9][0-9]*\) tests\? collected.*/\1/p' | tail -n 1)
+          if [ -n "$n" ]; then
+            echo "collected $n (floor $FLOOR)"
+            [ "$n" -ge "$FLOOR" ] || {
+              echo "REFUSED: collected $n < floor $FLOOR -- a test was silently lost or excluded"
+              exit 1
+            }
+          else
+            echo "REFUSED: collection itself failed (pytest exit $st, no '<n> tests collected' line) -- not a lost test; last lines:"
+            printf '%s\n' "$out" | tail -n 5
+            exit 1
+          fi
+
+  # The pnr suite, collected as a DIRECTORY (#404, one directory over from
+  # tools/). Before this job, 5 of the 7 pnr/**/test_*.py files on main ran
+  # under `make verify` on a build box and under NO CI job at all -- the same
+  # gap #404 closed for tools/, found the same way: by counting the
+  # hand-maintained list (Makefile:261 names two) against the directory.
+  # A new pnr/**/test_*.py is covered here by EXISTING, with no edit to any
+  # workflow or Makefile. (The Makefile list itself stays untouched: it is the
+  # subject of open operator decision #812, which keeps those two files on
+  # m5a-fast under every option.)
+  #
+  # Measured on the 8-vCPU worker (2026-11-15, origin/main @ 6be93eef):
+  # 197 passed in 0.81 s -- three orders of magnitude under the tools job --
+  # so the 10-minute cap is ~700x the measured runtime, the same headroom
+  # logic the tools job's 105 gives over its ~59 min hosted maximum (#1236).
+  #
+  # Default checkout depth: no pnr/ test reads origin/main or computes a
+  # merge-base, unlike tools/test_run_case.py (measured 2026-11-15). No
+  # iverilog or other EDA tool: the suite parses synthetic logs and
+  # monkeypatches its own precondition gates (pnr/klt/ladder_dp/test_run_klt.py
+  # says so in its docstring).
+  #
+  # docker is deliberately NOT installed here. That is a precondition, not an
+  # absence: the hosted ubuntu-24.04 image already provides it, and with
+  # docker hidden from PATH one test errored FileNotFoundError -- it did not
+  # skip -- until container_progress (pnr/shuttle/finish_halfslot.py) learned
+  # to answer None for "docker cannot answer". The precondition is asserted in
+  # the code, so a runner-image change degrades to a handled None, never to a
+  # bare crash.
+  pnr:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.scope != 'none' && needs.changes.outputs.scope != 'docs' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-py312-pip-pnr-${{ hashFiles('.github/workflows/rungs.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-py312-pip-pnr-
+            ${{ runner.os }}-py312-pip-
+      - run: python -m pip install --upgrade pip numpy pytest
+      - name: every pnr/ test, by directory
+        run: python -m pytest pnr/ -q
+      # A green run must be capable of being red -- the same control the
+      # `python` job carries for model/, and for the same reason: each mutation
+      # must compile and import, so a failure left after those steps is
+      # evidence the suite detects wrong arithmetic, not that Python rejects
+      # bad syntax.
+      - name: the suite detects wrong arithmetic, not just bad syntax
+        run: |
+          python - <<'PY'
+          import pathlib, subprocess, sys
+          p = pathlib.Path("pnr/shuttle/finish_halfslot.py")
+          orig = p.read_text()
+          # (label, exact source to replace, replacement) -- valid Python that
+          # returns a numerically wrong iteration time.
+          MUTANTS = [
+              ("elapsed seconds off by one",
+               "secs = int(m.group(4)) * 3600 + int(m.group(5)) * 60 + int(m.group(6))",
+               "secs = int(m.group(4)) * 3600 + int(m.group(5)) * 60 + int(m.group(6)) + 1"),
+          ]
+          failures = []
+          for label, old, new in MUTANTS:
+              if old not in orig:
+                  failures.append(f"{label}: anchor text not found -- control is stale")
+                  continue
+              p.write_text(orig.replace(old, new, 1))
+              try:
+                  # 1. it must still be valid Python ...
+                  compile(p.read_text(), str(p), "exec")
+                  # 2. ... and must still import, or we are testing the parser
+                  r = subprocess.run([sys.executable, "-c",
+                                      "import sys; sys.path.insert(0,'pnr/shuttle'); import finish_halfslot"],
+                                     capture_output=True)
+                  if r.returncode != 0:
+                      failures.append(f"{label}: mutant does not import -- tests the parser, not the suite")
+                      continue
+                  # 3. ... and NOW the suite must notice the wrong number.
+                  r = subprocess.run([sys.executable, "-m", "pytest", "pnr/", "-q"],
+                                     capture_output=True)
+                  if r.returncode == 0:
+                      failures.append(f"{label}: suite passed with wrong arithmetic")
+                  else:
+                      print(f"  caught: {label}")
+              finally:
+                  p.write_text(orig)
+          if failures:
+              sys.exit("negative control failed:\n  " + "\n  ".join(failures))
+          print("negative control OK -- wrong arithmetic turns the pnr suite red")
+          PY
 
   # A prose-only change still carries claim markers backed by real tests
   # (docs/claim-markers.md), so it runs the claim checker -- the whole default
@@ -539,6 +828,13 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-py312-pip-yaml-${{ hashFiles('.github/workflows/rungs.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-py312-pip-yaml-
+            ${{ runner.os }}-py312-pip-
       - run: python -m pip install --upgrade pip numpy scipy pytest pyyaml
       - name: the claim checker's controls
         run: python -m pytest tools/test_check_doc_claims.py -q
@@ -556,6 +852,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-py312-pip-scipy-${{ hashFiles('.github/workflows/rungs.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-py312-pip-scipy-
+            ${{ runner.os }}-py312-pip-
       - run: python -m pip install --upgrade pip numpy scipy pytest
       - run: sudo apt-get update && sudo apt-get install -y iverilog
       - name: F1 -- ladder bit-exact
@@ -574,7 +877,12 @@ jobs:
         run: python rtl-sketch/verify_modal.py
       - name: I2 -- the control link carries every register write
         run: python rtl-sketch/verify_ctl.py
+      # Step cap (#2111): this step stalled >= 24 min once and the job-level
+      # cancel left no log. Measured 8-15 s across the 55 most recent rtl runs
+      # (2026-11-28), so 5 min is 20x the slowest; a step timeout fails here
+      # with the step's log.
       - name: I4 -- selected 2x path at the pins, SPI in to I2S out
+        timeout-minutes: 5
         run: python rtl-sketch/verify_synth_top.py --osc2x
       - name: I4b -- reconstructed filter candidate through SPI to I2S
         run: python rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --outdir build/top-m5a-filter2x
@@ -586,6 +894,10 @@ jobs:
         run: |
           python rtl-sketch/verify_ctl.py --inject SPI_ADDR7 --expect-fail
           python rtl-sketch/verify_ctl.py --inject SPI_DATA24 --expect-fail
+          # Default-config clean twin: both synth mutants below run in default
+          # config and no other clean step matches it (#1221); a red bench must
+          # stop the step before a mutant is credited as caught.
+          python rtl-sketch/verify_synth_top.py
           python rtl-sketch/verify_synth_top.py --inject VOICE_MASTER_PRESHIFT --expect-fail
           python rtl-sketch/verify_synth_top.py --inject I2S_SHIFT --expect-fail
       - name: the selected 2x path and integration reject disabling mutations
@@ -604,6 +916,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-py312-pip-scipy-${{ hashFiles('.github/workflows/rungs.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-py312-pip-scipy-
+            ${{ runner.os }}-py312-pip-
       - run: python -m pip install --upgrade pip numpy scipy pytest
       - run: sudo apt-get update && sudo apt-get install -y iverilog verilator
       - name: M1 -- one Moog voice bit-exact (full)
@@ -612,5 +931,59 @@ jobs:
         run: python rtl-sketch/verify_drums.py
       - name: M5A -- complete reconstructed 2x filter phrase through SPI to I2S and score decoded audio
         run: python tools/verify_m5a_filter2x_i2s.py
+      # A mutant is credited only against a clean run of its own config
+      # (#1212): the step below is the exact clean twin (same script,
+      # simulator and stimulus) of the disabling control after it, so a
+      # Verilator build break can no longer register as "detected". The
+      # full-phrase step above does not pair it -- different stimulus.
+      - name: M5A -- clean Verilator smoke baseline for the disabling control
+        run: python rtl-sketch/verify_synth_top.py --simulator verilator --m5a-smoke --filter2x --outdir build/top-clean-m5a-f2x-verilator
       - name: M5A -- Verilator integrated disabling control
         run: python rtl-sketch/verify_synth_top.py --simulator verilator --m5a-smoke --filter2x --inject VOICE_FILTER2X_OFF --expect-fail --outdir build/top-filter2x-verilator-control
+      # The shipped R2 image sets PULSE2X; this is the only full-length
+      # --pulse2x phrase run (moved here from a retired standalone workflow,
+      # #760). It uses the pinned Verilator 5.052 that produced the September
+      # result, not the apt build above. setup_ci_verilator.py prepends the
+      # pinned build to PATH for the steps after it, so it sits last and the
+      # earlier steps keep the apt verilator.
+      #
+      # These four steps carry `if: ${{ !cancelled() }}` so an earlier red step
+      # (e.g. M5A above, #1148) does not skip the phrase run: with the default
+      # success() every earlier failure silently removed it, and it never
+      # executed in any dispatch (PR #1133 review, finding B).
+      #
+      # The phrase step itself additionally gates on the identity step's
+      # outcome (#1154): a failed step does NOT set cancelled(), so a bare
+      # !cancelled() phrase step would still run after a failed setup and
+      # score the phrases under the apt verilator 5.020-1, emitting an
+      # ungrounded M5A/M5B report. --assert-path refuses (rather than
+      # reports) unless PATH resolves the pinned 5.052 build, and
+      # steps.verilator_identity.outcome == 'success' turns that refusal
+      # into a skipped phrase run. An earlier red step with identity green
+      # still runs the phrases: !cancelled() keeps #1133's reachability.
+      - if: ${{ !cancelled() }}
+        run: sudo apt-get install -y autoconf flex libfl-dev bison help2man
+      - if: ${{ !cancelled() }}
+        uses: actions/cache@v4
+        with:
+          path: .tools/verilator-5.052
+          key: ubuntu24-verilator-ea338be98e1e838d3518809ce8899f85a009963c
+      - if: ${{ !cancelled() }}
+        run: python tools/setup_ci_verilator.py
+      - name: refuse the phrase run unless PATH resolves the pinned Verilator
+        id: verilator_identity
+        if: ${{ !cancelled() }}
+        run: python tools/setup_ci_verilator.py --assert-path
+      - name: pulse2x -- complete M5A and M5B phrases decoded from I2S and scored independently
+        if: ${{ !cancelled() && steps.verilator_identity.outcome == 'success' }}
+        run: >-
+          python tools/run_all.py --jobs 2 --timeout 1800 --json build/pulse2x-phrases.json
+          "python tools/verify_m5a_filter2x_i2s.py --case M5A --pulse2x --timeout 1700 --outdir build/full-M5A --verification build/pulse-evidence/M5A.txt --wav build/pulse-evidence/M5A-i2s.wav --record build/pulse-evidence/M5A.json --audio build/pulse-evidence/M5A-scored.wav"
+          "python tools/verify_m5a_filter2x_i2s.py --case M5B --pulse2x --timeout 1700 --outdir build/full-M5B --verification build/pulse-evidence/M5B.txt --wav build/pulse-evidence/M5B-i2s.wav --record build/pulse-evidence/M5B.json --audio build/pulse-evidence/M5B-scored.wav"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pulse2x-phrases
+          path: |
+            build/pulse2x-phrases.json
+            build/pulse-evidence/

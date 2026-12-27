@@ -17,9 +17,11 @@ or the oscillator comparison has no power.
 import ast
 import contextlib
 import io
+import json
 import math
 import os
 import sys
+import types
 
 import numpy as np
 import pytest
@@ -30,6 +32,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "audition"))
 
 import audio_measure as am                                          # noqa: E402
 import reference_voice as rv                                        # noqa: E402
+import rig_qualification as rq                                      # noqa: E402
 import voice_fx as vf                                               # noqa: E402
 
 SR = 48000
@@ -156,13 +159,143 @@ def test_psd_slope_refuses_a_tone():
     assert not e.ok, e.value
 
 
+def _multiples_in_band(n: int, max_lag_s: float, period: int = 65535) -> int:
+    """How many whole multiples of `period` the estimator's lag band admits.
+
+    THE PRECONDITION OF EVERY TEST BELOW, asserted rather than assumed. The
+    band is `min(max_lag_s * sr, n // 2)` and the `n // 2` is usually what
+    binds -- which is how the original version of
+    `test_repeat_period_finds_a_16_bit_lfsr_at_its_exact_period` came to prove
+    nothing: it used a 3.5 s record, so the band ended at 84000 samples, only
+    k=1 was in it, and the test could not fail at any seed on an estimator
+    that returned ANY multiple (#780)."""
+    return min(int(max_lag_s * SR), n // 2) // period
+
+
+def _one_pole(x, a: float = 0.95):
+    """`y[n] = a y[n-1] + (1-a) x[n]`. scipy because a Python loop over 384000
+    samples is the slowest thing in this file; `model/test_tom_pitch_probe.py`
+    already depends on it."""
+    import scipy.signal as ss
+
+    return ss.lfilter([1.0 - a], [1.0, -a], np.asarray(x, float))
+
+
 def test_repeat_period_finds_a_16_bit_lfsr_at_its_exact_period():
     """65535 samples at 48 kHz = 1.365313 s. This is the number the noise
-    target is written against."""
-    e = am.repeat_period(lfsr16(int(3.5 * SR)), SR, max_lag_s=3.0)
+    target is written against.
+
+    EIGHT SECONDS, NOT THREE AND A HALF, and the assertion on the band is the
+    point of the change: at 3.5 s only k=1 was in the lag band, so this test
+    passed against an estimator that returned 4x the true period on half of
+    its own domain (#780). The length and the band here are
+    `model/reference_voice.noise_report`'s own -- 8 s and
+    `min(5.0, dur/2 - 0.1)` -- so the test exercises what ships.
+
+    LENGTHENING IT IS NOT WHAT GAVE IT POWER, and the measurement says so:
+    this test in its new 8 s form still PASSES against the pre-#780
+    estimator. Two multiples are in band and it picks the right one anyway,
+    because a +-1 sequence has constant |x| and the old statistic tied at
+    every multiple to within 3e-7. The length is fixed here so the test is
+    honest about its own band; the power is in
+    `test_repeat_period_finds_a_FILTERED_lfsr_at_its_exact_period`, which
+    does fail against that estimator. Do not delete that one as a duplicate
+    of this one -- they differ in exactly the property that matters."""
+    n = int(8.0 * SR)
+    max_lag_s = min(5.0, 8.0 / 2 - 0.1)
+    assert _multiples_in_band(n, max_lag_s) >= 2, (
+        "the band admits only one multiple, so this test cannot fail on a "
+        "multiple error -- which is exactly how it used to pass")
+    e = am.repeat_period(lfsr16(n), SR, max_lag_s=max_lag_s)
     assert e.ok, e.reason
     assert abs(e.value - 65535 / SR) < 2.0 / SR, (e.value, 65535 / SR)
     assert e.detail["corr"] > 0.95, e.detail
+    assert e.detail["corr"] <= 1.0 + 1e-12, (
+        f"corr {e.detail['corr']} is above 1, so it is not a correlation")
+
+
+def test_repeat_period_finds_a_FILTERED_lfsr_at_its_exact_period():
+    """The case that reaches the live caller, and the one the bare LFSR cannot
+    test.
+
+    A maximal LFSR is +-1 valued, so every prefix of it has the same mean
+    square and the pre-#780 statistic tied at EVERY multiple to within 3e-7 --
+    `np.argmax` returned the shortest and the estimator looked right by
+    accident, at any length. What `noise_report` is handed is a noise source
+    that has been through the instrument, i.e. filtered, and the accident then
+    stops: measured over 7 filters x 4 durations in
+    `tools/probes/repeat_period_multiple.py`, the pre-repair estimator was
+    wrong on 13 of 28 such conditions, at 2x and 3x, reporting a
+    'correlation' of up to 1.017.
+
+    Six seconds with a one-pole at 0.99 is the worst of those 28 and is the
+    row this asserts, so a regression lands on the condition that broke
+    hardest rather than on an average."""
+    n = int(6.0 * SR)
+    max_lag_s = min(5.0, 6.0 / 2 - 0.1)
+    assert _multiples_in_band(n, max_lag_s) >= 2, "the band admits one multiple"
+    x = _one_pole(lfsr16(n), 0.99)
+    assert np.std(np.abs(x)) / np.mean(np.abs(x)) > 0.1, (
+        "|x| is still nearly constant, so this record is no harder than the "
+        "bare LFSR and the test has not gained the power it exists for")
+    e = am.repeat_period(x, SR, max_lag_s=max_lag_s)
+    assert e.ok, e.reason
+    assert abs(e.value - 65535 / SR) < 2.0 / SR, (
+        f"{e.value:.6f} s is {e.value * SR / 65535:.3f} x the LFSR's period")
+    assert e.detail["corr"] <= 1.0 + 1e-12, e.detail
+
+
+def test_the_submultiple_margin_ships_a_real_margin():
+    """0 is on the sweep's grid and is the behaviour before the rule. It must
+    never be the shipped value, and the dial must stay an integer in
+    thousandths because `tools/sensitivity.py` reads a shipped python-constant
+    with an integer pattern."""
+    m = am.REPEAT_SUBMULTIPLE_MARGIN_PERMILLE
+    assert isinstance(m, int) and m >= 1, m
+    assert m <= 200, f"{m} is above the top of the swept grid"
+
+
+def test_the_submultiple_margin_refuses_the_input_that_defeats_it():
+    """docs/verification-rules.md rule 8, executable.
+
+    What defeats the rule is a loop whose true period is 2P and whose
+    alternate halves differ in amplitude by LESS than about sqrt(2 * margin):
+    that one is reported at P, an octave low, confidently. The closed form is
+    `1 - nccf[P] = d^2 / (2 - 2d + d^2)`, so at the shipped 1 thousandth the
+    boundary is 4.5 % of depth. This test asserts BOTH sides of it -- a 2 %
+    loop is folded and a 10 % loop is not -- because a test that only showed
+    the rule working would leave the cost of the margin undocumented, and a
+    test that only showed it failing could be satisfied by a rule that folds
+    everything."""
+    half, dur = 20000, 6.0
+    margin = am.REPEAT_SUBMULTIPLE_MARGIN_PERMILLE / 1000.0
+
+    def loop(depth):
+        rng = np.random.default_rng(0)
+        base = rng.standard_normal(half)
+        reps = int(math.ceil(dur * SR / half))
+        reps += reps % 2
+        return np.concatenate([base * ((1.0 - depth) if (i % 2) else 1.0)
+                               for i in range(reps)])[:int(dur * SR)]
+
+    shallow, deep = 0.02, 0.10
+    assert (shallow ** 2 / (2 - 2 * shallow + shallow ** 2)) < margin, (
+        "the shallow case is no longer inside the margin, so it no longer "
+        "demonstrates what defeats the rule")
+    assert (deep ** 2 / (2 - 2 * deep + deep ** 2)) > margin, (
+        "the deep case is now inside the margin too, so the margin has grown "
+        "past what this test bounds")
+
+    e = am.repeat_period(loop(shallow), SR)
+    assert e.ok and abs(e.value * SR / half - 1.0) < 0.02, (
+        f"a {shallow:.0%} alternating loop reported {e.value * SR / (2 * half):.3f} "
+        f"x its true 2P period; the defeating input no longer defeats it, which "
+        f"means the margin or the rule has changed and rule 8's statement is stale")
+    e = am.repeat_period(loop(deep), SR)
+    assert e.ok and abs(e.value * SR / (2 * half) - 1.0) < 0.02, (
+        f"a {deep:.0%} alternating loop was folded to {e.value * SR / half:.3f} x P; "
+        f"the margin is now wide enough to fold a genuine 2T loop that the "
+        f"sweep says it must not")
 
 
 def test_repeat_period_refuses_noise_that_does_not_repeat():
@@ -761,3 +894,162 @@ def test_no_statement_in_reference_voice_sits_after_a_return():
                 dead.append((stmt.lineno, body[i + 1].lineno))
     assert not dead, (f"unreachable statements in {src}, as "
                       f"(return at line, dead code at line): {dead}")
+
+
+# ===========================================================================
+# 10. THE ENTRY POINT REFUSES (exit 2) INSTEAD OF CRASHING (exit 1)
+#
+# Issue #1783. `main` handed the stage straight to its function with nothing
+# around it, so on a host without the plugin host every `--stage` died in
+# `reference_rigs._Plugin.__init__` with a raw ModuleNotFoundError and exit 1.
+# `tools/run_all.py` renders 1 as FAIL -- a RESULT -- where the truth is that
+# nothing was measured; `tools/exit_contract.py` names that outcome REFUSED, 2.
+# A rig's own `RigRefusal`, and a render that is not audio (`NonFiniteAudio`),
+# escaped the same way.
+#
+# Every refusal goes through the real stage and, where the repository has the
+# raise site, through the real raise site -- never a stage stub raising what
+# the test expects. The controls are the exceptions that must keep crashing.
+# ===========================================================================
+STAGES = ("osc", "noise", "shape", "controls")
+REFUSED = 2          # tools/exit_contract.py, retyped so the oracle is not read off its subject
+
+
+def _run(argv, tmp_path, capsys):
+    """(status, the non-empty stderr lines) of one `rv.main` into tmp_path."""
+    rc = rv.main([*argv, "--out", str(tmp_path)])
+    return rc, [ln for ln in capsys.readouterr().err.splitlines() if ln.strip()]
+
+
+def _nothing_written(tmp_path):
+    assert not any(tmp_path.iterdir()), [p.name for p in tmp_path.iterdir()]
+
+
+class _RigThatRaises:
+    """Stands in for `rr.SurgeRig`, the first rig every stage builds."""
+
+    def __init__(self, exc):
+        self.exc = exc
+
+    def __call__(self, *a, **k):
+        raise self.exc
+
+
+class _NaNRig:
+    """A rig whose host returns NaN for every render. Each render goes through
+    the REAL `reference_rigs.render_midi_note`, so the NonFiniteAudio is raised
+    by its own `require_finite` -- the site issue #1783 named and could not
+    reach on a plugin-less host -- and not by a stand-in `raise`."""
+
+    WAVES = {"saw": ("Classic", 0.5, 0.5)}      # what stage_osc's plan reads first
+
+    def __init__(self, *a, **k):
+        pass
+
+    def _render(self, *a, **k):
+        engine = types.SimpleNamespace(render=lambda seconds: None,
+                                       get_audio=lambda: np.full((2, 16), np.nan))
+        processor = types.SimpleNamespace(clear_midi=lambda: None,
+                                          add_midi_note=lambda *a: None,
+                                          get_latency_samples=lambda: 0)
+        return rv.rr.render_midi_note(processor, engine, "nan-rig", 48, 100, 0.0, 0.5, 0.5)
+
+    osc_tone = osc_level_ref = _render
+
+    def osc_raw(self, *a, **k):
+        return self._render(*a, **k), ("", "")
+
+
+@pytest.mark.parametrize("stage", STAGES)
+def test_a_missing_plugin_host_is_refused_not_a_crash(tmp_path, capsys, monkeypatch, stage):
+    """The issue's own reproduction, made host-independent: `None` in
+    sys.modules makes `import dawdreamer` raise ModuleNotFoundError with
+    name="dawdreamer" whether or not the package is installed, so this means
+    the same on a host that has the plugins as on one that does not."""
+    monkeypatch.setitem(sys.modules, "dawdreamer", None)
+    rc, err = _run(["--stage", stage], tmp_path, capsys)
+    assert rc == REFUSED, (rc, err)
+    assert len(err) == 1 and err[0].startswith("REFUSED: ") and "dawdreamer" in err[0], err
+    _nothing_written(tmp_path)
+
+
+@pytest.mark.parametrize("missing, refused", [
+    ("dawdreamer", True),            # the plugin host
+    ("dawdreamer._ext", False),      # the host imported, then broke inside itself: a bug
+    ("numpy_typo", False),           # an unrelated broken import: a bug, not a precondition
+], ids=["host", "host-submodule", "unrelated"])
+def test_only_the_plugin_hosts_own_import_failure_is_a_refusal(tmp_path, capsys, monkeypatch,
+                                                               missing, refused):
+    """The boundary of that predicate. The unrelated one is the control: a
+    handler catching every ImportError turns it red."""
+    exc = ModuleNotFoundError(f"No module named '{missing}'", name=missing)
+    monkeypatch.setattr(rv.rr, "SurgeRig", _RigThatRaises(exc))
+    if refused:
+        rc, err = _run(["--stage", "osc"], tmp_path, capsys)
+        assert rc == REFUSED and len(err) == 1, (rc, err)
+        assert err[0].startswith("REFUSED: ") and missing in err[0], err
+    else:
+        with pytest.raises(ModuleNotFoundError) as got:
+            rv.main(["--stage", "osc", "--out", str(tmp_path)])
+        assert got.value is exc
+        assert capsys.readouterr().err == ""
+    _nothing_written(tmp_path)
+
+
+@pytest.mark.parametrize("stage", STAGES)
+def test_a_rig_refusal_comes_out_as_refused_with_its_message(tmp_path, capsys, monkeypatch, stage):
+    why = "Model D pedalboard rig: no plugin bundle at /nonexistent/Model D.vst3"
+    monkeypatch.setattr(rv.rr, "SurgeRig", _RigThatRaises(rq.RigRefusal(why)))
+    rc, err = _run(["--stage", stage], tmp_path, capsys)
+    assert rc == REFUSED, (rc, err)
+    assert err == [f"REFUSED: {why}"], err
+    _nothing_written(tmp_path)
+
+
+def test_a_multiline_refusal_reason_stays_on_one_stderr_line(tmp_path, capsys, monkeypatch):
+    """The control: printing the reason raw yields two stderr lines."""
+    monkeypatch.setattr(rv.rr, "SurgeRig",
+                        _RigThatRaises(rq.RigRefusal("bundle load failed\nmissing library")))
+    rc, err = _run(["--stage", "osc"], tmp_path, capsys)
+    assert rc == REFUSED, (rc, err)
+    assert err == ["REFUSED: bundle load failed missing library"], err
+    _nothing_written(tmp_path)
+
+
+@pytest.mark.parametrize("stage", STAGES)
+def test_a_render_that_is_not_audio_is_refused(tmp_path, capsys, monkeypatch, stage):
+    # One pitch: stage_osc measures the ideal and ours rows before the first
+    # plugin render, and those rows are not what this test is about.
+    monkeypatch.setattr(rv, "NOTES", [45])
+    monkeypatch.setattr(rv.rr, "SurgeRig", _NaNRig)
+    monkeypatch.setattr(rv.rr, "MiniV3Rig", _NaNRig)
+    rc, err = _run(["--stage", stage], tmp_path, capsys)
+    assert rc == REFUSED, (rc, err)
+    assert len(err) == 1 and err[0].startswith("REFUSED: ") and "this is not audio" in err[0], err
+    _nothing_written(tmp_path)
+
+
+def test_a_bug_is_not_a_refusal_it_still_crashes(tmp_path, capsys, monkeypatch):
+    """The control for a bare `except Exception`. Its text names the plugin
+    host on purpose, so a handler that matched on the message rather than on
+    the exception would swallow it too."""
+    exc = RuntimeError("dawdreamer: pinned settings did not hold: [259]")
+    monkeypatch.setattr(rv.rr, "SurgeRig", _RigThatRaises(exc))
+    with pytest.raises(RuntimeError) as got:
+        rv.main(["--stage", "osc", "--out", str(tmp_path)])
+    assert got.value is exc
+    assert capsys.readouterr().err == ""
+    _nothing_written(tmp_path)
+
+
+def test_a_stage_that_runs_returns_0_and_keeps_its_report(tmp_path, capsys, monkeypatch):
+    """The other side of the same dispatch: the handlers must not turn a stage
+    that ran into a refusal, nor skip its report."""
+    def stage_osc(out):
+        with open(os.path.join(out, "osc.json"), "w") as f:
+            json.dump([], f)
+        return []
+    monkeypatch.setattr(rv, "stage_osc", stage_osc)
+    rc, err = _run(["--stage", "osc"], tmp_path, capsys)
+    assert rc == 0 and err == [], (rc, err)
+    assert [p.name for p in tmp_path.iterdir()] == ["osc.json"]

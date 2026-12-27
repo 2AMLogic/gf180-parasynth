@@ -8,6 +8,8 @@ could plausibly be blind and require them to MOVE.
 """
 import hashlib
 import json
+import pathlib
+import re
 import wave
 
 import numpy as np
@@ -127,12 +129,26 @@ def test_accepts_a_complete_passing_run(tmp_path):
     assert got["worst_latency_frames"] == 3
 
 
+@pytest.mark.parametrize("periods", [0, 1])
+def test_refuses_a_bound_schedule_selecting_no_audio(tmp_path, periods, monkeypatch, capsys):
+    paths, report, *_ = _part_files(tmp_path, "mix", samples=np.zeros(periods),
+                                    schedule=_schedule("mix", case_frames=0))
+    with pytest.raises(score.Refused, match="no case frames"):
+        score.validate_part("E1A", "mix", report, paths["wav"], paths["schedule"])
+    # The stand-in leaves the supplied report on disk, just as the RTL run would.
+    monkeypatch.setattr(score, "ROOT", tmp_path)
+    monkeypatch.setattr(score, "run_part",
+                        lambda case, part, outdir, **kw: {"part": part, "status": 0})
+    assert score.main(["--outdir", str(tmp_path), "--jobs", "1"]) == 2
+    assert "REFUSED -- mix: no case frames" in capsys.readouterr().out
+
+
 def test_refuses_a_mutation_run(tmp_path):
     paths, text, *_ = _part_files(
         tmp_path, "mix",
         extra="verify_synth_top: selected legacy single-rate waveform; compile defines: "
               "INJECT_BUG_DRUM_BUS_STALE")
-    with pytest.raises(score.Refused, match="mutation run cannot provide sound evidence"):
+    with pytest.raises(score.Refused, match="mutation runs cannot provide sound evidence"):
         score.validate_part("E1A", "mix", text, paths["wav"], paths["schedule"])
 
 
@@ -182,6 +198,52 @@ def test_refuses_a_report_that_omits_the_simulator(tmp_path):
         score.validate_part("E1A", "mix", text.replace("simulator backend verilator",
                                                        "simulator backend magic"),
                             paths["wav"], paths["schedule"])
+
+
+@pytest.mark.parametrize("extra,offending", [
+    ("verify_synth_top: REFUSED: the ensemble part did not reach: partial run", "REFUSED"),
+    (f"verify_synth_top: FAIL -- of {CASE_FRAMES} decoded I2S periods: 12 differ "
+     "from the model", "FAIL --"),
+    ("score_ensemble_i2s: NO-VERDICT -- mix timed out after 5400s", "NO-VERDICT"),
+])
+def test_refuses_a_pass_next_to_a_forbidden_outcome(tmp_path, extra, offending):
+    """The strictest of the three contracts, and the one the shared gate was
+    written from (#1556): delegating to it must not have loosened it, and the
+    refusal still names the outcome it found, under the part's own prefix."""
+    paths, text, *_ = _part_files(tmp_path, "mix", extra=extra)
+    with pytest.raises(score.Refused, match="contains " + offending) as caught:
+        score.validate_part("E1A", "mix", text, paths["wav"], paths["schedule"])
+    assert str(caught.value).startswith("mix: ")
+
+
+@pytest.mark.parametrize("name,part", [
+    ("E1A-control-DRUM_BUS_STALE.txt", "mix"),
+    ("E1A-control-DRUM_BUS_STALE-stop-BD.txt", "stop:BD"),
+])
+def test_a_committed_control_report_is_refused_as_a_mutation_before_anything_else(name, part):
+    """Real board output. A caught control is also not a passing run, so which
+    reason it gets depends on what is asked first, and it has to be the
+    mutation: an operator told their injected run was merely incomplete has
+    been told something true and useless (#1556)."""
+    report = pathlib.Path(score.ROOT) / "docs/scorecard/ensemble-e1a/rtl" / name
+    absent = pathlib.Path("absent")
+    with pytest.raises(score.Refused,
+                       match=f"^{re.escape(part)}: mutation runs cannot provide sound evidence$"):
+        score.validate_part("E1A", part, report.read_text(), absent, absent)
+
+
+@pytest.mark.parametrize("part", score.parts_for("E1A"))
+def test_every_committed_part_report_clears_the_transcript_gate(part):
+    """Real board output. The decoded WAVs are not committed, so the binding
+    cannot be replayed here; everything asked of the REPORT can be: a
+    committed part report is either accepted or stopped by the missing sidecar,
+    never by the mutation check, the gate, the identity lines or the gains."""
+    paths = score.part_paths(score.ROOT / "docs/scorecard/ensemble-e1a/rtl", part)
+    try:
+        score.validate_part("E1A", part, paths["report"].read_text(), paths["wav"],
+                            paths["schedule"])
+    except score.Refused as exc:
+        assert "the decoded WAV or the schedule is missing" in str(exc), f"{part}: {exc}"
 
 
 def test_refuses_a_schedule_that_does_not_declare_the_i2s_delay(tmp_path):
@@ -330,3 +392,446 @@ def test_a_stop_whose_onsets_cannot_be_paired_invalidates_rather_than_scores():
     metrics, _ = score.measure("E1A", evidence)
     assert metrics["Event timing"]["valid"] is False
     assert "error" not in metrics["Event timing"]
+
+
+# --------------------------------------------------------------------------- #
+# cached negative controls: reuse only while the bound files are the exact
+# bytes the report digested
+# --------------------------------------------------------------------------- #
+_CONTROL_EXTRA = (f"compile defines: INJECT_BUG_{score.CONTROL_INJECT}\n"
+                  f"FAIL -- of {CASE_FRAMES} decoded I2S periods: {CASE_FRAMES} differ "
+                  f"from the model\n"
+                  f"negative control {score.CONTROL_INJECT} CAUGHT")
+
+
+class _RerunRequested(Exception):
+    """Raised by a stubbed `run_part`: the scorer asked for a fresh RTL run."""
+
+
+def _intercept_rerun(*args, **kwargs):
+    raise _RerunRequested
+
+
+def _control_bundle(outdir, part, *, samples=None, schedule=None):
+    return _part_files(outdir, part, samples=samples, schedule=schedule,
+                       pass_line=False, verified=False, extra=_CONTROL_EXTRA)
+
+
+@pytest.mark.parametrize("changed", ["wav", "schedule"])
+def test_control_reuse_reruns_when_a_bound_file_changes(tmp_path, monkeypatch, changed):
+    folder = tmp_path / f"control-{score.CONTROL_INJECT}"
+    folder.mkdir()
+    clean = np.ones(CASE_FRAMES, dtype=np.int64)
+    mutated = -clean
+    paths, _, _, _ = _control_bundle(folder, "mix", samples=mutated)
+    evidence = {"mix": {"samples": clean}}
+
+    def read_control():
+        return score.control_report("E1A", evidence, {}, tmp_path,
+                                    simulator="verilator", timeout_s=1, reuse=True)
+
+    monkeypatch.setattr(score, "run_part", _intercept_rerun)
+    baseline = read_control()
+    assert baseline["caught"]
+    assert baseline["audio_vs_clean_mix"]["samples_differing"] == CASE_FRAMES
+
+    if changed == "wav":
+        _write_wav(paths["wav"], clean)
+    else:
+        paths["schedule"].write_text(json.dumps(_schedule("voice")))
+    try:
+        after = read_control()
+    except _RerunRequested:
+        return
+    pytest.fail(f"reused a different {changed}: caught={after['caught']}, "
+                f"audio samples differing={after['audio_vs_clean_mix']['samples_differing']}")
+
+
+@pytest.mark.parametrize("digest_line", ["decoded I2S WAV sha256 ",
+                                         "ensemble schedule sha256 "])
+def test_control_reuse_reruns_when_the_report_omits_a_digest(
+        tmp_path, monkeypatch, digest_line):
+    folder = tmp_path / f"control-{score.CONTROL_INJECT}"
+    folder.mkdir()
+    mutated = -np.ones(CASE_FRAMES, dtype=np.int64)
+    paths, text, _, _ = _control_bundle(folder, "mix", samples=mutated)
+    stripped = "\n".join(line for line in text.splitlines()
+                         if digest_line not in line) + "\n"
+    assert stripped != text
+    paths["report"].write_text(stripped)
+
+    monkeypatch.setattr(score, "run_part", _intercept_rerun)
+    with pytest.raises(_RerunRequested):
+        score.control_report("E1A", {"mix": {"samples": np.ones(CASE_FRAMES)}}, {},
+                             tmp_path, simulator="verilator", timeout_s=1, reuse=True)
+
+
+def test_per_stop_control_reuse_reruns_when_a_bound_file_changes(tmp_path, monkeypatch):
+    rows = [{"intended_frame": 2400, "landed_frame": 2403, "latency_frames": 3,
+             "accent": 1.4, "i2s_period": 2404}]
+    mutated = -np.ones(CASE_FRAMES, dtype=np.int64)
+    paths, _, _, _ = _control_bundle(
+        tmp_path, "stop:BD", samples=mutated,
+        schedule=_schedule("stop:BD", stops={"BD": rows}))
+
+    monkeypatch.setattr(score, "run_part", _intercept_rerun)
+    baseline = score._injected_event_timing("E1A", "BD", tmp_path,
+                                            simulator="verilator", timeout_s=1, reuse=True)
+    assert baseline["measured"] and baseline["exit_status"] == 0
+
+    _write_wav(paths["wav"], np.ones(CASE_FRAMES, dtype=np.int64))
+    with pytest.raises(_RerunRequested):
+        score._injected_event_timing("E1A", "BD", tmp_path,
+                                     simulator="verilator", timeout_s=1, reuse=True)
+
+
+# ---- a record that parses but is not an object (#1863) ------------------------
+# `.get()` on a JSON list is an AttributeError -- a traceback and exit 1 --
+# where a schedule or a twin that cannot be read is REFUSED and exit 2.
+NOT_AN_OBJECT = ["[1, 2, 3]", "5", "null"]
+
+
+@pytest.mark.parametrize("text", NOT_AN_OBJECT)
+def test_a_bound_schedule_that_is_not_an_object_refuses(tmp_path, text):
+    """`validate_part` binds the report to the schedule by hash before it
+    reads a key, so the sidecar is rebound to whatever the test wrote. The
+    binding sits inside a `try:`, which is why the sweep that filed #1863
+    did not see this one."""
+    paths, _, wav_sha, _ = _part_files(tmp_path, "mix")
+    paths["schedule"].write_text(text)
+    schedule_sha = hashlib.sha256(paths["schedule"].read_bytes()).hexdigest()
+    report = _report(part="mix", wav_sha=wav_sha, schedule_sha=schedule_sha, periods=CASE_FRAMES)
+    with pytest.raises(score.Refused, match="schedule.*not a JSON object"):
+        score.validate_part("E1A", "mix", report, paths["wav"], paths["schedule"])
+
+
+@pytest.mark.parametrize("text", NOT_AN_OBJECT)
+def test_an_injected_schedule_that_is_not_an_object_refuses(tmp_path, monkeypatch, text):
+    """Reached past the reuse check on purpose: that path binds the schedule
+    by hash, so the file is whatever the injected run just wrote."""
+    wav, schedule = tmp_path / "x.wav", tmp_path / "sched.json"
+    _write_wav(wav, np.ones(CASE_FRAMES, dtype=np.int64))
+    schedule.write_text(text)
+    monkeypatch.setattr(score, "run_part",
+                        lambda *a, **k: {"paths": {"wav": wav, "schedule": schedule}, "status": 1})
+    with pytest.raises(score.Refused, match="schedule.*not a JSON object"):
+        score._injected_event_timing("E1A", "BD", tmp_path, simulator="verilator", timeout_s=1)
+
+
+@pytest.mark.parametrize("text", NOT_AN_OBJECT)
+def test_a_fixed_model_twin_that_is_not_an_object_refuses(tmp_path, text):
+    """The twin is searched for in order and an UNPARSEABLE one is skipped; one
+    that parses but is not a record must not be read with `.get()` -- and must
+    not be skipped either, which would drop the cross-engine comparison this
+    function exists to keep, invisibly."""
+    twin = tmp_path / "twin.json"
+    twin.write_text(text)
+    with pytest.raises(score.Refused, match="twin.json.*not a JSON object"):
+        score.fixed_model_comparison("E1A", {"metrics": {}}, twin)
+
+
+@pytest.mark.parametrize("name", ["E1A-control-DRUM_BUS_STALE.txt",
+                                  "E1A-control-DRUM_BUS_STALE-stop-BD.txt"])
+def test_a_caught_control_report_from_the_board_binds_both_sidecars(name):
+    """Requiring the digests for reuse is only safe if the verifier emits them
+    on a caught run. Asserted against the committed E1A control reports --
+    real board output, not a fixture this file built."""
+    text = (pathlib.Path(score.ROOT) / "docs/scorecard/ensemble-e1a/rtl" / name).read_text()
+    assert f"negative control {score.CONTROL_INJECT} CAUGHT" in text
+    assert re.search(r"^verify_synth_top: decoded I2S WAV sha256 [0-9a-f]{64}$", text, re.M)
+    assert re.search(r"^verify_synth_top: ensemble schedule sha256 [0-9a-f]{64}$", text, re.M)
+
+
+# --------------------------------------------------------------------------- #
+# one capture in a REUSED control report, not two (#1580)
+# --------------------------------------------------------------------------- #
+_COMMITTED = pathlib.Path(score.ROOT) / "docs/scorecard/ensemble-e1a/rtl"
+#: What one run of a caught control prints: a backend declaration, no PASS
+#: verdict (the bench was red) and one WAV digest.
+SINGLE_CAUGHT = {"simulator backend declaration": 1, "PASS verdict": 0,
+                 "decoded I2S WAV digest": 1}
+#: The two callers of `_reusable_control_run`, and the folder and part each
+#: keeps its control run in: the mix comparison, and one stop's timing.
+_CALLERS = {"mix": (f"control-{score.CONTROL_INJECT}", "mix"),
+            "stop:BD": (f"control-{score.CONTROL_INJECT}-timing", "stop:BD")}
+_BD_ROWS = [{"intended_frame": 2400, "landed_frame": 2403, "latency_frames": 3,
+             "accent": 1.4, "i2s_period": 2404}]
+
+
+def _control_schedule(part):
+    return _schedule(part, stops={"BD": _BD_ROWS}) if part.startswith("stop:") else None
+
+
+def _caught_control(folder, part):
+    """A caught control run of `part` under `folder`, bound to its own sidecars."""
+    folder.mkdir(parents=True, exist_ok=True)
+    return _control_bundle(folder, part, samples=-np.ones(CASE_FRAMES, dtype=np.int64),
+                           schedule=_control_schedule(part))
+
+
+def _reuse_control(caller, tmp_path):
+    """Each caller's `--reuse` path over whatever sits in its control folder."""
+    folder, part = _CALLERS[caller]
+    if caller == "mix":
+        return score.control_report("E1A", {"mix": {"samples": np.ones(CASE_FRAMES)}}, {},
+                                    tmp_path, simulator="verilator", timeout_s=1, reuse=True)
+    return score._injected_event_timing("E1A", "BD", tmp_path / folder,
+                                         simulator="verilator", timeout_s=1, reuse=True)
+
+
+def _caught_then_escaped(tmp_path, caller, *, drop_backend=False):
+    """`caller`'s control folder holding ONE report of two runs of its part:
+    run 1 caught (the bench red), then run 2 with the same mutation compiled in
+    whose wire matched (`PASS --`, `NEGATIVE CONTROL NOT CAUGHT`), and run 2's
+    WAV and schedule beside it. `run_part` overwrites a report, so this is a
+    concatenated capture offered under `--reuse`. Returns the report."""
+    folder, part = _CALLERS[caller]
+    _, caught, *_ = _caught_control(tmp_path / "run1", part)
+    escaped_samples = np.zeros(CASE_FRAMES, dtype=np.int64)
+    escaped_samples[10] = 100
+    (tmp_path / "run2").mkdir()
+    escaped_paths, escaped, *_ = _part_files(
+        tmp_path / "run2", part, samples=escaped_samples, schedule=_control_schedule(part),
+        extra=(f"verify_synth_top: selected legacy single-rate waveform; compile defines: "
+               f"INJECT_BUG_{score.CONTROL_INJECT}\n"
+               "verify_synth_top: NEGATIVE CONTROL NOT CAUGHT (status 0)"))
+    assert f"negative control {score.CONTROL_INJECT} CAUGHT" in caught
+    assert f"negative control {score.CONTROL_INJECT} CAUGHT" not in escaped
+    assert "NEGATIVE CONTROL NOT CAUGHT" in escaped
+    if drop_backend:
+        stripped = "\n".join(line for line in escaped.splitlines()
+                             if "simulator backend" not in line) + "\n"
+        assert stripped != escaped
+        escaped = stripped
+    (tmp_path / folder).mkdir()
+    paths = score.part_paths(tmp_path / folder, part)
+    paths["report"].write_text(caught + escaped)
+    paths["wav"].write_bytes(escaped_paths["wav"].read_bytes())
+    paths["schedule"].write_bytes(escaped_paths["schedule"].read_bytes())
+    return caught + escaped
+
+
+@pytest.mark.parametrize("drop_backend", [False, True],
+                         ids=["two backend declarations", "one backend, two digests"])
+@pytest.mark.parametrize("caller", sorted(_CALLERS))
+def test_control_reuse_reruns_a_report_whose_latest_run_escaped(
+        tmp_path, monkeypatch, caller, drop_backend):
+    """START RED (#1580). The reuse predicate reads a control report by
+    substring and never asked the shared gate -- a control report is never a
+    clean PASS. Offered a caught run FOLLOWED BY an escaped one, with the
+    escaped run's sidecars beside it, both callers reused it: the mix path
+    reported the control caught with the FIRST run's `FAIL -- of` line, and
+    the timing path measured the escaped run's WAV as the injected render."""
+    text = _caught_then_escaped(tmp_path, caller, drop_backend=drop_backend)
+    counts = score.i2s_transcript.record_counts(text)
+    assert counts["decoded I2S WAV digest"] == 2
+    assert counts["simulator backend declaration"] == (1 if drop_backend else 2)
+
+    monkeypatch.setattr(score, "run_part", _intercept_rerun)
+    try:
+        reused = _reuse_control(caller, tmp_path)
+    except _RerunRequested:
+        return
+    pytest.fail("reused a control report whose latest run escaped: " + str(
+        {k: reused.get(k) for k in ("caught", "measured", "valid", "exit_status",
+                                    "periods_differing_from_the_model")}))
+
+
+@pytest.mark.parametrize("caller", sorted(_CALLERS))
+def test_a_single_caught_control_is_still_reused(tmp_path, monkeypatch, caller):
+    """The positive control for the refusal above: one caught run bound to its
+    own sidecars is reused, so the count rule must take a report with NO PASS
+    verdict -- the bench was red -- and one of each other record."""
+    folder, part = _CALLERS[caller]
+    paths, text, *_ = _caught_control(tmp_path / folder, part)
+    assert score.i2s_transcript.record_counts(text) == SINGLE_CAUGHT
+    assert score._reusable_control_run(paths, "E1A", part)
+
+    monkeypatch.setattr(score, "run_part", _intercept_rerun)
+    reused = _reuse_control(caller, tmp_path)
+    assert reused["exit_status"] == 0
+    if caller == "mix":
+        assert reused["caught"]
+        assert reused["periods_differing_from_the_model"] == CASE_FRAMES
+    else:
+        assert reused["measured"]
+
+
+@pytest.mark.parametrize("gone", ["wav", "schedule"])
+def test_control_reuse_reruns_when_a_bound_file_is_missing(tmp_path, monkeypatch, gone):
+    paths, *_ = _caught_control(tmp_path / _CALLERS["mix"][0], "mix")
+    paths[gone].unlink()
+
+    monkeypatch.setattr(score, "run_part", _intercept_rerun)
+    with pytest.raises(_RerunRequested):
+        _reuse_control("mix", tmp_path)
+
+
+@pytest.mark.parametrize("foreign", ["case", "part", "inject"])
+def test_control_reuse_reruns_a_control_that_is_not_this_one(tmp_path, monkeypatch, foreign):
+    """The other half of "the correct case, part and injection": a caught,
+    bound control of another case, of another part, or one without the
+    mutation is not this control, whatever it has cached. Each is placed
+    where the mix caller looks, sidecars and all."""
+    folder, part = _CALLERS["mix"]
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    extra = _CONTROL_EXTRA
+    if foreign == "inject":
+        extra = "\n".join(line for line in extra.splitlines() if "INJECT_BUG_" not in line) + "\n"
+        assert "INJECT_BUG_" not in extra
+    paths, text, *_ = _part_files(
+        scratch, "voice" if foreign == "part" else part,
+        case_id="E1B" if foreign == "case" else "E1A",
+        samples=-np.ones(CASE_FRAMES, dtype=np.int64),
+        pass_line=False, verified=False, extra=extra)
+    assert f"negative control {score.CONTROL_INJECT} CAUGHT" in text
+    (tmp_path / folder).mkdir()
+    placed = score.part_paths(tmp_path / folder, part)
+    for kind in ("report", "wav", "schedule"):
+        placed[kind].write_bytes(paths[kind].read_bytes())
+    assert not score._reusable_control_run(placed, "E1A", part)
+
+    monkeypatch.setattr(score, "run_part", _intercept_rerun)
+    with pytest.raises(_RerunRequested):
+        _reuse_control("mix", tmp_path)
+
+
+@pytest.mark.parametrize("caller, name, schedule", [
+    ("mix", "E1A-control-DRUM_BUS_STALE.txt", "mix-schedule.json"),
+    ("stop:BD", "E1A-control-DRUM_BUS_STALE-stop-BD.txt", "stop-BD-schedule.json")])
+def test_a_committed_control_report_stays_reusable(tmp_path, monkeypatch, caller, name, schedule):
+    """A count rule has to stay satisfiable by what the bench really prints.
+    Each committed E1A control report is board output and holds ONE run's
+    records. Reused here in full: its committed schedule -- the very bytes the
+    run digested -- beside it, a fixture WAV standing in for the untracked
+    one, and the one WAV digest line rebound to that fixture. Every other line
+    is the board's own, and neither caller may ask for a run."""
+    committed = (_COMMITTED / name).read_text()
+    assert score.i2s_transcript.record_counts(committed) == SINGLE_CAUGHT
+
+    folder, part = _CALLERS[caller]
+    (tmp_path / folder).mkdir()
+    paths = score.part_paths(tmp_path / folder, part)
+    sidecar = (_COMMITTED / schedule).read_bytes()
+    assert f"ensemble schedule sha256 {hashlib.sha256(sidecar).hexdigest()}" in committed
+    paths["schedule"].write_bytes(sidecar)
+    wav_sha = _write_wav(paths["wav"], -np.ones(CASE_FRAMES, dtype=np.int64))
+    rebound, n_wav = re.subn(r"(verify_synth_top: decoded I2S WAV sha256 )[0-9a-f]{64}",
+                             rf"\g<1>{wav_sha}", committed)
+    assert n_wav == 1
+    paths["report"].write_text(rebound)
+
+    monkeypatch.setattr(score, "run_part", _intercept_rerun)
+    reused = _reuse_control(caller, tmp_path)
+    assert reused["exit_status"] == 0
+    assert reused["caught"] if caller == "mix" else reused["measured"]
+
+
+@pytest.mark.parametrize("caller, name, schedule", [
+    ("mix", "E1A-control-DRUM_BUS_STALE.txt", "mix-schedule.json"),
+    ("stop:BD", "E1A-control-DRUM_BUS_STALE-stop-BD.txt", "stop-BD-schedule.json")])
+def test_control_reuse_reruns_when_a_committed_control_omits_the_backend(
+        tmp_path, monkeypatch, caller, name, schedule):
+    """START RED (#1659). Delete the `simulator backend` line from a committed
+    E1A control transcript while keeping both sidecar digests bound. The count
+    ceiling from #1580 refuses > 1 but places no floor, so zero backend
+    declarations used to pass `_reusable_control_run` on both callers even
+    though `validate_clean_pass` refuses an unnamed apparatus."""
+    committed = (_COMMITTED / name).read_text()
+    assert score.i2s_transcript.record_counts(committed) == SINGLE_CAUGHT
+    stripped = "\n".join(line for line in committed.splitlines()
+                         if "simulator backend" not in line) + "\n"
+    assert stripped != committed
+    assert score.i2s_transcript.record_counts(stripped) == {
+        **SINGLE_CAUGHT, "simulator backend declaration": 0}
+
+    folder, part = _CALLERS[caller]
+    (tmp_path / folder).mkdir()
+    paths = score.part_paths(tmp_path / folder, part)
+    sidecar = (_COMMITTED / schedule).read_bytes()
+    assert f"ensemble schedule sha256 {hashlib.sha256(sidecar).hexdigest()}" in stripped
+    paths["schedule"].write_bytes(sidecar)
+    wav_sha = _write_wav(paths["wav"], -np.ones(CASE_FRAMES, dtype=np.int64))
+    rebound, n_wav = re.subn(r"(verify_synth_top: decoded I2S WAV sha256 )[0-9a-f]{64}",
+                             rf"\g<1>{wav_sha}", stripped)
+    assert n_wav == 1
+    paths["report"].write_text(rebound)
+    assert score._binding_problem(part, rebound, paths["wav"], paths["schedule"])[2] is None
+
+    assert not score._reusable_control_run(paths, "E1A", part)
+    monkeypatch.setattr(score, "run_part", _intercept_rerun)
+    with pytest.raises(_RerunRequested):
+        _reuse_control(caller, tmp_path)
+
+
+# --------------------------------------------------------------------------- #
+# one capture in the report, not two (#1562)
+# --------------------------------------------------------------------------- #
+TWO_RUNS = ("mix: ambiguous transcript: it holds 2 simulator backend declarations, "
+            "2 PASS verdicts, 2 decoded I2S WAV digests, and one run prints one of each")
+WITHOUT_A_BACKEND = ("mix: ambiguous transcript: it holds 2 PASS verdicts, "
+                     "2 decoded I2S WAV digests, and one run prints one of each")
+
+
+def _second_run(outdir, part, **report_kw):
+    """A second clean run of `part`, its three files under `outdir/b`: the same
+    schedule, and a WAV the first run did not decode."""
+    (outdir / "b").mkdir(exist_ok=True)
+    second = np.zeros(CASE_FRAMES, dtype=np.int64)
+    second[10] = 100
+    return _part_files(outdir / "b", part, samples=second, **report_kw)
+
+
+def test_two_clean_runs_in_one_report_are_refused_rather_than_paired(tmp_path):
+    """START RED (#1562). Offered BOTH of the second run's sidecars -- so both
+    of its digests are in the report -- the report used to yield the FIRST
+    run's latency."""
+    a_paths, a, a_wav_sha, _ = _part_files(tmp_path, "mix")
+    b_paths, b, b_wav_sha, _ = _second_run(tmp_path, "mix", latency=4)
+    assert a_wav_sha != b_wav_sha
+    assert score.validate_part("E1A", "mix", a, a_paths["wav"],
+                               a_paths["schedule"])["worst_latency_frames"] == 3
+    assert score.validate_part("E1A", "mix", b, b_paths["wav"],
+                               b_paths["schedule"])["worst_latency_frames"] == 4
+    other = b.replace("simulator backend verilator", "simulator backend iverilog")
+    stripped = b.replace("verify_synth_top: simulator backend verilator\n", "")
+    assert stripped != b
+    for second, reason in ((b, TWO_RUNS), (other, TWO_RUNS), (stripped, WITHOUT_A_BACKEND)):
+        with pytest.raises(score.Refused) as caught:
+            score.validate_part("E1A", "mix", a + second, b_paths["wav"], b_paths["schedule"])
+        assert str(caught.value) == reason
+
+
+def test_main_refuses_a_two_run_report_before_measuring_anything(tmp_path, monkeypatch, capsys):
+    """START RED (#1562), on the path that ships. Every part's report holds two
+    clean runs; each used to validate as the first run's and reach `measure`.
+    The stand-in leaves the supplied reports on disk, just as the RTL runs
+    would."""
+    for part in score.parts_for("E1A"):
+        paths, a, *_ = _part_files(tmp_path, part)
+        _, b, *_ = _second_run(tmp_path, part, latency=4)
+        paths["report"].write_text(a + b)
+
+    def measured(*_):
+        raise AssertionError("the scorer measured audio described by a report "
+                             "it had to refuse")
+    monkeypatch.setattr(score, "measure", measured)
+    monkeypatch.setattr(score, "ROOT", tmp_path)
+    monkeypatch.setattr(score, "run_part",
+                        lambda case, part, outdir, **kw: {"part": part, "status": 0})
+    assert score.main(["--outdir", str(tmp_path), "--jobs", "1"]) == 2
+    assert "REFUSED -- " + TWO_RUNS in capsys.readouterr().out
+    assert not (tmp_path / "docs/scorecard/results/E1A.json").exists()
+
+
+def test_measurement_sources_hash_the_transcript_gate():
+    """Mirror of #1208: the module this scorer calls to validate transcripts
+    must be in its own hashed sources, derived from the import rather than a
+    literal so a future extraction cannot silently fall outside
+    `measurement_source_sha256`."""
+    helper = "tools/" + pathlib.Path(score.i2s_transcript.__file__).name
+    assert helper in score.MEASUREMENT_SOURCES
+    root = pathlib.Path(score.ROOT)
+    missing = [rel for rel in score.MEASUREMENT_SOURCES if not (root / rel).is_file()]
+    assert missing == []

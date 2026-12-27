@@ -16,7 +16,12 @@ THREE OUTCOMES, kept apart, the repository's verifier convention:
 
     exit 0   the spread was measured
     exit 1   it was measured and something it asserts is false
-    exit 2   REFUSED -- a precondition is unmet, so nothing was measured
+    exit 2   REFUSED -- a precondition is unmet, so nothing was measured; or,
+             on --loops, loops were admitted and a planned metric still has no
+             spread, or an audited loop's file name carries no bpm (#1768).
+             Every row that measured is printed and written to --json first,
+             under outcome REFUSED: a report holding a metric with no number
+             is no verdict, and tools/run_all.py reports the run NO-VERDICT.
 
 WHAT IT REFUSES, AND THE ONE THAT FIRED
 ---------------------------------------
@@ -73,7 +78,9 @@ import json
 import math
 import pathlib
 import re
+import stat
 import sys
+from collections.abc import Iterable, Sequence
 
 import numpy as np
 
@@ -85,6 +92,8 @@ import audio_measure as am                                        # noqa: E402
 import run_case as rc                                             # noqa: E402
 import promoted_bands as pb                                       # noqa: E402
 import promoted_measures as pm                                    # noqa: E402
+import refusal
+from refaudio_local import inventory_path_mode
 
 MEASURED, FALSE, REFUSED = 0, 1, 2
 
@@ -96,9 +105,12 @@ LEGACY = (CACHE / "808_from_mars_legacy" / "808 From Mars - Legacy" / "WAV" /
 
 FETCH = ("tools/refaudio_local.py --prefix 808-from-mars.zip "
          "'808 From Mars/WAV/01. Individual Hits/01. Bass Drum/Clean/'")
+LEGACY_FETCH = ("tools/refaudio_local.py --prefix 808_from_mars_legacy.zip "
+                "'808 From Mars - Legacy/WAV/1. Individual Hits/01. Bass Drum/"
+                "1. Clean/1. Digital/1. No Accent/'")
 
 
-class Refused(Exception):
+class Refused(refusal.Refused, Exception):
     """A precondition of the apparatus failed. Nothing was attempted."""
 
 
@@ -172,6 +184,71 @@ def current_grid(accent: str = "A", chain: str = "Digital"):
 
 def legacy_grid(accent: str = "1. No Accent", chain: str = "1. Digital"):
     return grid(LEGACY / chain / accent, LEG_RE)
+
+
+#: What one Digital accent folder of the current pack holds: the six DECAY
+#: letters x the six TONE positions, named `BD <accent> 808 Decay <letter>
+#: <tone:02d>.wav`. That is what `refaudio/index/808-from-mars.tsv` lists
+#: under `01. Bass Drum/Clean/Digital/{A,B}`, 36 files an accent, and
+#: `test_the_expected_settings_are_the_ones_the_pack_index_lists` holds this
+#: pattern to that index. It is a SET, not a count: `CUR_RE` takes any
+#: two-digit tone, so tone 07 where tone 06 was keeps 36 files and loses a
+#: setting, and it keys on decay and tone alone, so the other accent's file
+#: passes for one of this accent's (#1436).
+TRAVEL_CHAIN = "Digital"
+TRAVEL_ACCENTS = ("A", "B")
+DECAYS = "ABCDEF"
+TONES = tuple(range(1, 7))
+FULL_GRID = tuple(itertools.product(DECAYS, TONES))
+Setting = tuple[str, int]
+RecordingGrid = dict[Setting, pathlib.Path]
+
+
+def setting_name(accent: str, decay: str, tone: int) -> str:
+    """The indexed file name of one setting of the Digital chain."""
+    return f"BD {accent} 808 Decay {decay} {tone:02d}.wav"
+
+
+def require_settings(grids: Iterable[RecordingGrid], root: pathlib.Path, fetch: str) -> None:
+    """Check every named file before the reader opens the first recording."""
+    missing = []
+    for grid in grids:
+        gone = [path for path in grid.values() if not path.is_file()]
+        if not gone:
+            continue
+        folder = gone[0].parent.relative_to(root)
+        if len(gone) == len(grid):
+            missing.append(
+                f"{folder} holds none of the {len(grid)} indexed settings "
+                f"(including {gone[0].name})"
+            )
+        else:
+            names = ", ".join(path.name for path in gone)
+            missing.append(
+                f"{folder} is missing {len(gone)} of the {len(grid)} indexed settings: {names}"
+            )
+    if missing:
+        raise Refused("\n         ".join(missing) + " -- run:\n         " + fetch)
+
+
+def travel_grids(
+    accents: Sequence[str] = TRAVEL_ACCENTS, settings: Sequence[Setting] = FULL_GRID
+) -> dict[str, RecordingGrid]:
+    """The required indexed paths in each current Digital accent folder."""
+    grids = {}
+    for accent in accents:
+        folder = CURRENT / TRAVEL_CHAIN / accent
+        grids[accent] = {(d, t): folder / setting_name(accent, d, t) for d, t in settings}
+    require_settings(grids.values(), CURRENT, FETCH)
+    return grids
+
+
+def legacy_no_accent_grid(settings: Sequence[Setting] = FULL_GRID) -> RecordingGrid:
+    """The legacy session uses its own indexed names for the same knob positions."""
+    folder = LEGACY / "1. Digital" / "1. No Accent"
+    grid = {(d, t): folder / f"BD_Clean_NoAcc_{d}_808_{t:02d}.wav" for d, t in settings}
+    require_settings((grid,), LEGACY, LEGACY_FETCH)
+    return grid
 
 
 # ===========================================================================
@@ -266,8 +343,18 @@ def _promoted(metric: str):
         import test_discrimination as td
         try:
             c = td.condition(np.asarray(y, float), sr, level_match=False)
-        except Exception as why:                        # noqa: BLE001 - see above
+        except ValueError as why:
+            # `condition` signals an unusable clip (empty, not 1-D) with
+            # ValueError: that is the refusal this function promises.
             return am.Estimate(None, False, f"conditioning refused: {why}", {})
+        except Exception as why:                        # noqa: BLE001
+            # Anything else is a defect in the conditioner, not a property of
+            # the clip, and must not read as "refused" (#615). Still an
+            # Estimate, so one bad clip does not end the sweep, but it names
+            # its type and says so.
+            return am.Estimate(None, False,
+                               f"conditioning ERROR (a defect, not a refusal): "
+                               f"{type(why).__name__}: {why}", {})
         if metric == "lowband_level_db":
             return pm.lowband_level_db(c, sr)
         if metric == "lowband_onset_db":
@@ -451,47 +538,44 @@ def audit(report=print) -> tuple[bool, dict]:
     """Are the trailing-numbered bass-drum files repeats of one setting?
 
     Returns (is_repeats, evidence). False is the finding, not a failure."""
+    grids = travel_grids()
     ev: dict = {"groups": [], "vendor_note": "A/B = accent; per catalog.json "
                 "the BD clean set is 'Multi-Sampled Levels of 808 Decay and "
                 "Tone at 2 accent levels'"}
     plan = metrics()
     report("  group                       metric                   rho   span")
     mono = collections.Counter()
-    for chain in ("Digital",):
-        for accent in ("A", "B"):
-            g = current_grid(accent, chain)
-            if len(g) != 36:
-                raise Refused(f"{chain}/{accent} holds {len(g)} of the 36 indexed files")
-            for decay in "ABCDEF":
-                sigs, vals = [], collections.defaultdict(list)
-                for tone in range(1, 7):
-                    x, sr = load(g[(decay, tone)])
-                    sigs.append(x)
-                    y = rc.prepare(x, sr)
-                    for k, v in measure_all(y, sr, plan).items():
-                        vals[k].append(v)
-                frac, loading = rank1_fraction(sigs)
-                row = {"group": f"{chain}/{accent}/Decay {decay}",
-                       "rank1_variance_fraction": round(frac, 4),
-                       "rank1_loading_spearman": round(spearman(loading), 4),
-                       "metrics": {}}
-                for k, v in vals.items():
-                    if any(t is None for t in v):
-                        continue
-                    rho, span = spearman(v), max(v) - min(v)
-                    row["metrics"][k] = {"spearman_vs_tone_index": round(rho, 4),
-                                         "span": round(span, 4),
-                                         "values": [round(t, 4) for t in v]}
-                    if abs(rho) == 1.0:
-                        mono[k] += 1
-                ev["groups"].append(row)
-                report(f"  {row['group']:26s} rank-1 variance {frac*100:5.1f} %  "
-                       f"loading rho {spearman(loading):+.2f}")
-                for k in ("body spectrum", "early/body energy", "Pitch trajectory", "decay"):
-                    if k in row["metrics"]:
-                        d_ = row["metrics"][k]
-                        report(f"      {k:24s} rho {d_['spearman_vs_tone_index']:+.2f}"
-                               f"   span {d_['span']:8.3f}")
+    for accent, g in grids.items():
+        for decay in DECAYS:
+            sigs, vals = [], collections.defaultdict(list)
+            for tone in TONES:
+                x, sr = load(g[(decay, tone)])
+                sigs.append(x)
+                y = rc.prepare(x, sr)
+                for k, v in measure_all(y, sr, plan).items():
+                    vals[k].append(v)
+            frac, loading = rank1_fraction(sigs)
+            row = {"group": f"{TRAVEL_CHAIN}/{accent}/Decay {decay}",
+                   "rank1_variance_fraction": round(frac, 4),
+                   "rank1_loading_spearman": round(spearman(loading), 4),
+                   "metrics": {}}
+            for k, v in vals.items():
+                if any(t is None for t in v):
+                    continue
+                rho, span = spearman(v), max(v) - min(v)
+                row["metrics"][k] = {"spearman_vs_tone_index": round(rho, 4),
+                                     "span": round(span, 4),
+                                     "values": [round(t, 4) for t in v]}
+                if abs(rho) == 1.0:
+                    mono[k] += 1
+            ev["groups"].append(row)
+            report(f"  {row['group']:26s} rank-1 variance {frac*100:5.1f} %  "
+                   f"loading rho {spearman(loading):+.2f}")
+            for k in ("body spectrum", "early/body energy", "Pitch trajectory", "decay"):
+                if k in row["metrics"]:
+                    d_ = row["metrics"][k]
+                    report(f"      {k:24s} rho {d_['spearman_vs_tone_index']:+.2f}"
+                           f"   span {d_['span']:8.3f}")
     ev["monotone_group_count"] = dict(mono)
     ev["groups_total"] = len(ev["groups"])
     return False, ev
@@ -535,6 +619,7 @@ def synthetic_bd(sr: int = 44100, f0: float = 50.0, tau: float = 0.120,
 
 def self_test(report=print) -> tuple[bool, dict]:
     """Estimator noise, so the machine numbers have something to be a ratio to."""
+    g = travel_grids(("A",), tuple((d, 3) for d in DECAYS))["A"]
     plan = metrics()
     sr = 44100
     ev: dict = {}
@@ -571,7 +656,6 @@ def self_test(report=print) -> tuple[bool, dict]:
     # cut at the head and at the tail. Both jitters are taken from the corpus
     # itself rather than invented -- the onset lands on sample 5 to 9 across the
     # bass drums, and file lengths at one decay position spread by up to 0.8 %.
-    g = current_grid("A", "Digital")
     x, sr = load(g[("C", 3)])
     copies = []
     for head in (0, 2, 4):
@@ -653,11 +737,15 @@ def self_test(report=print) -> tuple[bool, dict]:
 #   all. That makes f0 the one metric here that is cleanly attributable.
 # ===========================================================================
 def knob_travel(report=print) -> dict:
-    """Every board metric's full range across the 6 x 6 decay/tone grid."""
+    """Every board metric's full range across the 6 x 6 decay/tone grid.
+
+    REFUSED, naming each accent and setting that is absent, unless both
+    Digital accent folders hold the whole grid (#1436): the travel is the
+    machine's entire knob range, or it is not a travel."""
+    grids = travel_grids()
     plan = metrics()
     out: dict = {}
-    for accent in ("A", "B"):
-        g = current_grid(accent, "Digital")
+    for accent, g in grids.items():
         vals = collections.defaultdict(list)
         per_axis = {"decay": collections.defaultdict(list), "tone": collections.defaultdict(list)}
         for (d, t), path in sorted(g.items()):
@@ -708,11 +796,9 @@ def knob_travel(report=print) -> dict:
 def cross_session(report=print) -> dict:
     """The same machine, two recording sessions, at the one knob position that
     is reproducible without calibration."""
+    cur = travel_grids(("A",))["A"]
+    leg = legacy_no_accent_grid()
     plan = metrics()
-    cur = current_grid("A", "Digital")
-    leg = legacy_grid("1. No Accent", "1. Digital")
-    if len(cur) != 36 or len(leg) != 36:
-        raise Refused(f"expected a 6x6 grid in each session, got {len(cur)} and {len(leg)}")
 
     # The end-stop evidence, stated as a table rather than assumed.
     t20 = rc._t20_ms(0.005)
@@ -789,8 +875,8 @@ def f0_knob_attribution(report=print) -> dict:
     This bounds the knob-attributable part: take df0/dln(T20) from the current
     session's own A->B step, multiply by the observed ln(T20) mismatch. If that
     is small against the f0 difference, the difference is the machine."""
-    cur = current_grid("A", "Digital")
-    leg = legacy_grid("1. No Accent", "1. Digital")
+    cur = travel_grids(("A",), (("A", 1), ("B", 1)))["A"]
+    leg = legacy_no_accent_grid((("A", 1),))
     t20, f0 = rc._t20_ms(0.005), rc._f0("BD", 0.010, 0.500)
 
     def read(p):
@@ -910,6 +996,11 @@ def verdicts(machine: dict, estimator: dict, travel: dict, report=print) -> dict
 # ===========================================================================
 LOOPS_DIR = (CACHE / "808_loops_from_mars" / "808 Loops From Mars" / "WAV" /
              "03. Bass Drum" / "4x4")
+LOOPS_ARCHIVE = "808_loops_from_mars.zip"
+#: The WAVs the 4x4 folder holds, by name. catalog.json has no per-file index
+#: for this pack, so they were read from the hash-verified archive's own
+#: directory and committed (tools/refaudio_member_list.py).
+LOOPS_INVENTORY = REPO / "refaudio" / "index" / "808_loops_from_mars-4x4.txt"
 LOOPS_FETCH = ("REFAUDIO_S3=s3://2am-batch-jobs-221082181346/refaudio/samples-from-mars "
                "REFAUDIO_S3_PROFILE=batch-runner-submit tools/refaudio_s3.py --prefix "
                "808_loops_from_mars.zip '808 Loops From Mars/WAV/03. Bass Drum/4x4/'")
@@ -1026,10 +1117,73 @@ def duplicate_fraction(slices: list[np.ndarray], maxlag: int = 64) -> tuple[floa
         "duplicate_pairs": int(sum(dup))}
 
 
+def expected_loops(path: pathlib.Path | None = None) -> list[str]:
+    """Every WAV the 4x4 folder holds, by name, from the committed inventory
+    -- or REFUSED when the inventory cannot say.
+
+    `catalog.json` has no per-file index for `808_loops_from_mars.zip`, so the
+    names were read once from the archive's own directory -- after it hashed to
+    the catalogued SHA-256 -- and committed: `path`'s `#` header records that
+    hash and the two commands, and `tools/refaudio_member_list.py` regenerates
+    it. A cache glob cannot stand in for them (#1427): it sees only what is on
+    disk, so a partly fetched folder enumerated short and every spread after
+    it was read over fewer loops with nothing recording the loss."""
+    path = path or LOOPS_INVENTORY
+    try:
+        if not stat.S_ISREG(inventory_path_mode(path)):
+            raise Refused(f"the loop inventory {path} is missing or not a regular file: "
+                          "nothing committed says which WAVs the 4x4 folder holds")
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as why:
+        # An inventory that cannot be read cannot say which WAVs the folder
+        # holds: the same REFUSED as a missing one, never a traceback (#1427).
+        raise Refused(f"the loop inventory {path} cannot be read ({why}): nothing "
+                      "committed can say which WAVs the 4x4 folder holds") from why
+    names = [ln for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+    if not names:
+        raise Refused(f"the loop inventory {path} lists no WAV: an empty inventory "
+                      "cannot stand for the 4x4 folder")
+    if len(set(names)) != len(names):
+        raise Refused(f"the loop inventory {path} lists a WAV more than once: "
+                      + ", ".join(sorted(n for n in set(names) if names.count(n) > 1)))
+    return names
+
+
 def loop_files() -> list[pathlib.Path]:
-    if not LOOPS_DIR.is_dir() or not list(LOOPS_DIR.glob("*.wav")):
-        raise Refused(f"the 4x4 bass-drum loops are not in refaudio/cache -- run:\n         {LOOPS_FETCH}")
-    return sorted(LOOPS_DIR.glob("*.wav"))
+    """The 4x4 loops, by name from the committed inventory and sorted -- or REFUSED.
+
+    A folder that holds none of them was never fetched, and keeps the fetch
+    hint. One that holds some but not all is refused by name (#1427): the old
+    reader took every `*.wav` on disk, so a partly fetched folder was audited
+    as the whole set. A WAV of a name the inventory does not list is not a loop
+    and is never read. Presence is all this establishes: a file of the right
+    name holding other audio is read as that loop."""
+    hint = f"the 4x4 bass-drum loops are not in refaudio/cache -- run:\n         {LOOPS_FETCH}"
+    try:
+        if not stat.S_ISDIR(inventory_path_mode(LOOPS_DIR)):
+            raise Refused(hint)
+        paths = sorted(LOOPS_DIR / n for n in expected_loops())
+        gone = [p.name for p in paths if not stat.S_ISREG(inventory_path_mode(p))]
+    except OSError as why:
+        raise Refused(f"cannot inspect the 4x4 loop folder {LOOPS_DIR} ({why})") from why
+    if len(gone) == len(paths):
+        try:
+            others = sorted(q.name for q in LOOPS_DIR.iterdir())
+        except OSError as why:
+            raise Refused(f"the 4x4 loop folder {LOOPS_DIR} cannot be listed ({why})") from why
+        if not others:
+            raise Refused(hint)
+        # Something is there and none of it is a loop the inventory names: an
+        # all-substituted folder, not a never-fetched one. Name what is absent.
+        raise Refused(f"the 4x4 bass-drum loops in refaudio/cache are incomplete: all "
+                      f"{len(paths)} WAVs in {LOOPS_INVENTORY.name} are absent (the folder "
+                      f"holds {len(others)} other file(s)) -- " + ", ".join(gone)
+                      + f"\n         {hint}")
+    if gone:
+        raise Refused(f"the 4x4 bass-drum loops in refaudio/cache are incomplete: "
+                      f"{len(gone)} of the {len(paths)} WAVs in {LOOPS_INVENTORY.name} "
+                      f"are absent -- " + ", ".join(gone))
+    return paths
 
 
 def loop_audit(report=print, files: list[pathlib.Path] | None = None) -> tuple[dict, dict]:
@@ -1191,11 +1345,23 @@ def loop_compare(take: dict, results_path: pathlib.Path | None = None) -> dict:
 
     `session_floor` is the median |difference| between the two sessions;
     `take_pairwise` is the median |difference| between two strikes of one loop
-    -- the same statistic, so the ratio compares like with like."""
+    -- the same statistic, so the ratio compares like with like. A metric the
+    verdict rows hold more than once REFUSES: the tolerance table is keyed by it."""
     path = results_path or (REPO / "docs" / "bd-repeatability-results.json")
     res = json.loads(path.read_text(encoding="utf-8"))
     floors = res["session_to_session"]["metrics"]
-    tols = {r["metric"]: r["tolerance"] for r in res["verdicts"]["rows"]}
+    verdict_rows = res["verdicts"]["rows"]
+    tols = {}
+    for r in verdict_rows:
+        # keyed by metric, so of two verdict rows for one metric only the
+        # later's tolerance would be read (#2237): the comparison would silently
+        # be against a number nobody published.
+        if r["metric"] in tols:
+            n = sum(1 for other in verdict_rows if other["metric"] == r["metric"])
+            raise Refused(f"the verdict rows hold metric {r['metric']!r} in {n} rows, and "
+                          "loop_compare reads a metric's tolerance by name: of two only the "
+                          "later would be read")
+        tols[r["metric"]] = r["tolerance"]
     noise = res["self_test"]["editing_noise"]
     out = {}
     for k, m in take["metrics"].items():
@@ -1212,6 +1378,32 @@ def loop_compare(take: dict, results_path: pathlib.Path | None = None) -> dict:
                   "tolerance_over_take": round(tols[k] / tk, 1) if k in tols and tk else None,
                   "take_is_below_session_upper_bound": bool(tk <= sess)}
     return out
+
+
+def loop_unanswered(aud: dict, take: dict) -> tuple[list[str], list[tuple[str, str]]]:
+    """(#1768) What a loops run that admitted loops left unanswered: the planned
+    metrics with no spread, by name, and the loops the audit refused other than
+    as a copy-pasted strike, as (name, reason). Both empty means every question
+    was answered.
+
+    The plan is read from `LOOP_METRICS`, not from the output: a metric is
+    answered when its row carries a spread, so a row that says `refused`, a row
+    with no number and a metric `loop_measure` never wrote are all seen -- the
+    last is #1427's shape, an enumeration that came up short with nothing
+    recording the loss.
+
+    NOT counted, by design: a loop `excluded` as not one strike per beat, a
+    copy-pasted loop (`refused_copy_paste`), and the per-strike
+    `strikes_refused` count inside a measured row. The real corpus excludes 14
+    of 27 loops that way and declines 15-16 strikes per metric, and measures
+    all six; a gate that refused on those could never pass. What that leaves
+    open is stated: a spread resting on the three-strike minimum passes."""
+    rows = take.get("metrics", {})
+    blank = [k for k in LOOP_METRICS if "pairwise_abs_diff_median_of_loops" not in rows.get(k, {})]
+    pasted = set(aud.get("refused_copy_paste", ()))
+    refused = [(s, v["refused"]) for s, v in aud.get("loops", {}).items()
+               if "refused" in v and s not in pasted]
+    return blank, refused
 
 
 
@@ -1249,20 +1441,46 @@ def loops_main(a) -> int:
             out["measure"] = take
             cmp_ = loop_compare(take)
             out["compare"] = cmp_
-            out["outcome"] = "MEASURED"
             print("  metric                    units  take-to-take  session floor  take/session"
                   "  tol  tol/take   (loops, strikes refused)")
             for k, v in cmp_.items():
                 if "refused" in v:
                     print(f"  {k:24s} REFUSED: {v['refused']}")
                     continue
+                # A take of exactly 0 has no finite tolerance / take; it is
+                # unbounded, and was formatted as `None`: a traceback (exit 1)
+                # after the corpus was measured and before --json was written
+                # (#1427, on a built corpus).
+                tot = v["tolerance_over_take"]
                 print(f"  {k:24s} {v['units']:5s} {v['take_pairwise_median']:12.4f} "
                       f"{v['session_floor']:14.4f} {(v['take_over_session'] or 0):12.3f}  "
-                      + (f"{v['tolerance']:5.2f} {v['tolerance_over_take']:9.1f}"
+                      + (f"{v['tolerance']:5.2f} {(tot if tot is not None else float('inf')):9.1f}"
                          if v['tolerance'] is not None else "  (no tolerance row)")
                       + f"   ({take['metrics'][k]['loops']}, {take['metrics'][k]['strikes_refused']})")
-            rc_ = MEASURED
-    except Refused as why:
+            # (#1768) This run was MEASURED whatever the table held: a metric
+            # with no spread printed its `REFUSED:` row and the process still
+            # exited 0, which `run_all.py` renders PASS, and the record said
+            # `MEASURED` over a metric with no number. Every row that measured
+            # is still printed above and written below -- a partial result is
+            # evidence, not garbage -- and the exit status and the outcome say
+            # the run is no verdict.
+            blank, refused = loop_unanswered(aud, take)
+            rc_ = REFUSED if (blank or refused) else MEASURED
+            out["outcome"] = "REFUSED" if rc_ == REFUSED else "MEASURED"
+            if blank:
+                print(f"REFUSED: {len(blank)} metric{'' if len(blank) == 1 else 's'} "
+                      f"with no readable spread: {', '.join(blank)}")
+            if refused:
+                print(f"REFUSED: {len(refused)} loop{'' if len(refused) == 1 else 's'} refused "
+                      "by the audit, not a copy-pasted strike: "
+                      + ", ".join(f"{s} ({why})" for s, why in refused))
+    except refusal.Refused as why:
+        # The widened CLI boundary (#1183, `run_case.*` family): the corpus
+        # records pass through `rc.prepare`, whose
+        # `preparation_contract.Refused` is a SIBLING of this module's local
+        # class the old `except Refused` could not catch -- a record cut into
+        # the strike escaped as an exit-1 traceback. Catches only refusals;
+        # an unreadable corpus file's soundfile error still exits 1.
         print(f"REFUSED  {why}")
         return REFUSED
     if a.json:
@@ -1295,6 +1513,12 @@ def main(argv: list[str]) -> int:
         "files": 144, "verified": "SHA-256 of the archive against refaudio/catalog.json, "
                                   "per-member size against refaudio/index/"}}
     try:
+        # A later stage may require files the first reader never touches.
+        if a.measure or a.all:
+            travel_grids()
+            legacy_no_accent_grid()
+        elif a.self_test and a.audit:
+            travel_grids()
         if a.self_test or a.all:
             print("ESTIMATOR, before the machine")
             ok, ev = self_test()
@@ -1331,7 +1555,17 @@ def main(argv: list[str]) -> int:
             print("VERDICTS   each tolerance beside what it has to beat")
             out["verdicts"] = verdicts(machine, out.get("self_test") or self_test(
                 report=lambda *x: None)[1], travel)
-    except Refused as why:
+    except refusal.Refused as why:
+        # The widened CLI boundary (#1183, `run_case.*` family): every corpus
+        # record passes through `rc.prepare`, whose
+        # `preparation_contract.Refused` is a SIBLING of this module's local
+        # class the old `except Refused` could not catch -- a record cut into
+        # the strike escaped as an exit-1 traceback, below this harness's own
+        # contract where REFUSED is a declared outcome. Catches only
+        # refusals; an unreadable corpus file's soundfile error still
+        # exits 1. The per-record `except rc.Refused` in `take_to_take` was
+        # already exact and stays; the double-time check stays LOCAL because
+        # it asserts a refusal this module itself raises.
         print(f"REFUSED  {why}")
         return REFUSED
     if a.json:

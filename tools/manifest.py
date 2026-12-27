@@ -23,7 +23,8 @@ linked to its inputs by content hash rather than by trust:
     `runs/<render_id>/` whose recorded `wav_sha256` differs from what it just
     produced.
   * `analyse()` reads a render manifest (refusing if the retained WAV's
-    content no longer matches the hash recorded at render time -- CLAUDE.md:
+    content no longer matches the hash recorded at render time, or its length
+    the `n_samples` recorded beside it -- CLAUDE.md:
     "assert your apparatus's preconditions ... and REFUSE rather than report
     when they fail"), and writes `jobs/<job_id>/analysis.json`: one record
     per named measurement, each carrying the full audit trail a bare number
@@ -71,6 +72,8 @@ from typing import Callable
 import numpy as np
 
 import provenance
+import run_all
+import refusal
 
 ROOT = provenance.ROOT
 RUNS_DIR = ROOT / "runs"
@@ -81,7 +84,7 @@ JOBS_DIR = ROOT / "jobs"
 BOUNDS_HISTORY = ROOT / "spec" / "acceptance-bounds-history.json"
 
 
-class Refused(Exception):
+class Refused(refusal.Refused, Exception):
     """A precondition of this stage was not met. `REFUSED` is a first-class
     outcome here (CLAUDE.md), distinct from a measurement that ran and
     failed its bounds -- never silently absorbed into a number."""
@@ -147,6 +150,115 @@ def _dumps(obj) -> str:
     no faithful encoding is `Refused` here too, so a record on disk can never
     disagree with the id that names it."""
     return json.dumps(obj, indent=2, sort_keys=True, default=_canonical)
+
+
+def load_json_refused(path, what: str) -> dict:
+    """Parse JSON, refusing with the path instead of letting a bare
+    JSONDecodeError escape (#881). A truncated record is the #842 shape: the
+    reader strands until a human restores the file, so the refusal must name
+    the file and say how it is restored rather than look like a bug in the
+    reader. A record that is absent or cannot be read is the same shape and
+    gets the same refusal (#1939): `read_text()` raises it before json.loads
+    is reached, and a caller that handles `Refused` alone met a bare OSError."""
+    try:
+        # Decode as UTF-8 explicitly: a bare `read_text()` lets the host locale
+        # choose, so a Latin-1 locale ACCEPTED non-UTF-8 bytes (#1774 review) and
+        # a C locale refused valid UTF-8.
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise Refused(
+            f"{what} at {path} is not valid JSON ({e.msg} at line {e.lineno}, "
+            f"column {e.colno}) -- a partial write; restore a tracked file with "
+            f"`git checkout -- {path}`, delete a scratch one so the next run "
+            f"re-seeds it") from e
+    except UnicodeDecodeError as e:
+        # A record cut mid-UTF-8-character (#909) dies in `read_text()`
+        # before json.loads ever sees it: UnicodeDecodeError is not a
+        # JSONDecodeError, so a separate clause with its own attributes
+        # (`reason`/`start`; there is no `.msg`/`.lineno`/`.colno` to report).
+        raise Refused(
+            f"{what} at {path} is not valid UTF-8 ({e.reason} at byte "
+            f"{e.start}) -- a partial write; restore a tracked file with "
+            f"`git checkout -- {path}`, delete a scratch one so the next run "
+            f"re-seeds it") from e
+    except OSError as e:
+        raise Refused(
+            f"{what} at {path} could not be read ({e.strerror or e}) -- absent "
+            f"or unreadable; restore a tracked file with `git checkout -- "
+            f"{path}`, delete a scratch one so the next run re-seeds it") from e
+
+
+def require_keys(record, required, what: str, *, refused: Callable[[str], Exception]) -> None:
+    """REFUSE a record that parses but cannot be read: not a JSON object, or
+    missing -- or carrying `null` for -- any key in `required` (#1604).
+
+    `load_json_refused` refuses a record it cannot PARSE. This refuses one it
+    can parse but cannot READ. `record["takes"]` on `{"state": "CAPTURED"}`
+    is a `KeyError`, which a `main()` that catches only its own `Refused`
+    renders as a traceback and exit 1 -- FAIL, "the comparison ran and
+    disagreed" -- where `tools/exit_contract.py` says an unmet precondition
+    is exit 2 and nothing was measured. The traceback also reads as a bug in
+    the reader rather than as a statement about the record.
+
+    `refused` is the CALLER'S own `Refused` class, so what is raised here is
+    what its `main()` already catches and reports (refusal.py: the name at
+    the raise and catch sites is deliberate and greppable). It is
+    keyword-only with no default on purpose: a default of this module's
+    `Refused` would raise a class the caller's handler does not catch, which
+    is the traceback this function exists to replace, reintroduced without a
+    sound. Any class taking one message string qualifies, and every
+    `Refused` in the tree is one.
+
+    All three of these are refusals rather than a pass:
+
+      * the record is not a JSON object (`5`, `null`, `[]`). Checked here
+        because `key not in record` cannot answer it -- on a list that is
+        merely true and would read as a missing key; on a number, a
+        `TypeError`;
+      * a required key is absent;
+      * a required key is present but `null`. Every reader that subscripts a
+        record dereferences what it finds (`record["takes"].items()`), and
+        `None` there is the same traceback as no key. A key whose `null` is a
+        VALUE -- `measurement()`'s `value=None` is an explicit refusal -- must
+        not be listed in `required`: read it with `.get()` and say what the
+        `null` means.
+
+    What is NOT checked is the value's TYPE. Presence and non-`null` are all
+    this asserts; that is a decision (#1639), not an oversight. The `null`
+    argument above applies verbatim to a value the reader cannot dereference:
+    `{"takes": 5}` passes here and then fails in the reader, where
+    `record["takes"].items()` is an `AttributeError` -- a traceback and
+    exit 1, the outcome an absent or `null` key is refused to prevent. It is
+    left so because a mistyped record is an authoring error rather than the
+    truncated write this guard exists for, and each caller alone knows the
+    type it dereferences. The limit is pinned -- so that closing it cannot
+    happen unnoticed -- by
+    `test_require_keys_pins_the_limit_that_a_values_type_is_not_checked`
+    in test_manifest.py: a type check is a deliberate change that turns that
+    test red and rewrites this paragraph.
+
+    Names every offending key, not only the first (as `validate_measurement`
+    does), so a record is not regenerated once per key. A bare string in
+    `required` is one key, not an iterable of characters.
+    """
+    if isinstance(required, str):
+        required = (required,)
+    if not isinstance(record, dict):
+        kind = "null" if record is None else f"a JSON {type(record).__name__}"
+        raise refused(f"{what} is {kind}, not a JSON object -- it carries no keys at "
+                      f"all, so none of the required ones can be read: the wrong file, "
+                      f"or a partial write")
+    missing = [k for k in required if k not in record]
+    null = [k for k in required if k in record and record[k] is None]
+    stated = []
+    if missing:
+        stated.append(f"is missing required key(s) {', '.join(map(repr, missing))}")
+    if null:
+        stated.append(f"carries null for required key(s) {', '.join(map(repr, null))}")
+    if stated:
+        raise refused(f"{what} {' and '.join(stated)} -- a partial record is not a result: "
+                      f"regenerate it with the tool that writes it rather than add the "
+                      f"key by hand")
 
 
 def _single_path_component(label: str, value) -> str:
@@ -330,6 +442,8 @@ def render(case_id: str, config: dict, render_fn: Callable[[], tuple], *,
         prior_path = out_dir / "manifest.json"
         if prior_path.exists():
             prior = json.loads(prior_path.read_text())
+            require_keys(prior, "wav_sha256", f"the prior render manifest at {prior_path}",
+                         refused=Refused)
             if prior.get("wav_sha256") != wav_hash:
                 raise Refused(
                     f"{prior_path} already records a DIFFERENT retained WAV for "
@@ -377,6 +491,14 @@ def load_render(render_id: str, *, runs_dir: pathlib.Path = RUNS_DIR,
     reads through here, so a WAV silently edited (or truncated, or replaced)
     after render time is refused rather than quietly analysed as though it
     were still what `render()` produced.
+
+    The hash binds the bytes and says nothing about how many. A WAV cut short
+    and re-hashed -- a half-copied file whose record was "fixed" to match --
+    passed that check, so the length is asserted too (#2080): the WAV must
+    hold the `n_samples` the same `render()` call recorded, and a record that
+    declares no sample count REFUSES rather than skipping the check. Both
+    refusals name the WAV and both lengths. What neither can see is a record
+    rewritten to agree with the cut, or a WAV cut and padded back to length.
     """
     out_dir = runs_dir / render_id
     manifest_path = out_dir / "manifest.json"
@@ -393,6 +515,23 @@ def load_render(render_id: str, *, runs_dir: pathlib.Path = RUNS_DIR,
                        f"WAV changed after render() wrote it; refusing to analyse it "
                        f"as though it still were what render() produced")
     x, sr = _read_wav16(wav_path)
+    n = manifest.get("n_samples")
+    if type(n) is not int:
+        stated = ("declares no n_samples" if "n_samples" not in manifest
+                  else f"records n_samples={n!r}")
+        raise Refused(
+            f"{manifest_path} {stated}, not a sample count, for "
+            f"{wav_path} ({len(x)} samples on disk) -- the hash says these are the "
+            f"bytes render() produced and nothing says how many there should be, "
+            f"so this WAV cannot be checked against its record; regenerate the "
+            f"record with render() rather than add the key by hand")
+    if len(x) != n:
+        raise Refused(
+            f"{wav_path} holds {len(x)} samples; its render manifest records "
+            f"n_samples={n} (wav_sha256 matches: a hash binds the bytes, not how "
+            f"many) -- the retained WAV was cut or padded after render() wrote it "
+            f"and the record rewritten to follow; refusing to analyse it as though "
+            f"it still were what render() produced")
     return manifest, x, sr
 
 
@@ -611,7 +750,7 @@ def accept(analysis: dict, criteria: dict, *, jobs_dir: pathlib.Path = JOBS_DIR,
     module exists to refuse.
     """
     history_path = history_path or BOUNDS_HISTORY
-    history = json.loads(history_path.read_text()) if history_path.exists() else {}
+    history = load_json_refused(history_path, "bound ledger") if history_path.exists() else {}
     if "case_id" not in analysis:
         raise Refused(
             "analysis record carries no case_id -- the bound ledger is keyed by "
@@ -663,8 +802,12 @@ def accept(analysis: dict, criteria: dict, *, jobs_dir: pathlib.Path = JOBS_DIR,
             "lo": lo, "hi": hi, "rationale": rationale,
             "job_id": analysis["job_id"], "accepted_at": provenance.now()}
 
-    history_path.parent.mkdir(parents=True, exist_ok=True)
-    history_path.write_text(_dumps(history))
+    # Atomic (#881): this ledger defaults to a file git tracks, so a kill
+    # mid-write must leave the previous complete ledger, never a truncated one
+    # every later accept() refuses on. `default=_canonical` keeps the exact
+    # bytes `_dumps` serialised, plus the atomic writer's trailing newline.
+    run_all.write_json_atomic(str(history_path), history, sort_keys=True,
+                              default=_canonical)
 
     record = {
         "stage": "accept",

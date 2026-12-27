@@ -38,10 +38,20 @@ import numpy as np
 from scipy.io import wavfile
 
 import diagnose_m1a_harmonic_phase as d
+import finite_number
+import manifest as mf
+import refusal
+import run_all
 
 bass, lead, am, SR = d.bass, d.lead, d.am, d.SR
 ROOT = d.ROOT
 CAPTURE = ROOT / "docs/scorecard/mono-m1a-miniv3/phase-cycle-capture"
+
+
+def write_json(path, obj, default=None) -> None:
+    """Atomic replace (#882): a kill mid-write leaves the previous capture
+    standing, not a truncated one a later analysis step strands on."""
+    run_all.write_json_atomic(str(path), obj, default=default)
 NOTE = 36
 F36 = 440 * 2 ** ((NOTE - 69) / 12)
 WIN = 12000                  # 250 ms, the scorer's harmonic window length
@@ -342,6 +352,42 @@ def pcm_sha(pcm):
     return hashlib.sha256(np.asarray(pcm).astype("<i2").tobytes()).hexdigest()
 
 
+# ------------------------------------------------- committed model audio
+def expected_committed_samples(manifest):
+    """Samples the committed M1A model audio must hold: the full render,
+    `round(SECONDS * SR)`, less the latency the apparatus trimmed from the
+    reference. `mono_m1a_score.run` writes the model WAV at the reference's
+    length, and `mono_m1a_score.load_reference` admits a reference only at
+    exactly this length. Both terms come from the apparatus; neither is read
+    from the file being checked (#2114)."""
+    latency_removed = manifest["renders"][0]["apparatus"]["latency_removed"]
+    return round(bass.reference.SECONDS * SR) - latency_removed
+
+
+def committed_model_audio(path, expected):
+    """The audio at `path`, REFUSED unless it holds exactly `expected`
+    samples. The count is asserted before anything hashes it: a file cut
+    short must not pass as a prefix of its own length. A file cut and padded
+    back to `expected` samples passes here and only the hash below refuses
+    it -- the pad-back class #2038 records, not closed."""
+    _, committed = wavfile.read(path)
+    if len(committed) != expected:
+        raise Refused(f"{Path(path).name} holds {len(committed)} samples, expected {expected}: "
+                      "not the whole render at the reference length")
+    return committed
+
+
+def reproduces_committed_model_audio(path):
+    """`render_events` under the locked patch reproduces the audio at `path`
+    bit-exactly over its whole expected extent; REFUSED when the file does not
+    hold that extent."""
+    manifest, _ = bass.load_reference()
+    expected = expected_committed_samples(manifest)
+    committed = committed_model_audio(path, expected)
+    check = render_events(model_patch(12.), bass.reference.EVENTS, bass.reference.SECONDS)
+    return pcm_sha(check[:expected]) == pcm_sha(committed)
+
+
 # ------------------------------------------------------------------ main
 def _read(path):
     rate, x = wavfile.read(path)
@@ -351,9 +397,11 @@ def _read(path):
 
 
 def load_capture():
-    record = json.loads((CAPTURE / "capture.json").read_text())
-    if record.get("state") != "CAPTURED":
+    path = CAPTURE / "capture.json"
+    record = json.loads(path.read_text())
+    if not isinstance(record, dict) or record.get("state") != "CAPTURED":
         raise Refused("capture record is not CAPTURED")
+    mf.require_keys(record, "takes", f"the capture record at {path}", refused=Refused)
     takes = {}
     for name, take in record["takes"].items():
         audio = {}
@@ -363,7 +411,43 @@ def load_capture():
                 raise Refused(f"{row['file']} hash differs from capture.json")
             audio[cond] = _read(CAPTURE / row["file"])
         takes[name] = (take, audio)
+        require_take_length(take, audio, name)
     return record, takes
+
+
+def _number(key, value, what):
+    if not finite_number.is_finite_number(value):
+        raise Refused(f"{what}: {key} is {value!r}, not a finite number, so the take's "
+                      f"length in samples cannot be read")
+    return value
+
+
+def require_take_length(take, audio, name):
+    """Refuse a take whose WAVs are not as long as its record describes (#1931).
+
+    The hash binds each WAV to `capture.json`; it cannot say whether the
+    record describes the audio that was captured. A `data` chunk cut short
+    still parses, as fewer samples, so with the hash rewritten every other
+    precondition held and `main()` answered from a truncated take. Every
+    committed take is exactly `round(seconds * SR) - latency_removed` samples,
+    so the comparison is exact: a tolerance would be a hole. Not seen: a take
+    cut and padded back to that length with its hash rewritten -- this counts
+    samples in the array, not signal."""
+    what = f"take {name!r} in the capture record"
+    mf.require_keys(take, "seconds", what, refused=Refused)
+    seconds = _number("seconds", take["seconds"], what)
+    for cond, x in audio.items():
+        row = take["conditions"][cond]
+        where = f"condition {cond!r} of take {name!r} in the capture record"
+        mf.require_keys(row, "apparatus", where, refused=Refused)
+        mf.require_keys(row["apparatus"], "latency_removed", f"the apparatus of {where}", refused=Refused)
+        latency = _number("latency_removed", row["apparatus"]["latency_removed"], where)
+        want = round(seconds * SR) - latency
+        if len(x) != want:
+            raise Refused(f"{row['file']}: {len(x)} samples, the record describes {want} "
+                          f"(round(seconds * SR) - latency_removed = round({seconds!r} * {SR}) - {latency!r}) "
+                          f"-- a take that is not as long as its record says is not a result: "
+                          f"re-capture it rather than rewrite its hash")
 
 
 def plot(ref_windows, model_windows, path):
@@ -391,7 +475,11 @@ def plot(ref_windows, model_windows, path):
 
 def main():
     if "--control" in sys.argv:
-        control = synthetic_control()
+        try:
+            control = synthetic_control()
+        except refusal.Refused as exc:
+            print(f"REFUSED: {exc}")
+            return 2
         print(json.dumps(control, indent=1))
         return 0 if all(v["ok"] for v in control.values()) else 1
     try:
@@ -406,11 +494,10 @@ def main():
         drift = float(np.mean([m["drift_hz"] for m in ref.values()]))
         cents = float(np.mean([m["octave_offset_cents"] for m in ref.values()]))
 
-        # the render function must reproduce the committed model audio first
-        rate, committed = wavfile.read(d.MODEL_WAV)
-        locked = model_patch(12.)
-        check = render_events(locked, bass.reference.EVENTS, bass.reference.SECONDS)[:len(committed)]
-        if pcm_sha(check) != pcm_sha(committed):
+        # the render function must reproduce the committed model audio first:
+        # all of it, at the length the apparatus fixes -- never a prefix cut
+        # to whatever length the file on disk happens to hold (#2114)
+        if not reproduces_committed_model_audio(d.MODEL_WAV):
             raise Refused("render_events does not reproduce the committed M1A model audio")
         patch = model_patch(12. + cents / 100)
         events = ({"note": NOTE, "on_s": MODEL_ON_S, "gate_s": MODEL_GATE_S},)
@@ -449,13 +536,13 @@ def main():
             "summaries": summaries, "decision": verdict, "synthetic_control": control,
             "windows": {"A": ref["A"]["windows"], "B": ref["B"]["windows"], "model": model["windows"]},
         }
-        (CAPTURE / "report.json").write_text(json.dumps(report, indent=1) + "\n")
+        write_json(CAPTURE / "report.json", report)
         print(json.dumps({"verdict": verdict["verdict"], "step": verdict["step"], "reason": verdict["reason"],
                           "rows": verdict["rows"], "reference_drift_hz": drift, "cents": cents,
                           "model_drift_hz": model["drift_hz"]}, indent=1))
         return 0
-    except Refused as exc:
-        (CAPTURE / "analysis-refused.json").write_text(json.dumps({"state": "REFUSED", "reason": str(exc)}) + "\n")
+    except refusal.Refused as exc:
+        write_json(CAPTURE / "analysis-refused.json", {"state": "REFUSED", "reason": str(exc)})
         print(f"REFUSED: {exc}")
         return 2
 

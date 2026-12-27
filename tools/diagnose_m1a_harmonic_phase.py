@@ -51,6 +51,7 @@ import numpy as np
 from scipy.io import wavfile
 
 import mono_m1a_score as bass
+import refusal
 
 ROOT, SR = bass.ROOT, bass.SR
 lead, am = bass.lead, bass.lead.am
@@ -454,6 +455,9 @@ def pcm_sha(pcm):
 def model_psi(patch, osc2_phase, t_s):
     """Relative phase of the model's audible (2x) oscillators at t_s, from the
     integer accumulators: each advances (inc//2)*2 per base sample."""
+    # keyed by note, and EVENTS holds note 36 twice (events 0 and 2): the value
+    # is a function of the note alone, so one entry serves both events and the
+    # later changes nothing -- last-wins is harmless (#2237).
     incs = {e["note"]: lead.vf.VoiceFx.note_incs(e["note"], patch["detune"]) for e in EVENTS}
     acc, first_on = 0, EVENTS[0]["on_s"]
     for i, e in enumerate(EVENTS):
@@ -483,6 +487,22 @@ def reference_audio():
     return manifest, reference.astype(np.float64), controls
 
 
+def committed_audio(path, n, what):
+    """The audio committed at `path`, REFUSED unless it is mono int16 at SR
+    holding exactly `n` frames. The count is asserted before anything hashes
+    it and the WHOLE file is returned: hashed against a render, a cut to
+    `[:n]` let a file carrying samples past `n` pass on its prefix (#2150),
+    the committed-side mirror of the render-side cut #2114 closed. A file cut
+    and padded back to `n` passes here and only the hash refuses it -- the
+    pad-back class #2038 records, not closed."""
+    rate, pcm = wavfile.read(path)
+    if rate != SR or pcm.dtype != np.int16 or pcm.ndim != 1:
+        raise Refused(f"committed {what} format differs (rate {rate}, {pcm.dtype}, {pcm.ndim} channel(s))")
+    if len(pcm) != n:
+        raise Refused(f"committed {what} holds {len(pcm)} samples, expected {n}")
+    return pcm
+
+
 def annotate(report):
     """Everything derived from measured numbers already in the report: the
     absolute-versus-ratio attribution, the repeat-pair classification and the
@@ -509,14 +529,14 @@ def annotate(report):
     return report
 
 
-def main():
+def _run() -> int:
     if "--reanalyse" in sys.argv:
         report = annotate(json.loads((OUT / "report.json").read_text()))
         report["reanalysis_source_sha256"] = bass.sha(ROOT / "tools/diagnose_m1a_harmonic_phase.py")
         (OUT / "report.json").write_text(json.dumps(report, indent=1) + "\n")
         ok = all(v["ok"] for v in report["synthetic_control"].values())
         print(json.dumps({"classification": report["repeat_pair"]["classification"], "control_ok": ok}, indent=1))
-        sys.exit(0 if ok else 1)
+        return 0 if ok else 1
     manifest, ref, controls = reference_audio()     # float32 full scale 1.0
     n_ref = len(ref)
     record = json.loads(RECORD.read_text())
@@ -537,9 +557,9 @@ def main():
     model = pcm_of("selected", selected)
     if renders["selected"]["pcm_sha256"] != pcm_sha(committed):
         raise Refused("selected-patch render does not reproduce the committed model audio")
-    rate, committed_detune = wavfile.read(DETUNE_DIR / "detune-diagnostic.wav")
+    committed_detune = committed_audio(DETUNE_DIR / "detune-diagnostic.wav", n_ref, "detune-diagnostic audio")
     pcm_of("detuned", detuned)
-    if renders["detuned"]["pcm_sha256"] != pcm_sha(committed_detune[:n_ref]):
+    if renders["detuned"]["pcm_sha256"] != pcm_sha(committed_detune):
         raise Refused("detune-diagnostic render does not reproduce its committed audio")
     record_scored = {i: record["diagnostics"]["events"][i]["harmonic_error_db_model_minus_reference"]
                      for i in range(3)}
@@ -547,6 +567,11 @@ def main():
     # --- step 1: reference phase behaviour from the isolated controls
     phase_rows = [relative_phase(controls["osc1_open"], controls["osc2_open"], e) for e in EVENTS]
     psi_ref = [r["psi_deg"] for r in phase_rows]
+    # keyed by note, and EVENTS holds note 36 twice: event 0's drift reading is
+    # replaced by event 2's. Intended -- `free_running_prediction` and
+    # `synth_phrase` take ONE drift per note (f2-2*f1 at that pitch), so there
+    # is one entry to give them. On the committed report the two readings of
+    # note 36 are -0.26340 and -0.26346 Hz (#2237).
     drift = {e["note"]: r["drift_hz"] for e, r in zip(EVENTS, phase_rows)}
     free = free_running_prediction(psi_ref[0], drift)
     reset = reset_prediction(psi_ref)
@@ -647,6 +672,8 @@ def main():
         "model_phase": {"integer_psi_deg": model_psi_int,
                         "isolated_render_psi_deg": [r["psi_deg"] for r in model_iso],
                         "isolated_rows": model_iso,
+                        # keyed by note over EVENTS[:2] (36, 43), and the value
+                        # is a function of the note alone: last-wins is harmless (#2237)
                         "increments": {e["note"]: lead.vf.VoiceFx.note_incs(e["note"], selected["detune"])
                                        for e in EVENTS[:2]}},
         "matched_phase_check": matched_check,
@@ -671,9 +698,16 @@ def main():
                       "model_psi": model_psi_int,
                       "model_iso_psi": report["model_phase"]["isolated_render_psi_deg"],
                       "matched_check": matched_check}, indent=1))
-    if not all(v["ok"] for v in control.values()):
-        sys.exit(1)
+    return 0 if all(v["ok"] for v in control.values()) else 1
+
+
+def main() -> int:
+    try:
+        return _run()
+    except refusal.Refused as exc:
+        print(f"REFUSED: {exc}")
+        return 2
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

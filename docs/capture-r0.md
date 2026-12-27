@@ -125,15 +125,39 @@ marked on the Arty's silkscreen: the top row is 1–6, and 5 and 6 are GND and
 | JA5 | — | **GND** | common ground |
 | JA6 | — | **VIN** | 3.3 V supply. The breakout accepts 3.3–5 V |
 
-Leave **MCK, DE, FIL, MU, FM** unconnected. Adafruit's pinout page states these
-defaults:
+**Control pins (a precondition of the audio path, not a footnote).** What to do
+with the breakout's control pads depends on which breakout is in use. The
+PCM5102A's control inputs have no internal pull-ups; "leave it unconnected" is
+true only where the board supplies them.
 
-- the PCM5102 generates its own main clock (MCK is optional);
-- de-emphasis "by default it is off";
-- the filter is normal until FIL is pulled high;
-- the outputs are unmuted until MU is pulled low;
-- the format is I2S until FM is pulled high. The design emits standard I2S: MSB
-  on the second BCK after the WSEL edge, WSEL low for left.
+| Breakout | MCK | XSMT / MU (mute) | FMT / FM (format) | FLT / FIL (filter) | DEMP / DE |
+|---|---|---|---|---|---|
+| **Adafruit 6250** (labels MCK, DE, FIL, MU, FM) | leave | leave: onboard pull resistors un-mute | leave: onboard default is I2S | leave | leave |
+| **Generic purple PCM5102** (header SCK BCK DIN LCK GND VIN; control pads or back solder jumpers labelled XSMT, FMT, FLT, DEMP) | leave | **tie to 3.3 V** (L = muted, H = un-muted) | **tie to GND** (L = I2S, H = left-justified) | tie to GND | tie to GND |
+
+On the purple board a floating XSMT reads low and **hard-mutes the DAC while
+every digital check passes**: programming `done 1`, link up, 48 kHz frame
+counter, LRCLK toggling, `drops 0, errs 0`, and
+`fpga/release/held_note_audible.py` decoding an I2S peak of 12,760 LSB, with
+no sound at all (#460; #408 for the hardware). Nothing on the FPGA side can
+detect it. If the purple board has its back solder jumpers closed to the right
+levels, that satisfies this step; check them, do not assume.
+
+**Do not start section 5 until you have written in the session file which
+breakout this is and the level each of XSMT, FMT, FLT and DEMP is held at
+(tied wire or solder jumper).** That is a manual attestation, because no
+bitstream drives or reads these pins: `arty_a7_sd_top` has no port for them,
+`fpga/boards/arty-a7-100-sd.xdc` (plus the shared XDC for DIN) assigns only
+G13, B11, D12, D3, D4 and A11, and the other JA positions are unconstrained.
+Giving the design control of XSMT would need a new output port, an XDC entry
+for a spare JA pin, a disposition for `build_arty_sd.py`'s output-port gate
+(timing class or explicit exception), and a rebuild. The design emits standard
+I2S (MSB on the second BCK after the WSEL edge, WSEL low for left), so FMT must
+be low.
+
+For the Adafruit board the other defaults are: the PCM5102 generates its own
+main clock (MCK is optional); de-emphasis is off; the filter is normal until
+FIL is pulled high.
 
 Nothing goes on Pmod JB. JB is the SPI controller header, and this procedure
 does not use it.
@@ -474,9 +498,9 @@ identity fields but still holds the dry-run render's audio. It is marked
 `synthetic`, so the production path refuses it. That is also the gate's
 defeating input, kept as a test that records it as BLIND: the identity is
 hashes in a JSON record, and nothing re-derives the audio from the bytes. Only
-a re-render closes that gap. A release moved 5 ms early fails there,
-and passes unnoticed against the dry-run references, which is what the binding
-buys. **NOT EVALUATED, and why:** no live-schedule reference has been rendered.
+a re-render closes that gap. A release moved 96 frames (2 ms) late fails
+there, and passes unnoticed against the dry-run references, which is what the
+binding buys. **NOT EVALUATED, and why:** no live-schedule reference has been rendered.
 Rendering one replays the live bytes through the UART RTL on the build box
 (`fpga/hold_timing.py rtl`). Until it exists, and until #208's physical
 acquisition, held-note release timing and shape on hardware are unverified.
@@ -566,6 +590,11 @@ Relaxing a tolerance to make a candidate pass is an operator decision
   in closed form (`tools/test_r0_capture.py`): fractional delay, band-limited
   interpolation, clock and gain recovery, f0 of a sine and of a band-limited
   saw, clipping runs, and noise RMS.
+- **The interpolation kernel is a table** (#1944). `interp` reads sinc x Kaiser
+  off a table instead of evaluating it for every tap of every sample; the tests
+  hold it to the formula over the whole fractional part, on a reference, and
+  through a whole session analysed both ways. The cost, before and after, is
+  recorded in `docs/t-physical-cost-2026-11-28.md`.
 - **Synthetic sessions.** These are built from the R0 reference through a known
   analog path: injected per-take delays, gain 0.30, +35 ppm clock, −100 dBFS
   noise and a 5 Hz AC-coupling high-pass.

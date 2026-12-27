@@ -23,7 +23,11 @@ import scipy
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "model"))
 sys.path.insert(0, str(ROOT / "tools"))
+import audio_measure as am
 import mono_m5a_score as m5a
+import refusal
+import repo_output_path
+from exit_contract import REFUSED
 import voice_fx as vf
 import fixed
 import filter_rate_chain as frc
@@ -58,6 +62,20 @@ def _error_magnitude(metric: dict) -> float:
     if metric["units"] == "cents":
         return abs(float(metric["error"]))
     return abs(float(metric["error"]))
+
+
+def _partial_error(value, where: str) -> float:
+    """|error| of one recorded harmonic partial, or REFUSED.
+
+    `float()` raises OverflowError for a JSON integer beyond float range,
+    TypeError for a null and ValueError for a string that is not a number.
+    Left uncaught, each was a traceback -- exit 1, FAIL -- for a record the
+    comparator should decline (#1680).
+    """
+    try:
+        return abs(float(value))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise m5a.Refused(f"{where} cannot be read as a float") from exc
 
 
 def _case_passes(row: dict) -> bool:
@@ -101,9 +119,10 @@ def _compare_incremental(baseline: dict, candidate: dict) -> dict:
         if not isinstance(bpart, dict) or not bpart or set(bpart) != set(cpart or {}):
             raise m5a.Refused("baseline/candidate partial evidence is incomplete or differs")
         for partial in sorted(bpart):
+            where = f"{identity[0]}/{identity[1]} harmonic partial {partial}"
             components[f"partial:{index}:{identity[0]}:{identity[1]}:{partial}"] = {
-                "baseline_error": abs(float(bpart[partial])),
-                "candidate_error": abs(float(cpart[partial])),
+                "baseline_error": _partial_error(bpart[partial], f"baseline {where}"),
+                "candidate_error": _partial_error(cpart[partial], f"candidate {where}"),
             }
 
     regressions, improvements = [], []
@@ -318,8 +337,21 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", default="build/scorecard/m5a-filter-rate-v1.json")
     args = parser.parse_args(argv)
-    report = run(ROOT / "build/scorecard/m5a-filter-rate-audio")
-    out = ROOT / args.out
+    out = repo_output_path.confine(args.out, ROOT)
+    if out is None:
+        print("measure_m5a_filter_oversample: REFUSED -- output must stay inside the repository")
+        return REFUSED
+    try:
+        report = run(ROOT / "build/scorecard/m5a-filter-rate-audio")
+    # `am.InsufficientEvidence` is the estimator's own refusal, listed BY CLASS
+    # beside the base (#1751, #1763, #1902): it subclasses AssertionError, so
+    # `except refusal.Refused` could not see it, and a stage window with no
+    # harmonic evidence left `run` as an exit-1 traceback at the `measure`
+    # call -- a refusal rendered as FAIL. Not AssertionError, not Exception:
+    # an unrelated fault stays an execution error.
+    except (refusal.Refused, am.InsufficientEvidence) as exc:
+        print(f"REFUSED: {exc}")
+        return REFUSED
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({"report": str(out.relative_to(ROOT)),

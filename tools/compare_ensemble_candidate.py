@@ -33,10 +33,7 @@ Exit status: 0 the comparison was made, 2 REFUSED (no comparison).
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
-import hashlib
 import json
-import math
 import pathlib
 import subprocess
 import sys
@@ -47,6 +44,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import run_case as rc
 import scorecard
 from score_ensemble_i2s import Refused
+import delta_report  # noqa: E402
 
 #: The three properties `docs/scorecard/cases.csv` requires of every Ensemble
 #: case, with the units and tolerance basis the frozen policy gives them. A
@@ -58,51 +56,33 @@ CONTRACT = {
 }
 ENSEMBLE_ENGINES = ("fixed-model", "integrated-rtl")
 
-
-def _case(case_id: str) -> dict:
-    case = next((c for c in rc.load_cases() if c["case_id"] == case_id), None)
-    if case is None:
-        raise Refused(f"{case_id} is not a case in docs/scorecard/cases.csv")
-    if case["family"] != "Ensemble":
-        raise Refused(f"{case_id} is a {case['family']} case, not an Ensemble case")
-    return case
+#: The sources a delta record's `provenance.source_sha256` identifies the
+#: comparison by (kept at module scope, as `compare_drum_i2s_candidate` does).
+SOURCES = ("tools/compare_ensemble_candidate.py", "tools/score_ensemble_i2s.py",
+           "tools/run_case.py", "tools/scorecard.py", "tools/delta_report.py")
 
 
-def _row(record: dict, label: str, *, require_rtl: bool) -> dict:
-    """One side of the comparison, with its preconditions asserted here."""
-    engine = record.get("engine")
-    if require_rtl and engine != "integrated-rtl":
-        raise Refused(f"{label} must be an integrated-rtl record, not {engine!r}")
-    if engine not in ENSEMBLE_ENGINES:
-        raise Refused(f"{label} names engine {engine!r}, which is not one this "
-                      f"comparison knows ({', '.join(ENSEMBLE_ENGINES)})")
-    case_id = record.get("case_id")
-    if not case_id:
-        raise Refused(f"{label} does not name its case")
-    metrics = record.get("metrics")
-    if not isinstance(metrics, dict) or set(metrics) != set(CONTRACT):
+def _row(record: dict, label: str, *, engines: tuple) -> dict:
+    """One side of the comparison: the board's verdict on it, which
+    `delta_report.evaluate_record` recomputes, and then this comparison's
+    own measurement contract."""
+    row = delta_report.evaluate_record(record, label, engines=engines, family="Ensemble",
+                                       refused=Refused)
+    engine, case_id, metrics = row["engine"], row["case_id"], row["metrics"]
+    if set(metrics) != set(CONTRACT):
         raise Refused(f"{label} does not contain exactly the three Ensemble properties")
     policy = record.get("tolerance_policy")
     if not isinstance(policy, dict):
         raise Refused(f"{label} omits its tolerance policy")
     for name, (units, limit, basis) in CONTRACT.items():
         metric = metrics[name]
-        if not isinstance(metric, dict) or metric.get("valid") is not True:
-            raise Refused(f"{label} property {name} is invalid: no distance to compare")
-        try:
-            error = float(metric["error"])
-            tolerance = float(metric["tolerance"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise Refused(f"{label} property {name} lacks a numeric error or tolerance") from exc
-        if not math.isfinite(error) or not math.isfinite(tolerance):
-            raise Refused(f"{label} property {name} has a non-finite measurement")
+        tolerance = delta_report.require_json_number(
+            metric["tolerance"], f"{label} property {name} tolerance", refused=Refused)
         if metric.get("units") != units or tolerance != limit \
                 or metric.get("tolerance_basis") != basis:
             raise Refused(f"{label} property {name} uses a different measurement contract")
         if policy.get(basis) != rc.TOLERANCE_POLICY[basis]:
             raise Refused(f"{label} tolerance policy for {basis} is not the frozen contract")
-    if not isinstance(record.get("provenance"), dict) or not record["provenance"].get("inputs"):
-        raise Refused(f"{label} carries no provenance inputs: it cannot be re-derived")
     if engine == "integrated-rtl":
         diagnostics = record.get("diagnostics") or {}
         decoded = diagnostics.get("decoded_i2s_sha256")
@@ -111,9 +91,7 @@ def _row(record: dict, label: str, *, require_rtl: bool) -> dict:
         per_stop = diagnostics.get("per_stop_event_timing")
         if not isinstance(per_stop, dict) or not per_stop:
             raise Refused(f"{label} is integrated-rtl but names no per-stop event timing")
-    verdict = scorecard.evaluate(_case(case_id), record)
-    if verdict["state"] not in (scorecard.PASS, scorecard.FAIL):
-        raise Refused(f"{label} has no valid board verdict: {verdict['why']}")
+    verdict = row["verdict"]
     return {"engine": engine, "case_id": case_id, "metrics": metrics,
             "state": verdict["state"], "worst": verdict["worst"],
             "source_commit": record.get("source_commit"),
@@ -123,8 +101,8 @@ def _row(record: dict, label: str, *, require_rtl: bool) -> dict:
 
 def compare_records(baseline: dict, candidate: dict) -> dict:
     """The candidate must be integrated-rtl; the baseline may be either engine."""
-    candidate_row = _row(candidate, "candidate", require_rtl=True)
-    baseline_row = _row(baseline, "baseline", require_rtl=False)
+    candidate_row = _row(candidate, "candidate", engines=("integrated-rtl",))
+    baseline_row = _row(baseline, "baseline", engines=ENSEMBLE_ENGINES)
     if baseline_row["case_id"] != candidate_row["case_id"]:
         raise Refused("baseline and candidate are different cases")
     mode = ("cross-engine" if baseline_row["engine"] != candidate_row["engine"]
@@ -191,21 +169,8 @@ def compare_files(baseline_path: pathlib.Path, candidate_path: pathlib.Path) -> 
     except (OSError, json.JSONDecodeError) as exc:
         raise Refused(f"cannot load an Ensemble score record: {exc}") from exc
     report = compare_records(baseline, candidate)
-    sources = ("tools/compare_ensemble_candidate.py", "tools/score_ensemble_i2s.py",
-               "tools/run_case.py", "tools/scorecard.py")
-    commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT,
-                            check=True, capture_output=True, text=True).stdout.strip()
-    dirty = bool(subprocess.run(["git", "status", "--porcelain"], cwd=ROOT,
-                                check=True, capture_output=True, text=True).stdout.strip())
-    report["provenance"] = {
-        "source_commit": commit, "source_dirty": dirty,
-        "input_sha256": {
-            "baseline_record": hashlib.sha256(baseline_path.read_bytes()).hexdigest(),
-            "candidate_record": hashlib.sha256(candidate_path.read_bytes()).hexdigest()},
-        "source_sha256": {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
-                          for name in sources},
-        "run_at_utc": datetime.now(timezone.utc).isoformat(),
-    }
+    report["provenance"] = delta_report.comparison_provenance(
+        baseline_path, candidate_path, SOURCES, root=ROOT)
     return report
 
 
@@ -216,25 +181,16 @@ def main(argv=None) -> int:
     ap.add_argument("candidate", help="the integrated-rtl record under consideration")
     ap.add_argument("--out", default="build/scorecard/ensemble-integrated-delta.json")
     a = ap.parse_args(argv)
-    baseline = pathlib.Path(a.baseline)
-    candidate = pathlib.Path(a.candidate)
-    if not baseline.is_absolute():
-        baseline = ROOT / baseline
-    if not candidate.is_absolute():
-        candidate = ROOT / candidate
+    baseline = delta_report.repo_path(a.baseline, root=ROOT)
+    candidate = delta_report.repo_path(a.candidate, root=ROOT)
     try:
         report = compare_files(baseline, candidate)
     except (OSError, ValueError, Refused, subprocess.CalledProcessError) as exc:
         print(f"compare_ensemble_candidate: REFUSED -- {exc}")
         return 2
-    out = pathlib.Path(a.out)
-    if not out.is_absolute():
-        out = ROOT / out
-    if not out.resolve().is_relative_to(ROOT):
-        print("compare_ensemble_candidate: REFUSED -- output must remain inside the repository")
+    out = delta_report.write_report(report, a.out, "compare_ensemble_candidate", root=ROOT)
+    if out is None:
         return 2
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(report, indent=2) + "\n")
     comparison = report["comparison"]
     print(json.dumps({"report": str(out.relative_to(ROOT)),
                       "comparison_mode": report["comparison_mode"],

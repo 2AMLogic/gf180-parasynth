@@ -37,6 +37,8 @@ import numpy as np
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "model"))
 sys.path.insert(0, os.path.join(ROOT, "audition"))
+import audio_measure as am
+import refusal
 
 RESULTS = os.path.join(ROOT, "docs", "reference-voice-results.json")
 KMAX = 12
@@ -57,7 +59,7 @@ STALE_OURS_DB = 0.15      # recorded 'ours' vs ours re-rendered now
 RULE = dict(held_out_gain=0.25, jnd_db=1.0, pole_spread=0.1)
 
 
-class Refused(Exception):
+class Refused(refusal.Refused, Exception):
     pass
 
 
@@ -91,19 +93,32 @@ def quantisation_error_db(p, k, f0):
     return stage_db(pq, k, f0) - stage_db(p, k, f0)
 
 
+def _saw_by_note(rows, device):
+    """The saw rows of one device, keyed by note. A note held in two of those
+    rows REFUSES (#2222): the probe reads a pitch's row by note, so of two only
+    the later would be compared -- and the pitch count `load_reference` gates
+    on would move with it, silently. The refusal names the note and its count."""
+    sel = [r for r in rows if r["device"] == device and r["wave"] == "saw"]
+    by = {}
+    for r in sel:
+        if r["note"] in by:
+            n = sum(1 for other in sel if other["note"] == r["note"])
+            raise Refused(f"the reference results hold note {r['note']!r} in {n} {device} saw "
+                          "rows, and the probe reads a pitch's row by note: only the later "
+                          "would be compared")
+        by[r["note"]] = r
+    return by
+
+
 def load_reference(path=RESULTS):
     if not os.path.exists(path):
         raise Refused(f"{path} missing: no reference evidence to compare against")
     rows = json.load(open(path))["osc"]
-    mini = {r["note"]: r for r in rows if r["device"] == "miniv3" and r["wave"] == "saw"}
-    ours = {r["note"]: r for r in rows if r["device"] == "ours" and r["wave"] == "saw"}
+    mini = _saw_by_note(rows, "miniv3")
+    ours = _saw_by_note(rows, "ours")
     if len(mini) < 5 or len(ours) < 5:
         raise Refused("fewer than 5 pitches of Mini V3 / ours saw in the record")
     return mini, ours
-
-
-def hvec(row):
-    return {k: row.get(f"h{k}") for k in range(2, KMAX + 1)}
 
 
 def not_a_saw(row):
@@ -281,7 +296,14 @@ def main(argv=None):
         mini, ours = load_reference()
         rows, excluded = build_residuals(mini, ours)
         v = verdict(rows)
-    except Refused as e:
+    # The estimator's own refusal is listed BY CLASS beside `Refused` (#1751,
+    # #1763): `InsufficientEvidence` subclasses AssertionError, so the
+    # base-class clause cannot see it, and a silent oscillator render left
+    # `ours_rerender` as an exit-1 traceback -- a refusal rendered as FAIL.
+    # Not AssertionError, not Exception: an unrelated fault stays an
+    # execution error. The control's own `except Refused` above stays narrow,
+    # so a dead oscillator cannot pass `stale_ours_refused` for it.
+    except (Refused, am.InsufficientEvidence) as e:
         print(f"REFUSED: {e}")
         return 2
     print(report(rows, excluded, v))

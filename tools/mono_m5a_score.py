@@ -2,24 +2,30 @@
 
 The Mini V3 recording is a software-synth reference, not a physical Model D.
 This module refuses if the frozen audio or its manifest has changed.
+
+The model WAV is the record's artefact (`audio`) and an input to no metric.
+`keep_audio=False` writes none -- creating no file and overwriting none -- and
+`audio` says so; until #1430 the WAV was written whatever the caller meant by
+`--no-audio`.
 """
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import pathlib
 import sys
+from typing import NamedTuple
 
 import numpy as np
-from scipy.io import wavfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "model"))
 sys.path.insert(0, str(ROOT / "tools"))
 import audio_measure as am
 import voice_fx as vf
-from measure_mono_m5a_reference import envelope_timing
+import refusal
 
 SR = 48_000
 ANALYSIS_VERSION = "m5a-score-v3"
@@ -80,7 +86,7 @@ TOLERANCES = {
 }
 
 
-class Refused(RuntimeError):
+class Refused(refusal.Refused, RuntimeError):
     pass
 
 
@@ -92,10 +98,11 @@ def engine_configuration(name="selected"):
         raise Refused(f"unsupported Mono engine configuration {name!r}") from exc
 
 
-def _voice_for_engine(profile):
+def _voice_for_engine(profile, *, blep: bool = True):
     ladder_cfg = {**vf.LADDER_CFG,
                   "oversample": profile["ladder_coefficient_oversample"]}
     return vf.VoiceFx(
+        blep=blep,
         oversample_2x=profile["oscillator_oversample_2x"],
         ladder_cfg=ladder_cfg,
         rate_converted_ladder=profile["filter_rate_converted"],
@@ -141,12 +148,61 @@ def _excess_alias_db(model_db: float, reference_db: float) -> float:
     return max(0.0, float(model_db) - float(reference_db))
 
 
+class HarmonicSummary(NamedTuple):
+    errors: dict
+    statuses: dict
+    max_abs_error: float
+
+
+def harmonic_summary(model, reference, f0_model, f0_reference, sr, *, context=""):
+    """Compare partials h2..h12 of `model` against `reference`, or refuse.
+
+    Fewer than two comparable partials below Nyquist is not a shape: it is
+    refused rather than reported as a one-number maximum or dropped by an
+    empty `max()` (#1570). Each partial's signed error is rounded to 4 dp for
+    the record; the maximum absolute error is not, because the scorecard
+    metric rounds it again to 5 dp.
+    """
+    comparisons = {f"h{k}": _harmonic_error(model, reference, k)
+                   for k in range(2, 13)
+                   if k * max(f0_model, f0_reference) < sr / 2}
+    measured = [abs(error) for error, _status in comparisons.values() if error is not None]
+    if len(measured) < 2:
+        raise Refused(f"{context} has fewer than two comparable partials" if context
+                      else "fewer than two comparable partials")
+    return HarmonicSummary(
+        {key: (round(float(value), 4) if value is not None else None)
+         for key, (value, _status) in comparisons.items()},
+        {key: status for key, (_value, status) in comparisons.items()},
+        max(measured))
+
+
+def _harmonic_signature(x, f0: float, *, context: str) -> dict:
+    """`am.harmonic_signature(x, SR, f0=f0, kmax=12)` with the estimator's own
+    refusal made this module's.
+
+    `audio_measure.InsufficientEvidence` subclasses AssertionError, not
+    `refusal.Refused`, so un-translated it leaves `measure` as a traceback in
+    every caller: on a window of fewer than 12 periods, which `refine_f0`
+    passes, and on a stage that holds no signal, which `_stage_diagnostics`
+    does not check. Only that class is translated (with `NonFiniteAudio`,
+    its subclass); a plain AssertionError is an execution error and still
+    propagates (#1972)."""
+    try:
+        return am.harmonic_signature(x, SR, f0=f0, kmax=12)
+    except am.InsufficientEvidence as exc:
+        raise Refused(f"{context} harmonic_signature refused: {exc}") from exc
+
+
 def _load_i2s_candidate(path, required_samples: int):
     """Load only a complete mono signed-int16 I2S phrase at the target rate."""
+    from scipy.io import wavfile
+
     candidate_path = pathlib.Path(path)
     try:
-        digest = hashlib.sha256(candidate_path.read_bytes()).hexdigest()
-        sr, candidate = wavfile.read(candidate_path)
+        candidate_bytes = candidate_path.read_bytes()
+        digest = hashlib.sha256(candidate_bytes).hexdigest()
+        sr, candidate = wavfile.read(io.BytesIO(candidate_bytes))
     except OSError as exc:
         raise Refused(f"decoded I2S WAV is unavailable: {exc}") from exc
     if sr != SR or candidate.dtype != np.int16 or candidate.ndim != 1:
@@ -177,7 +233,7 @@ def _stage_diagnostics(trace, output, start: int, stop: int, f0: float) -> dict:
     result = {}
     for name, samples in inputs.items():
         x = samples[start:stop]
-        signature = am.harmonic_signature(x, SR, f0=f0, kmax=12)
+        signature = _harmonic_signature(x, f0, context=f"{name} stage")
         alias = am.foldback_alias_db(x, f0, SR)
         if not alias.ok:
             raise Refused(f"{name} stage foldback estimator refused: {alias.reason}")
@@ -229,10 +285,81 @@ def _model_note(note: float, injection: str = "") -> float:
     return shifted
 
 
+class FrozenReference(NamedTuple):
+    manifest: dict
+    pcm: np.ndarray
+    audio_path: pathlib.Path
+    audio_sha256: str
+    manifest_path: pathlib.Path
+    manifest_sha256: str
+
+
+def load_reference(case_id="M5A", *, manifest_path=None,
+                   reference_override=None) -> FrozenReference:
+    """Bind a frozen Mini V3 record, or refuse before any sample is compared.
+
+    The one loader for the M5A/M5B scorer and for every sibling M5A tool
+    (#1570): the case id, the suite (#1050), the audio hash, the 48 kHz mono
+    float32 format, the sample count and finiteness (#133, #134) each fire
+    here, in that order. `scipy` and `reference_suites` are imported inside so
+    the player paths that import this module still run without them (#1268).
+    A malformed manifest (bad JSON, a missing key) is an execution error, not
+    a missing precondition, and is deliberately not swallowed. A manifest file
+    that is absent or cannot be read IS a missing precondition, and is refused
+    (#1939).
+    """
+    if case_id not in MANIFESTS:
+        raise Refused(f"unsupported Mono scorecard case {case_id!r}")
+    if manifest_path is None:
+        manifest_path = MANIFESTS[case_id]
+        if case_id == "M5A" and MANIFEST != ROOT / "docs/scorecard/mono-m5a-miniv3/manifest.json":
+            # Preserve the test/CLI override used to exercise corrupt M5A references.
+            manifest_path = MANIFEST
+    manifest_path = pathlib.Path(manifest_path)
+    # One read: the parsed manifest and its reported digest are the same bytes
+    # (a file replaced between two reads must not pair content with a digest).
+    try:
+        manifest_bytes = manifest_path.read_bytes()
+    except OSError as exc:
+        raise Refused(
+            f"cannot read the frozen {case_id} manifest {manifest_path}: {exc}") from exc
+    manifest = json.loads(manifest_bytes)
+    manifest_digest = hashlib.sha256(manifest_bytes).hexdigest()
+    if manifest.get("case_id") != case_id:
+        raise Refused(f"frozen manifest identifies as {manifest.get('case_id')!r}, expected {case_id}")
+    import reference_suites
+    try:
+        reference_suites.require_suite(manifest, reference_suites.SUITE_V3_FROZEN)
+    except reference_suites.Refused as exc:
+        raise Refused(str(exc)) from exc
+    audio_meta = manifest["audio"]
+    ref_path = reference_override or (manifest_path.parent / audio_meta["file"])
+    try:
+        audio_bytes = ref_path.read_bytes()
+    except OSError as exc:
+        raise Refused(f"cannot read frozen {case_id} audio {ref_path.name}: {exc}") from exc
+    digest = hashlib.sha256(audio_bytes).hexdigest()
+    if digest != audio_meta["sha256"]:
+        raise Refused(f"frozen {case_id} Mini V3 audio hash mismatch")
+    from scipy.io import wavfile
+
+    sr, ref_pcm = wavfile.read(io.BytesIO(audio_bytes))
+    if sr != SR or ref_pcm.dtype != np.float32 or ref_pcm.ndim != 1:
+        raise Refused(f"{case_id} reference WAV is not mono float32 at 48 kHz")
+    ref_pcm = ref_pcm.astype(np.float64)
+    if len(ref_pcm) != audio_meta["samples"] or not np.isfinite(ref_pcm).all():
+        raise Refused("reference sample count or finite-sample precondition failed")
+    return FrozenReference(manifest, ref_pcm, ref_path, digest, manifest_path, manifest_digest)
+
+
 def measure(*, pulse_shape=M5A_PULSE_WAVE, voice_factory=None,
             model_label=None, engine="selected", output_path=None,
             candidate_wav=None, saw_cutoff_override=None,
-            saw_volume_correction_db=None, case_id="M5A", inject=""):
+            saw_volume_correction_db=None, case_id="M5A", inject="",
+            keep_audio=True):
+    from scipy.io import wavfile
+    from measure_mono_m5a_reference import envelope_timing
+
     if case_id not in MANIFESTS:
         raise Refused(f"unsupported Mono scorecard case {case_id!r}")
     engine_profile = engine_configuration(engine)
@@ -250,28 +377,10 @@ def measure(*, pulse_shape=M5A_PULSE_WAVE, voice_factory=None,
         reference_override = None
     if inject and inject not in MODEL_NOTE_MUTATIONS and inject != "REF_MISSING":
         raise Refused(f"unsupported Mono model injection {inject!r}")
-    manifest_path = MANIFESTS[case_id]
-    if case_id == "M5A" and MANIFEST != ROOT / "docs/scorecard/mono-m5a-miniv3/manifest.json":
-        # Preserve the test/CLI override used to exercise corrupt M5A references.
-        manifest_path = MANIFEST
-    manifest = json.loads(manifest_path.read_text())
-    manifest_digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
-    if manifest.get("case_id") != case_id:
-        raise Refused(f"frozen manifest identifies as {manifest.get('case_id')!r}, expected {case_id}")
-    audio_meta = manifest["audio"]
-    ref_path = reference_override or (manifest_path.parent / audio_meta["file"])
-    try:
-        digest = hashlib.sha256(ref_path.read_bytes()).hexdigest()
-    except OSError as exc:
-        raise Refused(f"cannot read frozen {case_id} audio {ref_path.name}: {exc}") from exc
-    if digest != audio_meta["sha256"]:
-        raise Refused(f"frozen {case_id} Mini V3 audio hash mismatch")
-    sr, ref_pcm = wavfile.read(ref_path)
-    if sr != SR or ref_pcm.dtype != np.float32 or ref_pcm.ndim != 1:
-        raise Refused(f"{case_id} reference WAV is not mono float32 at 48 kHz")
-    ref_pcm = ref_pcm.astype(np.float64)
-    if len(ref_pcm) != audio_meta["samples"] or not np.isfinite(ref_pcm).all():
-        raise Refused("reference sample count or finite-sample precondition failed")
+    reference = load_reference(case_id, reference_override=reference_override)
+    manifest, ref_pcm = reference.manifest, reference.pcm
+    manifest_digest = reference.manifest_sha256
+    digest = reference.audio_sha256
 
     candidate_pcm = None
     candidate_sha256 = None
@@ -375,22 +484,15 @@ def measure(*, pulse_shape=M5A_PULSE_WAVE, voice_factory=None,
             model_cents = _cents_error(eo.value, f0)
             reference_cents = _cents_error(er.value, f0)
             observed["Pitch"].append((model_cents - reference_cents, 0.0))
-            so = am.harmonic_signature(xo, SR, f0=eo.value, kmax=12)
-            sr_ = am.harmonic_signature(xr, SR, f0=er.value, kmax=12)
-            harmonic_results = {f"h{k}": _harmonic_error(so, sr_, k)
-                                for k in range(2, 13)
-                                if k * max(eo.value, er.value) < SR / 2}
-            diffs = [error for error, _status in harmonic_results.values()
-                     if error is not None]
-            if len(diffs) < 2:
-                raise Refused(f"{wave} MIDI {note} has fewer than two comparable partials")
-            harmonic_diffs = {key: round(float(error), 4)
-                              for key, (error, _status) in harmonic_results.items()
-                              if error is not None}
-            harmonic_status = {key: status for key, (_error, status)
-                               in harmonic_results.items()}
+            so = _harmonic_signature(xo, eo.value, context=f"{wave} MIDI {note} model")
+            sr_ = _harmonic_signature(xr, er.value, context=f"{wave} MIDI {note} reference")
+            harmonic = harmonic_summary(so, sr_, eo.value, er.value, SR,
+                                        context=f"{wave} MIDI {note}")
+            harmonic_diffs = {key: value for key, value in harmonic.errors.items()
+                              if value is not None}
+            harmonic_status = harmonic.statuses
             # Store maximum absolute partial error as the case value/reference pair.
-            observed["Harmonic shape"].append((max(abs(x) for x in diffs), 0.0))
+            observed["Harmonic shape"].append((harmonic.max_abs_error, 0.0))
             fo, fr = am.foldback_alias_db(xo, eo.value, SR), am.foldback_alias_db(xr, er.value, SR)
             if not fo.ok or not fr.ok:
                 raise Refused(f"{wave} MIDI {note} foldback estimator refused")
@@ -450,16 +552,27 @@ def measure(*, pulse_shape=M5A_PULSE_WAVE, voice_factory=None,
                                 ("cents" if name == "Pitch" else
                                  ("ms" if "Envelope" in name else "%")), limit, basis)
 
-    combined = np.concatenate([part for i, part in enumerate(model_parts)
-                               if i == 0] + [np.zeros(silence)] + model_parts[1:])
-    out = ROOT / f"build/scorecard/{case_id}-model.wav" if output_path is None else pathlib.Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    pcm_out = np.clip(combined * 32768.0, -32768, 32767).astype("<i2")
-    wavfile.write(out, SR, pcm_out)
-    try:
-        audio_path = str(out.relative_to(ROOT))
-    except ValueError:
-        audio_path = str(out)
+    if candidate_pcm is not None:
+        combined = candidate_pcm
+    else:
+        combined = np.concatenate([part for i, part in enumerate(model_parts)
+                                   if i == 0] + [np.zeros(silence)] + model_parts[1:])
+    # The WAV is the record's artefact and an input to nothing above it: with
+    # `keep_audio` off (`--no-audio`) none is written, and the record says so.
+    audio_path = "not written (--no-audio)"
+    if keep_audio:
+        out = (ROOT / f"build/scorecard/{case_id}-model.wav"
+               if output_path is None else pathlib.Path(output_path))
+        pcm_out = np.clip(combined * 32768.0, -32768, 32767).astype("<i2")
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            wavfile.write(out, SR, pcm_out)
+        except OSError as exc:
+            raise Refused(f"cannot write the {case_id} model WAV {out}: {exc}") from exc
+        try:
+            audio_path = str(out.relative_to(ROOT))
+        except ValueError:
+            audio_path = str(out)
     return {"analysis_version": ANALYSIS_VERSIONS[case_id],
             "metrics": metrics, "audio": audio_path,
             "model_configuration": {

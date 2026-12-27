@@ -26,6 +26,7 @@ documented here.
 
 - [What a lease record is](#what-a-lease-record-is)
 - [Who writes one (every claim path — #6320, #8193, #9453)](#who-writes-one-every-claim-path--6320-8193-9453)
+- [Builder leases on a Gitea checkout (#14941)](#builder-leases-on-a-gitea-checkout-14941)
 - [When it is written](#when-it-is-written)
 - [What this phase explicitly does not do](#what-this-phase-explicitly-does-not-do)
 - [Renewer ownership, completion and request budget (Issue #10229)](#renewer-ownership-completion-and-request-budget-issue-10229)
@@ -35,6 +36,8 @@ documented here.
 - [Yield/renewal/fence coordination gap, closed (Issue #6485)](#yieldrenewalfence-coordination-gap-closed-issue-6485)
 - [Publish-side yield-exclusion (Loom #7639; kicad-tools #5331)](#publish-side-yield-exclusion-loom-7639-kicad-tools-5331)
 - [Reclaim instrumentation: absent vs. stale (#6320)](#reclaim-instrumentation-absent-vs-stale-6320)
+- [PR-phase leases (#9401)](#pr-phase-leases-9401)
+- [Dead-record pruning keeps comment volume bounded (#13245)](#dead-record-pruning-keeps-comment-volume-bounded-13245)
 <!-- toc:end -->
 
 ## What a lease record is
@@ -43,7 +46,7 @@ A lease record is an ordinary issue (or PR) **comment**, posted on the
 number a dispatch just claimed, at the moment `loom-daemon`'s dispatch path
 successfully flips that issue's label from `loom:issue` to `loom:building`.
 It follows the same HTML-comment-marker idiom already used elsewhere in this
-repo — `<!-- loom:standdown claim=… -->` (peer-claim standdown),
+repo — `<!-- loom:standdown claim=… -->` (standdown),
 `<!-- champion:hold-state head=… -->` (Champion's merge-risk hold) — so it
 is grep/dedup-detectable the same way those markers are, without needing a
 dedicated forge field.
@@ -65,8 +68,11 @@ The comment body's literal **first line** is the marker:
   `opaque_host_id(host_identity())` — `host-` followed by the first 8
   lowercase hex chars of `sha256("loom-lease-host-id-v1:" + host_identity())`
   — instead of the raw `sweep_registry::host_identity()` value
-  (`LOOM_HOST_ID` env > `$HOSTNAME` > the `hostname` binary >
-  `unknown-host`).
+  (`LOOM_LEASE_HOST_ID` env > `LOOM_HOST_ID` env > `$HOSTNAME` > the
+  `hostname` binary > `unknown-host`; `LOOM_LEASE_HOST_ID` is what a
+  dispatcher exports to a session it spawns, so a session in a container
+  with its own hostname still resolves its dispatcher's lease host, and
+  `sweep-lease-*.sh` read it first too).
   - **This id is still directly `==`-comparable** across every reader in
     this subsystem — [claim-then-verify-order](#phase-2-dispatch-time-half-claim-then-verify-order-6287)
     (`resolve_lease_order`) and sweep-side [fencing](#phase-3-issue-6309-has-now-shipped-sweep-side-fencing-before-pushpr-open)
@@ -76,7 +82,7 @@ The comment body's literal **first line** is the marker:
     derives the exact same value from the exact same salt, so "recognize my
     own claim" keeps working unchanged.
   - **It is NOT directly comparable** to the raw host identity used by
-    peer-claim advertisements (#4028) or cross-host collision-detection log
+    the safehouse completion ad or cross-host collision-detection log
     lines (#4085) — those are internal channels (the safehouse room, this
     daemon's own log file), not a public forge comment, so they are
     unaffected by #6322 and remain raw.
@@ -112,8 +118,8 @@ This is the load-bearing design decision, so it is worth stating plainly:
 `updated_at` timestamp — never from a timestamp written into the marker or
 prose text.**
 
-This differs deliberately from `peer_claims.rs`'s existing TTL approach,
-which timestamps a claim at local receipt and corrects for clock skew
+This differs deliberately from the TTL approach of the retired safehouse
+peer-claim channel (#13945), which timestamped a claim at local receipt and corrects for clock skew
 between hosts because there is no shared clock in that channel. A forge
 comment does not have that problem: every host reads the *same* `updated_at`
 value, assigned by the forge server itself, for the same comment. Using it
@@ -160,8 +166,8 @@ cannot tell them apart, and must not try to.
 | Writer | When | Code |
 |---|---|---|
 | **Daemon dispatch** (#6179) | Immediately after a confirmed `flip_label_to_building` | `SweepRegistry::write_lease_comment` (`loom-daemon/src/sweep_registry/guards.rs`) |
-| **In-session sweep** (#6320) | Per-issue pre-flight Step 1b, for every candidate the daemon did *not* claim (operator `/loom:sweep`, `--no-daemon`, GH Actions cron) | `defaults/scripts/sweep-lease-publish.sh publish` |
-| **In-session builder** (#8193) | Inside `worktree.sh`, which every builder runs immediately after claiming — so it covers a `/loom:builder` run with no sweep orchestrator above it | `loom-daemon lease ensure <N>` (`loom-daemon/src/cli/lease_ensure.rs`), which calls the same `sweep-lease-publish.sh` |
+| **In-session sweep** (#6320) | Per-issue pre-flight Step 1b, for every candidate the daemon did *not* claim (operator `/loom:sweep`, `--no-daemon`, GH Actions cron) | `defaults/scripts/sweep-lease-publish.sh publish` — an `exec` stub over `loom-daemon lease publish` wherever the selected binary serves it, the shell publisher elsewhere (#17628) |
+| **In-session builder** (#8193) | Inside `worktree.sh`, which every builder runs immediately after claiming — so it covers a `/loom:builder` run with no sweep orchestrator above it | `loom-daemon lease ensure <N>` (`loom-daemon/src/cli/lease_ensure.rs`), which calls the same `sweep-lease-publish.sh`, or the native `lease publish` itself where that script is not installed (#17628) |
 | **Direct hand-claim** (#9453) | A manual claim lane that does NOT go through `worktree.sh` (e.g. Superset-managed worktrees + pi subagents claiming via `gh issue edit` per CLAUDE.md manual mode) — it MUST call the same `lease ensure <N> --watch-pid …` itself, right after the label flip (CLAUDE.md Builder step 2) | the same `loom-daemon lease ensure <N>` |
 
 **Why the third writer exists.** The second one closes the hole for a sweep,
@@ -192,6 +198,51 @@ pid — exactly what `--watch-pid` wants
 (`${LOOM_AGENT_SESSION_PID:-${CLAUDE_PID:-$PPID}}`). Presence (non-empty) of
 any one marker admits the publish; `--force` semantics are unchanged, and a
 blank marker still refuses.
+
+**Who exports it in a native launch (#15455).** `loom-daemon spawn-worker`
+sets `LOOM_AGENT_SESSION_PID` for every native harness to the launch pid — the
+same value it already exported as `LOOM_NATIVE_WORKER_PID` — overwriting
+anything a caller inherited. That pid owns the session for the launch's whole
+lifetime: on the Unix `exec` path it is the harness's own pid, and under an
+egress proxy it is the launcher supervising the harness. A tool shell's
+`${LOOM_AGENT_SESSION_PID:-${CLAUDE_PID:-$PPID}}` therefore resolves to the
+session's owner, never to the tool's own short-lived parent, so a self-claim's
+renewer outlives the tool call that published the lease instead of dying on
+its first wake and letting the lease age out.
+
+**Call-site parity and observable outcome (#10570).** `worktree.sh`'s
+`_wt_lease_claim` uses the same `${LOOM_AGENT_SESSION_PID:-${CLAUDE_PID:-$PPID}}`
+chain as the CLAUDE.md recipe; it previously omitted `LOOM_AGENT_SESSION_PID`
+(falling to `$PPID`, a short-lived tool shell, so renewal self-terminated and
+the lease aged out) and sent stderr to `/dev/null`, hiding the one-line
+`lease ensure: ...` outcome. Exit 0 never certifies publication; read that line
+(`Renewing` = published and renewed; anything else = no fresh lease, so another
+host's orphan recovery may reclaim the claim after its grace period).
+
+**A declined publish is retried, not final (#10570).** The #10161 incident
+(2026-10-06) was not the pid chain: the attended claim at 12:24:24Z landed while
+a *released* fleet sweep's lease (last renewed 12:14:54Z, claim dropped
+12:19:28Z) was still inside the 15-minute TTL. Publish exited 4 ("a peer holds
+a fresh lease"), `lease ensure` stopped there, and no attended lease ever
+appeared; when the leftover aged out, another host's recovery correctly found
+only a stale lease and reclaimed at 12:35:51Z. Now an exit 4 or 2 spawns one
+detached **deferred publisher** per issue per checkout. It wakes every 60 s
+to retry the same publish (same trusted format and peer rules, so a live peer
+is never superseded), slowing to 300 s once the peer has outlived the TTL.
+Before an eligible retry, it checks for an open PR linked to the issue in the
+repository where it would publish. If it finds one, it logs the PR number and
+stops. If the probe cannot determine whether such a PR exists, it skips that
+wake without attempting a publish or starting a renewer. The publisher also
+stops when an attempt settles, the watched session ends, or the original age
+cap is reached. A renewer started after publication gets only the time
+remaining under that cap. Repeated indeterminate probes can exhaust the cap
+before any deferred publish attempt. Every outcome is appended to
+`.loom/logs/lease-ensure/issue-<N>.log`. An attended lease's sweep id is stable
+per watched session
+(`sweep-insession-s<pid>-<start-time>`), so a second `lease ensure` from the
+same session re-attaches to its own lease. Without that, the session's first
+lease would read as a live peer and block the second call. An in-session
+sweep's `LOOM_SWEEP_RUN_ID` still wins.
 
 **Why the second writer exists.** `/loom:sweep`'s in-session path dispatches
 its Builder through the Task tool, one level deep, deliberately (the skill's
@@ -240,6 +291,42 @@ Renewal is shared: both writers' records are kept fresh by
 "newest wins" — otherwise a peer's later lease comment would be the one it
 kept alive while its own expired.
 
+## Builder leases on a Gitea checkout (#14941)
+
+On Gitea, the publish and renewal helpers use the Gitea API and apply the same
+record format, expiry, peer, yield and trust rules.
+
+- **Publish** (`sweep-lease-publish.sh`) lists the issue's comments through
+  `gitea_api` (`forge-helpers.sh`; Gitea's paths are the GitHub-shaped
+  `repos/{o}/{r}/issues/{n}/comments`) and posts the one comment through the
+  shared `loom-daemon forge comment` writer (#14940), which vets the write and
+  carries the approved connection. Exit codes are unchanged: `4` for a fresh peer
+  or a yielded identity, `2` when the POST is denied or fails.
+- **Renew** (`sweep-lease-renew.sh`) lists, reads the issue state and `PATCH`es
+  `repos/{o}/{r}/issues/comments/{id}` the same way. A non-2xx PATCH is a failed
+  renewal (exit 1). Gitea's comment list has no `per_page`/`since` window, so a
+  Gitea renewer always reads the full listing instead of the cached-lease window.
+- **Trust.** Gitea reports no `author_association`, so a record counts only when
+  its author is the identity this host's Gitea credential acts as
+  (`GET /user`, passed to `forge trusted-comments --self-login`), or is listed in
+  `forge.trustedCommenters` / the fleet admin roster. A fleet whose hosts use
+  *different* Gitea accounts must list the others in `forge.trustedCommenters`,
+  or each host will read a peer's lease as prose.
+- **Not covered here:** `sweep-lease-fence.sh`, the daemon's own reclamation and
+  dispatch-time readers, and PR-phase leases still read through `gh` (#14938,
+  #14939).
+
+For a dispatched Gitea Builder, `lease ensure --require-ownership` returns
+`OWNED` when `LOOM_SWEEP_LEASE_RENEW_DISPATCHED` names the requested issue.
+The native lease reader uses `gh` and skips Gitea, so the marker still admits
+the Builder if its lease has expired and another sweep has claimed the issue.
+An attended Builder checks trusted lease comments through the Gitea API and
+refuses admission if it cannot read them or authenticate the caller. The
+pre-allocation check in `worktree.sh` uses the same ownership result for each
+caller. To verify dispatched ownership on Gitea, the native reader would need
+to read trusted Gitea lease comments and check the live lease against the
+dispatching host and `LOOM_SWEEP_ID`. [#15437](https://github.com/2AMLogic/loom/issues/15437)
+
 ## When it is written
 
 `loom-daemon`'s `SweepRegistry::dispatch_inner` (in
@@ -287,12 +374,31 @@ future reclamation decision's evidence, not the claim's own validity.
   `lease renewer check`: `closed`, a release or a newer owner ends the loop
   even while the interactive parent lives; an unreadable state skips that
   cycle's PATCH and keeps the loop. `release <issue>` ends that key's loop
-  explicitly (idempotent). A daemon predating the verb renews as before. A
-  remote authenticated release marker is not defined.
-- **Budget.** Steady state is three requests per cycle (state read, one
-  non-paginated `?since=` window, one PATCH): 36/h per held lease at the
-  default 300 s, up from 24/h, while loops for closed issues stop instead of
-  renewing until the 4 h / 24 h age cap. Re-list reasons (`full-window`,
+  explicitly (idempotent). A daemon predating the verb renews as before (`start` probes `lease renewer --help` once and then skips the state read, `check` and `claim`, #10348). A daemon-dispatched start (`LOOM_SWEEP_LEASE_RENEW_SOURCE=dispatch`, set by `run_lease_renewal_start`) also skips the state read and passes `--issue-state open`: its watched pid is the sweep child, which already bounds the loop.
+- **Release signal and identity (defined, not inferred).** The only release
+  signal is the host-local tombstone `lease renewer release` writes under
+  `~/.loom/lease-renew/` (owner-only state outside every worktree and outside
+  the forge): it is authenticated by that filesystem ownership, not by comment
+  text, so a forge comment, an open PR or a temporary label change can never
+  end a loop (see `comment-trust.md`: forge text is prose). It matches the
+  exact (repo, sweep, issue) key, plus the host when `--host` is given (the
+  sweep wave always passes it). A peer's key (other sweep, issue, repo or
+  host) is untouched, and a release that matches nothing leaves no tombstone,
+  so it cannot pre-stop a later start. The loop's next `check`, within one
+  interval, honours the tombstone even if the SIGTERM could not be delivered,
+  and an unverifiable issue state never overrides it. The other completion
+  signal, a `closed` issue, comes from the explicit state read; a failed or
+  malformed read or a 5xx/auth failure on any call is "unverified": the PATCH
+  is skipped, the loop lives, nothing is released. A release marker on the
+  forge is deliberately not defined: leases are per host, so no peer host needs
+  to see one.
+- **Budget.** Per path at the default 300 s (#10348): daemon-dispatched and
+  verb-absent loops make two requests per cycle (one non-paginated `?since=`
+  window, one PATCH), 24/h per held lease. In-session loops with the verb add
+  the state read, three requests per cycle, 36/h, which buys the closed-issue
+  stop on long-lived interactive pids instead of renewing until the 4 h / 24 h
+  age cap. The #10229 SigNoz target is therefore <= 24/h dispatched and
+  verb-absent, 36/h in-session. Re-list reasons (`full-window`,
   `missing-comment`, `patch-404`) are logged and exported as
   `LOOM_LEASE_FALLBACK_REASON` for gh-shim telemetry.
 - **Whose bucket.** Each call asks `loom-daemon forge token` for the host's
@@ -321,6 +427,11 @@ future reclamation decision's evidence, not the claim's own validity.
   created after that listing is still inside the window, so the own-yield
   guard sees every new `loom:lease-yield`. The window now spans about two
   intervals.
+  The remaining re-list reasons are the rare-miss cases (first cycle, a full
+  100-comment window, a deleted or no-longer-matching cached comment, a PATCH
+  404). Truncated data is never ignored: a full page always re-lists with
+  `--paginate`, and a failed window read is a failed cycle, not a miss, so it
+  neither re-lists nor PATCHes an unverified target.
 
 ## For Phase 2 (reclamation) and Phase 3 (fencing)
 
@@ -377,8 +488,7 @@ lease comment on the issue via `gh api .../issues/N/comments`, and
 `id`s (never a locally-recorded timestamp) to decide whether *this*
 dispatcher's own comment is the earliest. A dispatcher that loses — a peer's
 lease comment has an earlier `id` — yields before spawning a builder or
-touching a worktree: it retracts its own peer-claim advertisement, releases
-its own claim lock, and posts a `<!-- loom:lease-yield ... -->` standdown
+touching a worktree: it releases its own claim lock, and posts a `<!-- loom:lease-yield ... -->` standdown
 annotation, but deliberately leaves the shared `loom:building` label alone
 (it is already correct — idempotent across both racing flips, and reverting
 it would destroy the winning claimant's only cross-host mutex out from under
@@ -399,7 +509,11 @@ EITHER leg holds:
    (genuinely **renewed**, not merely created) and still within the
    reclamation TTL (`LOOM_LEASE_TTL_MINUTES`, default 15 — the same window
    the #6286 reclamation gate and `sweep-lease-fence.sh` use) — Issue
-   **#8840**.
+   **#8840**. A never-renewed record (`updated_at == created_at`) is also
+   admitted while it is younger than `FIRST_RENEWAL_WINDOW_SECS` (360s: the
+   renewer's 300s cadence plus grace), because the renewer sleeps first and a
+   live lease is otherwise invisible from 90s to its first renewal — Issue
+   **#12825**. Older never-renewed records stay excluded.
 
 Leg 2 exists because **a lease is renewed in place**: `sweep-lease-renew.sh`
 PATCHes the same comment, so a live owner's `created_at` stays frozen at the
@@ -439,11 +553,21 @@ the REST comments endpoint (NDJSON output across `--paginate` pages, the same
 #4637 workaround `SweepRegistry::read_lease_comments` uses), locally picks
 the one with the freshest `updated_at`, and confirms BOTH (a) that comment is
 still within `ttl_minutes` of now (default 15, same TTL Phase 2 uses) and (b)
-its `host=` field still names this sweep's own host. It is wired into the
+its `host=` field still names this sweep's own host (an optional
+`--sweep-id ID` — which the Builder recipe passes as `$LOOM_SWEEP_ID` when
+set, #15043 — additionally requires the lease's `sweep=` to equal `ID`, so
+same-host peer dispatches on a shared worker are told apart; callers
+omitting the flag keep host-only matching). Since #17630 that shell is the
+compatibility path: when the binary `loom_select_lease_bin` selected serves
+`lease fence`, the script `exec`s it and `loom-daemon`'s Rust
+(`cli/lease_fence.rs`) runs this same recipe — the same trusted read every
+other lease verb makes, the same parsers, the same exit codes and
+diagnostics. It is wired into the
 Builder phase immediately before `git push` + opening the PR
 (`defaults/roles/builder-pr.md` § "Lease Fencing: Confirm You Still Own the
 Claim") — on either failure (expired AND owned by this sweep's own host,
-exit `3`; superseded by a *fresh* lease from a different host, exit `4`) the
+exit `3`; superseded by a *fresh* lease from a different host — or, with
+`--sweep-id`, a different dispatch on this same host — exit `4`) the
 Builder aborts before doing anything externally-visible, without touching
 the `loom:building` label or contesting the peer's claim. Absence of a
 matching lease comment, a malformed marker, a `gh` fetch failure, or an
@@ -467,6 +591,24 @@ whose own renewal loop died should not trust its claim), while expired **and**
 owned by a *different* host now PASSes (exit `0`) as no-longer-live evidence.
 Exit `4` (SUPERSEDED — a different, *fresh* lease from a live peer) is
 unaffected.
+
+**Issue #16969: an expired own lease passes when its own renewer is alive and
+could not renew it.** "Expired and owned by this sweep" was read as "this
+sweep's renewal loop died", which a forge write outage turns into a false
+abort: with every PATCH refused (an exhausted installation REST quota), the
+loop stays up and keeps trying, yet the lease comment's `updated_at` ages past
+the TTL all the same — and `check` discarded a live step's completed work at
+the push. The renewal loop now writes one local heartbeat per cycle
+([`lease-renewal.md`](lease-renewal.md#one-heartbeat-per-cycle-for-the-pre-push-fence-16969)).
+When the freshest lease is expired and this sweep's own, `check` reads the
+heartbeat of *that lease's* `(host, sweep)` and passes (exit `0`) with a
+`WARN:` line instead of exit `3` when the file was written within two renew
+intervals and says its cycle did not renew the lease. A missing, stale,
+unreadable or `ok` heartbeat keeps the abort — a dead loop is still caught —
+and a lease this sweep does not own never consults one. The lease *is* stale
+on the forge's clock, so a peer whose writes the outage does not block can
+still reclaim under Phase 2 meanwhile: the accepted trade against discarding
+a live step's work for the length of an outage.
 
 ## Yield/renewal/fence coordination gap, closed (Issue #6485)
 
@@ -623,3 +765,502 @@ Grepping `lease_evidence=` in `daemon.log` therefore answers, per reclaim,
 which evidence class drove it. `absent` deliberately renders with its own
 caveat: per this document's reader contract, a missing lease is *no evidence
 either way*, never proof of abandonment.
+
+## PR-phase leases (#9401)
+
+Everything above is about the issue claim, `loom:building`. The two PR-phase
+claims, Doctor's `loom:treating` and Judge's `loom:reviewing`, were bare labels
+until #9401. Adding a label that is already present is a silent no-op, so two
+claimants could each believe they took it. Two incidents: two in-session
+sweeps' Doctors sharing one worktree, where the second reset the first's
+uncommitted work; and two daemon-dispatched Doctors working one review for
+about 20 minutes until one force-pushed over the other.
+
+`loom-daemon lease pr` (`loom-daemon/src/cli/pr_lease.rs`) gives those claims
+the same lease semantics, **keyed by role**:
+
+```
+<!-- loom:pr-lease role=<doctor|judge|curator|champion> host=<host-id> sweep=<sweep-id>[ step=<step>][ runtime=<runtime>][ head=<sha>] -->
+<!-- loom:pr-lease-yield role=… host=… sweep=… earliest_host=… earliest_sweep=… -->
+<!-- loom:pr-lease-released role=… host=… sweep=… -->
+```
+
+`head=<sha>` rides a **Doctor's or Judge's** live lease (#15967, #17488): the
+head its claim found, an extra token that the identity parser ignores. The
+renewer keeps it on every renewal and re-attach, so a release can tell
+whether the pass left the PR at its claim-time head. A protected second
+review with an older lease that lacks a head cannot establish a miss.
+
+`runtime=<runtime>` rides a **daemon Judge step's** lease only (#16709): the
+runtime the step engine admitted for the session, written by its pre-claim
+(the hidden `lease pr --runtime` flag) right after `step=judge`. A session's
+re-claim and every renewal keep the row's own value, and a release rewrites
+the marker from the parsed row, so the released record keeps it too. It is
+the dispatch record `loom-daemon forge verdict-proof` binds each counted
+approval to: an approval counts toward a protected merge's two-runtime proof
+only when an App-authored record like this names its session and runtime.
+
+- **Step claims (#11898).** The same family carries the step engine's claims
+  that have no issue-path lease: `--role curator` (`loom:curating`, on an
+  issue) and `--role champion` (`--step champion_promote`: `loom:evaluating` on
+  an issue; the default `champion_merge`: a merge on a PR, no label, so its
+  renewer has no label-absence stop). `--step <step>` records an additive
+  fourth token, `step=<step>`, after `sweep=`; a reader that reads three
+  tokens is unaffected, and an older binary ignores the two new roles. An
+  issue-path lease names its step on its **second** line instead,
+  `<!-- loom:lease-step step=builder -->` (`sweep_registry/lease_step.rs`),
+  because the issue-path readers take everything after ` sweep=` on the first
+  line as the sweep id.
+- **Separate marker family.** None of these starts with `<!-- loom:lease host=`,
+  so no issue-path reader (publish, fence, renew, reclaim, dispatch ordering,
+  check-claim, co-occupancy) ever sees one. Those readers assume one claim per
+  number, and a Judge's lease would read as a peer to a Doctor's.
+- **Identity.** `host=` is the same published id issue leases use (opaque by
+  default, #6322). `sweep=` resolves as `--sweep-id`, then `LOOM_SWEEP_RUN_ID`,
+  then `LOOM_TERMINAL_ID`'s `daemon-<id>`, then the attended per-session id
+  derived from `--watch-pid` (#10570). Every verb resolves it the same way, so a
+  claimant's `fence` and `release` find the lease its `claim` wrote.
+- **Live.** A lease is live while its forge `updated_at` is inside the lease
+  TTL (`LOOM_LEASE_TTL_MINUTES`, default 15) and no later yield record names
+  the same identity. That TTL is also the episode window: a finished claim is
+  released or ages out, so an old lease never outranks a live one.
+- **`claim`** reads the role's live leases first. A peer's live lease means
+  exit 4, nothing written. An unreadable list means exit 5, nothing written: an
+  unknown claim state is never "free" (#11118). Otherwise it posts its lease,
+  reads back (bounded retries, plus confirmation re-reads, #6816/#6951), and the
+  **earliest live comment `id` of the role wins** (#6287). A loser posts a
+  `loom:pr-lease-yield` record and exits 4. A winner starts the renewer and
+  exits 0, and only then does the role add its label. The label is a
+  projection of the lease, never the evidence. After its own lease is posted,
+  an unverifiable ordering proceeds, as on the issue path, for a stepless
+  claim (a role prompt's own, which fences before every push and verdict). A
+  `--step` claim (the step engine's pre-claim, which spawns a session on exit
+  0) instead reads back twice more after 2 s and 5 s; if the order is still
+  unverifiable it marks its own lease released (one PATCH, no read) and exits
+  5, which the engine records as `claim_unverified` and cools down for that
+  item alone (#12252).
+- **A confirmed writer rate limit is named, not misreported (#13746).** Two
+  stand-downs used to read as something else when the writer credential was
+  rate-limited: an unverifiable write-scope probe answered "refusing to
+  write here", and a refused comment POST answered "could not post the lease
+  comment" — both `claim_unverified`, naming a read problem while the reads
+  were healthy. Now a confirmed primary rate limit at either writer call —
+  the permission probe or the POST — keeps exit 5 and writes nothing, but
+  says so: the final stderr line (and with it
+  `loom.dispatch.claim_stderr_tail`) names the stage
+  (`permission_probe`/`comment_post`), the HTTP status, the resource, the
+  safe credential ids (`app-<id>`, the installation id, when attributable)
+  and the UTC reset when one was confirmed from the scoped budget evidence
+  (the persisted bucket-book reading, else one free `rate_limit` probe of
+  the writer directory — never a poll per candidate). A secondary throttle,
+  a bare auth denial and an ordinary permission refusal keep their own
+  diagnostics. The claim also prints one bounded, typed handoff line on
+  stdout (`loom-claim-writer-limited <json>` — vendor output reaches only
+  stderr, so it cannot forge one); the daemon's preclaim parses that — and
+  nothing else — into the distinct `writer_rate_limited` refusal reason
+  (`loom.dispatch.reason`, the fleet worker-to-captain `refuse` token), which
+  cools no item down and arms a **route hold**: the work finder stops
+  drawing the held writer installation's candidates until the reset (rows
+  wait as `deferred_capacity`, naming the reason and reset), while healthy
+  other owners, read-only discovery and the global rate-limit breaker keep
+  their own behavior.
+- **Doctor activity guard (#12105).** The role key means a Doctor's `claim`
+  sees only other Doctors. So before it posts, a Doctor also stands down
+  (exit 7, nothing written) when another actor is working the PR: a live
+  `loom:pr-lease` of another role on the PR; a live `loom:lease host=` record
+  on the PR or on its single closing issue that is not its own `(host,
+  sweep)` (an attended builder's lease lives there); or a push to the head
+  branch by a login other than the workspace's writer identity within
+  `LOOM_DOCTOR_PUSH_WINDOW_MINUTES` (default 15, `0` off), read from the
+  repository activity API. A push here is a `push`, `force_push` or
+  `branch_creation` activity record, so a rebase or amend counts. An attended
+  Doctor that pushes under a person's login (not the writer App) sees its own
+  pushes as foreign; it runs with `LOOM_DOCTOR_PUSH_WINDOW_MINUTES=0`.
+  These are evidence beyond the PR's own lease list,
+  so an unreadable closing-issue list or activity read proceeds. A fork head
+  is not checked. A re-attach to the claimant's own live lease skips the
+  guard. On the step path exit 7 is the refusal `peer_active`, which the
+  outcome ledger cools down like `claimed`. Code:
+  `loom-daemon/src/cli/pr_lease/activity.rs`.
+- **A deferred lease comment (#17576).** While the captain's write gate stands
+  (GitHub blocked content creation, #17575, or the fleet's content-creation
+  budget is out, #17578), a merge, a review or a fix starts on the captain's
+  grant and its lease comment is written afterwards: the operator's
+  `defer-write` ruling of 2026-12-22. The claim asked with `defer_lease`, the
+  grant came back `lease_deferred`, and the step engine changes two things
+  (`sweep_registry/step_spawn`):
+  - The pre-claim runs every check of `claim` and writes nothing
+    (`--lease-deferred`): a peer's live lease (4), an unreadable list (5), the
+    Judge backstop (6) and the Doctor activity guard (7) still refuse the
+    step before it starts.
+  - Just before the spawn the daemon writes a record beside the step's lease
+    file (`.loom/state/pr-lease-held/<sweep>.deferred`, one line
+    `pr=<N> role=<role>`), which the session reads through the lease file it
+    inherits. Once the child exists a thread of the daemon runs
+    `lease pr claim --write-deferred --watch-pid <child>`: it asks the
+    captain for the write's own permit on `/v1/write-permit` (waiting up to
+    120 s an attempt and asking again every 15 s while the step runs, for at
+    most 30 min), posts nothing once the child has ended, and on landing
+    verifies the order and starts the renewer as any claim does. The record
+    goes when the comment lands or loses the order, when the session
+    releases, and when the step ends.
+
+  What the session sees until the comment lands: `claim` exits 0 and posts
+  nothing (the claim is the captain's; nothing is there to re-attach to),
+  `check` prints `PR_LEASE_STATE=deferred`, and `fence` passes as no evidence
+  either way, stopping only behind a peer's live lease. Afterwards every
+  verb reads an ordinary lease.
+
+  **The audit trail during a hold.** Until the comment lands the forge holds
+  no record of the claim: a person reading the PR, `claim-staleness.sh`, and
+  every reader outside the step see no lease, as for a claim that predates PR
+  leases. Readers that need the live record answer as for a claimant that
+  never leased: `post-verdict.sh` refuses an approval on `deferred` (exit 10,
+  #13055) and says to retry once the record lands; the held-review handback's
+  ownership check and a cycle grant's consumption, each of which writes only
+  once the step holds its lease, do not run ahead of it — a Doctor drawn
+  under a cycle grant is never deferred, and its claim is gated as before.
+  The window is the hold's (60 s by default, 15 min at most, longer only
+  while a blocked probe re-arms it) and ends at the writer's 30-minute
+  deadline. Past the deadline, or when the daemon that spawned the step
+  restarts mid-hold (the writer is its thread), the comment is never
+  written: the step ran on the captain's claim, the captain's table is the
+  audit trail, and the daemon's log says `deferred lease comment … not
+  written`.
+
+  **What still holds.** The captain's table keeps two fleet hosts off one
+  item, so no fleet step races another. A peer outside fleet mode (an
+  attended session) who claims in the window posts the earlier live lease,
+  and the running step stands down at its fence or verdict gate. With no
+  captain to grant the claim (fleet mode off, fallback dispatch) nothing is
+  deferred: the comment is written first, as always, since it is then the
+  only cross-host mutex. A Builder's issue lease is never deferred: its
+  label flip is idempotent, so `loom:building` without a lease comment is
+  not a claim (see "For Phase 2" above).
+- **Renewal** is a detached `lease pr renew-loop`, one per
+  `(repo, host, sweep#pr-<role>, pr)` through the issue renewer's ownership
+  store (#10229). Every 300 s (`SWEEP_LEASE_RENEW_INTERVAL_SECS`) it makes one
+  `GET issues/<pr>`, one read of the lease comments and one PATCH, adding a
+  `loom:pr-lease-renewed at=` line so `updated_at` advances. It stops when the
+  watched session dies, at the 4 h cap, on `release`, when the PR closes, when
+  the comment is gone, or after the role's claim label has been absent for two
+  consecutive cycles. That last one is the backstop for a claimant that
+  finished without releasing. A PATCH the forge refuses — a rate limit, HTTP
+  403 or 429 — stops nothing and renews nothing: the next cycle retries it,
+  and the renewal clock moves only on a PATCH that landed, so an outage that
+  refuses every PATCH ends at the margin stop below rather than reviving the
+  lease (#16621). Only a 404 (the comment is gone) stops the loop at the
+  PATCH itself.
+- **A renewal never revives an expired lease.** A PATCH would make an aged-out
+  lease live again, and its older comment `id` would then outrank a peer that
+  claimed after it expired. So the renewer stops, without patching, once its
+  last successful renewal (or the claim) is within a margin of the TTL, and it
+  renews only while the re-read shows its own comment as the role's earliest
+  live lease against the TTL less that margin (peers are still judged at the
+  full TTL). The margin is two `gh` timeouts plus slack (130 s; a quarter of
+  the TTL if smaller), and the clock is re-checked right before the PATCH, so a
+  slow re-read cannot carry a just-inside check past it. Both the TTL age and the 4 h cap use the wall clock: on macOS,
+  `Instant` does not advance while the machine sleeps, so a lid-closed renewer
+  would otherwise wake believing its lease fresh. An unreadable re-read falls
+  back to the wall-clock guard alone.
+- **`fence`** runs before every Doctor push and completion write, before
+  every Judge branch-update push, and inside the Judge's Verdict-Time CAS
+  Recheck. Exit 0 if this claimant holds the
+  earliest live lease, or if there is no evidence either way (an unreadable
+  list, or a claimant on an older prompt that never leased). Exit 3 if its own
+  lease is no longer live. Exit 4 if a peer's live lease is earliest. A step
+  whose deferred lease comment has not landed yet is the no-evidence case
+  (below): exit 0, and still 4 behind a peer's live lease.
+- **A fence verdict describes one read (#16621).** Between a Doctor's exit 3
+  and its next command a peer can claim the PR — at the very SHA the first
+  Doctor pushed — and the ordinary hand-back, which checks the head and the
+  shared `loom:treating` label and finds both unchanged, would requeue the PR
+  and clear that successor's claim. So the Doctor prompt's Step 11 runs
+  `fence` in the same block as, gated 0-or-2 ahead of, `forge doctor-handback`,
+  for a pushed head and a same-SHA hand-back alike: 3, 4 and a tool failure
+  (1) all stop completion, and a pushed commit is no evidence of a live
+  lease. A Doctor stopped there ends its work at the pushed SHA. It releases
+  only its own lease record (`release` rewrites its own comment, expired or
+  not, and nothing else), leaves the workflow labels, a successor's lease and
+  the hand-back success record alone, and reports `handback_failed`. Recovery
+  needs neither a second fix commit nor a success entry attributed to the
+  expired Doctor: once quota returns, a PR the stale-verdict pass already
+  re-queued goes to Judge; one still `loom:changes-requested` continues under
+  the successor that holds the claim; and a claim nobody holds — the expired
+  Doctor's label, with no live lease behind it — returns to the queue through
+  the stale-claim reconciliation or the Doctor's reclaim procedure, whose next
+  pass claims in its own name and completes through the same gated write.
+- **`release`** tombstones and signals the renewer, then rewrites the lease
+  comment: its first line to `loom:pr-lease-released`, and its prose to the
+  released wording (#14807) — `reaped` when the role runner released it for a
+  claimant that ended without releasing — so a human reading the PR never sees
+  a live-looking claim behind a released marker. That lease stops blocking
+  immediately. Other live leases and any Judge no-verdict hold still apply. A
+  Judge's or a Doctor's release may also write a no-change record, and apply
+  the per-head bound's hold (both below).
+- **`check`** prints `PR_LEASE_STATE=free|held-self|held-peer|unknown|deferred`:
+  the PR-phase shape of #11118's `claim_state(item)`.
+  This read-only command exits 0 for `free`, `held-self` or `deferred`, 4 for
+  `held-peer` (including the holder's host and sweep), and 5 for an unreadable
+  lease list (`unknown`). `deferred` is a step whose lease comment the daemon
+  has not written yet (below). When a Judge has no live lease and the backstop holds the PR,
+  `check` exits 6 with `PR_LEASE_STATE=held-backstop` and
+  `PR_LEASE_BACKSTOP_UNTIL=<RFC3339>`. A gate-refusal
+  cooldown also includes `PR_LEASE_BACKSTOP_REFUSED=<token>`. A live lease
+  takes precedence. Other roles, a disabled backstop, and an unreadable PR
+  head report `free` when the lease is free.
+- **`backstop-clear` (the operator's release, #15096).** `loom-daemon lease pr
+  backstop-clear (--pr N | --all) --workspace <root>` releases Judge
+  no-verdict holds without a push or a label change: it rewrites each
+  **trusted** in-window no-verdict record on the PR at its current head — a
+  Judge's no-verdict record or a Doctor's no-change one (#15967) — from
+  `verdict=none` to `verdict=cleared` (a token no hold reader counts; the
+  rest of the marker — `head=`, `labels=`, `reaped=`, `refused=` — stays as
+  the audit trail). Records at another head, out of window, or from an
+  untrusted author are left alone. It is also the operator's release of the
+  per-head bound's hold (next bullet). An explicit `--pr N` lifts the daemon's
+  standing hold even when all the pass records have aged out of the window.
+  The command removes `loom:operator` and marks the daemon's hold record
+  `released=backstop-clear`. It leaves a human's hold in place. `--all` walks the open
+  `loom:review-requested` PRs `check` would answer `held-backstop` (an
+  active hold, no live Judge lease) and clears only those; a live lease or a
+  disabled backstop (`LOOM_JUDGE_BACKSTOP=0`) keeps it away. Exit 0 = done
+  (a `BACKSTOP_CLEAR pr=<n> cleared=<k>` line per PR); 1 = a read, the write
+  target or a rewrite failed. `loom-tools` refuses the verb — it is an
+  operator write verb of `loom-daemon`. The use case: after a runtime fault
+  that no-verdict-recorded many PRs at once is fixed, one command releases
+  them all instead of touching every PR.
+- **Judge no-verdict backstop (#11855).** A Judge `release` that finds the PR
+  open, still `loom:review-requested` and carrying neither `loom:pr` nor
+  `loom:changes-requested` appends `head=<sha> verdict=none labels=<digest>`
+  to the released marker (the digest is the sorted `loom:*` label set, claim
+  labels left out). It skips the record while the head has a check run in
+  progress that started under 6 h ago; a run stuck longer no longer exempts
+  the pass. A Judge that stood down because the head's CI was still running
+  says so with `release --skip-reason ci-pending` (#12008; any other or absent
+  reason is the default). `release` reads the head's CI as one of three states:
+  **Young** (something pending started under 6 h ago: exempt, as above),
+  **Settled** (nothing pending: a `ci-pending` pass is exempt, because CI
+  finished after the pass looked; any other pass is recorded) or **Stuck**
+  (something pending, but every pending run or status is past 6 h or has no
+  start stamp: never exempt, `ci-pending` or not). Stuck CI is not exempted
+  because `forge wait-checks` has no age cap and the PR planner serves exactly
+  such PRs ([`pr-planning.md`](pr-planning.md)); recording them keeps the loop
+  bounded. Those records, from trusted authors and at the PR's current head
+  and digest, hold the PR out of `pr-queue --role judge`, the role runner's
+  Judge gate and a Judge `claim` (exit 6, nothing written): one hour after
+  the first, four after the second, and after the third until the oldest of
+  the last three is 24 h old, so an unchanged PR gets at most three Judge
+  runs a day. A push, or a change to the `loom:*` label set, releases the
+  hold at once; so does `lease pr backstop-clear`, by rewriting the records
+  to `verdict=cleared`. Removing and re-adding the same label does not (the
+  set is unchanged); to force a re-review, push or run with
+  `LOOM_JUDGE_BACKSTOP=0`, which turns the backstop off. An unreadable record
+  list serves the PR. A pass a verdict gate refused (`post-verdict.sh` exit 7,
+  e.g. the stale-read gate) releases with `--skip-reason gate-refused:<token>`
+  (#13135): its record carries `refused=<token>`, holds the PR for only 15
+  minutes, and counts toward neither the window cap nor the escalation; exit
+  6 names the token. Rules: `loom-daemon/src/judge_backstop.rs`.
+- **The per-head bound (#15967).** The windowed hold above counts a pass only
+  while the head **and the label digest** repeat, and it expires with time; a
+  PR whose verdicts flip `loom:review-requested` / `loom:changes-requested`
+  between passes, or one whose Doctor finds nothing to repair, was re-drawn
+  without end (one PR took 35 Judge passes at one head in a day). So the same
+  records feed a second count, **per head**: every Judge no-verdict record at
+  the head (gate-refused ones excluded) plus every **Doctor no-change record**
+  — `<!-- loom:pr-lease-released role=doctor host=… sweep=… head=<sha>
+  verdict=none labels=<digest> [reaped=<reason>] -->`, written by a Doctor
+  `release` (or `reap`) that finds the PR open and not parked **at the head
+  its lease recorded at claim** (`head=` above, so a pass that pushed never
+  records). The head, not the labels, is the evidence: a Doctor with nothing
+  to repair may hand the PR straight back to review at the same head, and
+  that hand-off is exactly the "nothing to act on" pass the bound counts.
+  Whatever the label digest, however old. When a
+  release or a reap makes that count reach
+  `hyperparameters.rework.noChangePassesPerHead` (default 3,
+  [`hyperparameters.md`](hyperparameters.md)), the PR is **held for the
+  operator**: one comment — an `Operator reason: decision — …` line, the
+  record `<!-- loom:no-change-hold head=<sha> ci=<fingerprint> applied=true
+  count=<n> role=<judge|doctor> -->`, then the evidence (each pass's role,
+  outcome and time, and the checks seen at the head). The daemon posts the
+  reason first and records `applied=true` after the `loom:operator` label
+  write succeeds. A failed label write leaves the cooldown in force. The daemon
+  logs the hold once (`work_finder: <repo>#<pr>: no-change hold at head …`)
+  and the step's end emits a `hold.transition` record of reason
+  `no-change-hold` carrying `loom.hold.role` and `loom.hold.count`. The hold
+  lifts: on a **new head**; when the **head's CI state changes** (CI pending
+  → concluded, or a different failing check set — the step tick reads held
+  PRs, bounded per tick, and lifts its own hold for exactly one more look); on
+  `backstop-clear`; or when a **human removes the label**. Time alone never
+  lifts it. When the operator label comes off, the windowed cooldown uses
+  only releases after a confirmed hold record. Older records without
+  `applied=true` need a recorded release to reset that cooldown. Earlier misses
+  still count toward the per-head limit, so an unsuccessful look trips a new hold. A PR already
+  carrying `loom:operator` is left alone, an unreadable record list fails
+  open (nothing held), unreadable CI does not (the hold is still applied with
+  `ci=-` and released by a new head only), and `LOOM_JUDGE_BACKSTOP=0` turns the hold off
+  with the rest of the backstop. Rules: `loom-daemon/src/judge_backstop.rs`,
+  `cli/pr_lease.rs`, `step_dispatch/hold_release.rs`.
+- **The independent second review (#17488).** A protected PR — `loom:pr` +
+  `loom:blocked`, Champion's hold in `champion:protected-merge
+  state=waiting` — wears the same labels after its second-runtime Judge
+  whether that Judge approved or not, so the first backstop rule above
+  (which needs `loom:review-requested`) never recorded those passes: one PR
+  took fourteen dispatches in five days and kept a trace of none. A Judge
+  `release` or `reap` that finds the held shape now asks the two-runtime
+  proof what the pass still owed at its lease's claim-time head — the trusted
+  comments, read whole. As in `forge verdict-proof --protected-second-review`,
+  the issue's comment count is a fallback when the pull count is unavailable.
+  An unknown count or a listing with a different count cannot establish a
+  miss. A pass that ran and left the review owing writes the ordinary record with
+  `review=second` added: `head=<sha> verdict=none labels=<digest>
+  review=second [reaped=<reason>]`, or `refused=<token> review=second` for
+  a verdict a gate refused. Each dispatch can record one confirmed miss
+  per head, even if its lease expires and is reacquired. An approval from
+  the releasing session settles its pass only when the shared proof accepts
+  that session, even if the proof still needs another runtime. When the listing
+  still shows the releasing Judge's approval as pending, release and reap read
+  that comment by ID and check its author again. An unreadable comment or a
+  still-pending confirmation leaves the attempt uncharged.
+  A hold that waits at another head, a PR head that changed since the lease
+  was claimed, or a hold reassessed since records nothing. Unreadable proof
+  evidence also records nothing and reports `SECOND_REVIEW: … could not be read`
+  on the release's stderr. The record feeds the windowed hold and the
+  per-head bound exactly as an ordinary one — the step draw holds a
+  second-review Judge on it like any other — so a head that keeps missing
+  its second review is held from Judge after one pass, then held for the
+  operator with the passes marked *independent second review* and a note on
+  what the merge is waiting for. A session that never reached the review
+  records only its reap reason: see the exemptions below. Rules:
+  `loom-daemon/src/judge_backstop.rs`, `verdict_gate/independent.rs`
+  (`second_review_debt`), `cli/pr_lease.rs`.
+- **Unreplaced cancellations (#17037).** A job that hits its time limit ends
+  its check run `completed`/`cancelled`: nothing is running, yet
+  `forge wait-checks` has no verdict to settle on, so a Judge pass reads
+  `LOOM-CHECKS-TIMEOUT` and hands back `--skip-reason ci-pending` — on a head
+  that reads **Settled**, so exempt above — and was re-drawn until one pass
+  parked the PR by hand (gf180-antifuse#744: ten passes in six hours). A
+  Judge `release` with that skip reason now reads the head once more. When
+  only unreplaced cancellations hold it — every check run and legacy status
+  settled, none failing, a `cancelled` row that no passing row of the same
+  name replaced — the pass spends the head's **one rerun**: it posts the
+  record `<!-- loom:judge-ci-rerun sha=<head> runs=<ids> -->` (trusted
+  authors only, like every record here) and then requests
+  `forge rerun <id> --failed` per run. The next pass that finds the record
+  and the same cancellations, with nothing queued or running, **parks the
+  PR**: a `by=judge` reason-only park record in the body, `loom:blocked`
+  (`loom:review-requested` stays, so the PR returns to review once a person
+  lifts the park), and one note (`<!-- loom:judge-ci-park sha=<head> -->`).
+  A queued or running check — a replacement for the cancellation included —
+  is the pending-CI handback as before; a `timed_out` conclusion is red, not
+  cancelled. A cancellation no run can address (a third-party check with no
+  Actions URL) parks at once, and a rerun GitHub refused spends the allowance
+  all the same and parks too. The allowance is per head: a push starts a new
+  one. Nothing here changes the release's exit code, a reap never spends, and
+  an unreadable rerun record spends nothing. Rules:
+  `loom-daemon/src/judge_backstop.rs` (`cancelled_only`); actor:
+  `cli/pr_lease/cancelled_ci.rs`.
+- **A Judge the timeout kills is still counted (#11931).** The role runner
+  ends a role run at its fixed 1800 s ceiling (`DEFAULT_ROLE_TIMEOUT` in
+  `loom-daemon/src/role_runner.rs`; there is no per-role or config knob),
+  and a killed Judge never reaches its `release`. Without a record its
+  stale `loom:reviewing` was reclaimed by the next host, which hit the same
+  wall: one PR took five Judge runs in two hours across three hosts. So the
+  daemon hands every role child a per-run file in `LOOM_ROLE_PR_LEASE_FILE`;
+  a won `claim` lists its identity there (`<pr> <role> <host> <sweep>`) and
+  `release` drops it. When the run times out, the daemon runs the hidden
+  `lease pr reap` for each lease still listed, right after the kill, while
+  the dead lease is still live, so no peer can have claimed the PR first.
+  `reap` is `release` on the dead claimant's behalf. For a Judge whose PR
+  still waits for a verdict, it writes the same no-verdict record with
+  `reaped=timeout` appended, and with no CI exemption: a pass that burned the
+  whole ceiling is the re-run the backstop exists to bound. A reaped Doctor
+  whose PR is still at its lease's head writes the no-change record the
+  same way (#15967), so a pass the ceiling killed counts toward the per-head
+  bound like a release does. Every host's next
+  Judge is then held (1 h, 4 h, then the window), so a PR that keeps timing
+  out gets at most three Judge runs a day. Not every reap reason records
+  (#14951): `seat_busy` (the seat refused the run),
+  `launch_rejected` (a typed `LOOM_LAUNCH_REJECTED` report, or an untyped
+  exit 78, a spawn script's preflight refusal, inside the fast-fail window
+  with no outcome line), `provider_exhausted` (#13966: the run died on
+  the provider, not on the PR), `rate_limited` (#16599: the launch ended on
+  a provider rate limit the harness never recovered from — before any model
+  step, or after a Builder had already made edits) and `sandbox_unavailable`
+  (#16163: the step's own terminal record said its seat's sandbox refused
+  every tool call, #14455, so it exited 0 having reviewed nothing) each say
+  the run ended on a fault that is not the PR's, so its reap writes no
+  no-verdict record at all and counts toward
+  neither the 1 h / 4 h ladder nor the window cap: the backstop bounds
+  re-runs of a Judge that ran and ended without a verdict (`exited`,
+  `timeout`). A daemon pre-claim unwound after a failed process launch
+  (`spawn_failed`) also counts nothing. The Judge's own admission outcome
+  records a failed probe (`probe_failed`), a declined review (`already_judged`),
+  a lost claim (`claimed`), or a refusal because the target was closed, frozen,
+  or an issue. On a held approval, reap writes the reason alone (for example
+  `reaped=frozen`). Restoring eligibility lets the next Judge review immediately.
+  The skip goes further than the release-side exemptions above: a gate-refused pass still writes a record
+  (`refused=<token>`) that holds the PR for only 15 minutes (#13135), and
+  a CI-exempt release skips the record only for a pass that ran — CI, not
+  a fault, is why it reached no verdict. Who runs next is still decided by
+  the lease: concurrent reclaimers of the same stale claim each post a lease,
+  and the earliest comment `id` is the only winner. Rules:
+  `loom-daemon/src/pr_lease_reap.rs`.
+- **Gitea** has no `gh api` comments path, so every verb exits 0 there and
+  the label claim works as before.
+- **Older binaries.** A `loom-daemon` without `lease pr` exits 2 (clap's usage
+  error), which no verb here uses. The role prompts read 2 as "claim by label
+  alone, as before", so prompts that resync ahead of the binary degrade to the
+  old behaviour instead of standing every Doctor and Judge down. Only 0 and 2
+  proceed (`[[ $? =~ ^[02]$ ]]`). Exit 1 is `loom-daemon`'s startup failure, an
+  unknown state, and stands down like 3, 4 and 5.
+
+**Not yet covered (#11118):** the daemon's `claim_reconciliation` still ages
+`loom:treating` and `loom:reviewing` by label events, not by these leases
+(#10235). If it strips the label from a claimant that is still working, the
+renewer stops within two cycles, the lease ages out, and the claimant's next
+`fence` fails. That is the same "claim lost" outcome a label-only claim has
+today, now detected at the fence instead of being missed. Making reclamation
+read the lease is #10235's job. The role runner's Doctor lanes also do not
+consult PR leases before they dispatch. A Doctor spawned onto a PR with a live
+peer lease stands down at `claim`, which costs one agent start and no
+duplicated work.
+
+**Known limits.**
+
+- *Siblings of one in-session sweep share an identity.* Subagents of one
+  session see the same `LOOM_SWEEP_RUN_ID` and the same session pid, and
+  neither the environment nor the pid tree gives a cheap per-agent
+  discriminator. A second Doctor (or Judge) of the same sweep on the same PR
+  therefore resolves `held-self`, re-attaches and proceeds. In that case the
+  sweep orchestrator is the arbiter: it must not dispatch two agents of one
+  role onto one PR. A per-agent identity belongs with #11118's
+  `claim_state(item)`.
+- *Read-back lag.* If a peer's earlier lease takes longer to become visible
+  than the read-back plus about 1 s of confirmation re-reads, both claimants
+  pass `claim`, as on the issue path (#6287). The later one's `fence` stops it
+  before it pushes, but not before its worktree resync and snapshot steps.
+- *Hosts must be NTP-synchronised.* Lease age is the forge's `updated_at`
+  read against the reader's clock. The renewer's own offset cancels out, but a
+  peer whose clock runs ahead of the forge by more than the remaining margin
+  sees the lease expire early and may claim. Keep skew well under the margin.
+
+## Dead-record pruning keeps comment volume bounded (#13245)
+
+Every claim posts a new lease comment (the earliest-`id` tie-break needs
+that), so a repeatedly redrawn issue or PR would otherwise grow without bound
+toward GitHub's per-thread comment cap. A successful claim therefore deletes
+its **own host's** dead records beyond the newest 3, best-effort (a failed
+delete only logs; the claim proceeds):
+
+- Issue leases (`loom:lease`): comments whose own `updated_at` is past the TTL.
+- PR/step leases (`loom:pr-lease*`): released records, expired leases, and
+  yields whose lease is no longer live. Confirmed no-change records are kept
+  at any age because they feed the per-head bound. A trusted verdict's runtime
+  attribution also keeps the lease records that bind its session, including
+  while confirmation is pending. Pruning keeps potential bindings when it
+  cannot read the complete comment thread.
+
+The newest three disposable dead records remain available to the backstop
+and lease readers. The Builder step-outcome comment
+(`loom:builder-step-outcome`) is edited in place instead of re-posted.

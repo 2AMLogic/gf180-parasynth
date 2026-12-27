@@ -24,19 +24,26 @@ block benches; the mm² figures are gf180mcu cell area at tt/5 V with `*_1`
 cells allowed, and **cell area is not die area** — see ARCHITECTURE.md
 section 10 for where the chip sits against the wafer.space quarter slot.
 
+The T1 evidence-tier verdict for this block, graded by `klt signoff --manifest` and re-graded in CI, is committed at [manifests/verdict.txt](manifests/verdict.txt): **2 of 11 items met** — item 9, testbenches shipped, and item 10, repo hygiene. Every other item is `unmet` with its reason.
+<!-- claim: grep="^T1: 2/11 items met$" in=manifests/verdict.txt issue=789 note="the count this sentence quotes; when a third item is attested this goes red and the sentence must be rewritten, which is the point" -->
+<!-- claim: grep="^\[MET  \] T1 #9 Testbenches shipped$" in=manifests/verdict.txt issue=789 note="the first attested item this sentence names" -->
+<!-- claim: grep="^\[MET  \] T1 #10 Repo hygiene$" in=manifests/verdict.txt issue=789 note="the second" -->
+
 ## Where we are
 
 ### The board
 
 <!-- BOARD:BEGIN -->
-**19 of 100 acceptance cases have a valid measurement.** 9 pass · 10 fail · 7 no verdict · 74 not run.
+**10 of 100 acceptance cases have a valid measurement.** 6 pass · 4 fail · 16 no verdict · 74 not run.
+
+**9 of these records are refused:** their commit is not on origin/main, so nobody can re-derive them; they carry no verdict -- neither a pass nor a fail.
 
 | | cases | valid | pass | fail | no verdict | not run |
 |---|---:|---:|---:|---:|---:|---:|
-| Drums | 32 | 11 | 3 | 8 | 6 | 15 |
+| Drums | 32 | 3 | 1 | 2 | 14 | 15 |
 | Mono | 32 | 2 | 0 | 2 | 1 | 29 |
 | Filters | 24 | 3 | 3 | 0 | 0 | 21 |
-| Ensemble | 12 | 3 | 3 | 0 | 0 | 9 |
+| Ensemble | 12 | 2 | 2 | 0 | 1 | 9 |
 
 Every case is in [`docs/scorecard/BOARD.md`](docs/scorecard/BOARD.md). **Coverage is reported separately from agreement on purpose** — a case without a verdict is missing verification, not evidence the instrument is wrong, and it must not be able to flatter a percentage.
 <!-- BOARD:END -->
@@ -44,14 +51,14 @@ Every case is in [`docs/scorecard/BOARD.md`](docs/scorecard/BOARD.md). **Coverag
 ### Rate, measured from git
 
 <!-- HISTORY:BEGIN -->
-Measured from git, not remembered. **1692 commits over 472 hours.**
+Measured from git, not remembered. **4833 commits over 2394 hours.**
 
 | | now | per hour |
 |---|---:|---:|
-| tests | 2871 | 6.1 |
-| injected controls | 216 | 0.5 |
-| bit-exact verifiers | 8 | — |
-| lines of RTL | 11,116 | 24 |
+| tests | 7268 | 3.0 |
+| injected controls | 498 | 0.2 |
+| bit-exact verifiers | 9 | — |
+| lines of RTL | 11,003 | 5 |
 
 **Cycle time, which is the measure that matters.** 46 merged pull requests, **median 14 minutes** from open to merged, and PR size barely moves it — large changes (>1000 lines) median 16 minutes against 14 for small. That is because the work happens in the agent *before* the PR opens, so the real cost is agent wall-clock: **4–25 minutes** for a brief with one deliverable, **2–3.5 hours** for one containing "and" several times over.
 
@@ -64,26 +71,24 @@ Measured from git, not remembered. **1692 commits over 472 hours.**
 ```mermaid
 graph LR
   subgraph foundation["Foundation"]
-    F1["! Ladder bit-exact"]
+    F1["✓ Ladder bit-exact"]
     F2["✓ Modal bank bit-exact"]
     F3["· Measurement ground truth"]
   end
   subgraph minimoog["Minimoog voice"]
-    M1["! One Moog voice bit-exact"]
+    M1["✓ One Moog voice bit-exact"]
     M2["✓ Matches our own spec"]
-    M3["· Matches software references"]
+    M3["? Matches software references"]
     M4["✗ Matches real hardware"]
-    M5["○ Noise, osc-3 modulation, full waveform set"]
   end
   subgraph drums["TR-808 drums"]
-    D1["! Drum kit bit-exact"]
+    D1["✓ Drum kit bit-exact"]
     D2["· Is an 808, per the reference"]
     D3["✗ Per-voice measured against targets"]
-    D4["○ Complete 808 -- all 16 sounds"]
   end
   subgraph integration["Integration"]
-    I1["○ Control link carries every write"]
-    I2["○ Whole chip at its pins"]
+    I1["· Control link carries every write"]
+    I2["· Whole chip at its pins"]
   end
   subgraph silicon["Silicon"]
     S1["· Routed on gf180, DRC clean"]
@@ -95,32 +100,28 @@ graph LR
   F3 --> M2
   M2 --> M3
   M3 --> M4
-  M2 --> M5
   F2 --> D1
   D1 --> D2
   F3 --> D2
   D2 --> D3
-  D2 --> D4
   M1 --> I1
   D1 --> I1
   I1 --> I2
   I2 --> S1
   S1 --> S2
   I2 --> S3
-  style F1 fill:#9A6510,color:#fff
+  style F1 fill:#0E6B5E,color:#fff
   style F2 fill:#0E6B5E,color:#fff
   style F3 fill:#3f8f5f,color:#fff
-  style M1 fill:#9A6510,color:#fff
+  style M1 fill:#0E6B5E,color:#fff
   style M2 fill:#0E6B5E,color:#fff
-  style M3 fill:#3f8f5f,color:#fff
+  style M3 fill:#5B4B8A,color:#fff
   style M4 fill:#8E2438,color:#fff
-  style M5 fill:#5a6468,color:#fff
-  style D1 fill:#9A6510,color:#fff
+  style D1 fill:#0E6B5E,color:#fff
   style D2 fill:#3f8f5f,color:#fff
   style D3 fill:#8E2438,color:#fff
-  style D4 fill:#5a6468,color:#fff
-  style I1 fill:#5a6468,color:#fff
-  style I2 fill:#5a6468,color:#fff
+  style I1 fill:#3f8f5f,color:#fff
+  style I2 fill:#3f8f5f,color:#fff
   style S1 fill:#3f8f5f,color:#fff
   style S2 fill:#8E2438,color:#fff
   style S3 fill:#3f8f5f,color:#fff
@@ -128,23 +129,23 @@ graph LR
 
 | | node | status | evidence |
 |---|---|---|---|
-| `F1` | Ladder bit-exact | **STALE** | rtl-sketch/ladder_dp.v changed since node/F1-ladder was cut |
-| `F2` | Modal bank bit-exact | **STAMPED** | node/F2-modal (not re-run; verifier is slow) |
-| `F3` | Measurement ground truth | **GREEN** | 149 passed in 3.55s |
-| `M1` | One Moog voice bit-exact | **STALE** | rtl-sketch/voice_dp.v changed since node/M1-voice was cut |
+| `F1` | Ladder bit-exact | **STAMPED** | node/F1-ladder |
+| `F2` | Modal bank bit-exact | **STAMPED** | node/F2-modal |
+| `F3` | Measurement ground truth | **GREEN** | 153 passed in 4.07s |
+| `M1` | One Moog voice bit-exact | **STAMPED** | node/M1-voice |
 | `M2` | Matches our own spec | **STAMPED** | node/M2-minimoog |
-| `M3` | Matches software references **fidelity** | **GREEN** | docs/reference-compare-results.json EXISTS ONLY -- no verdict declared |
+| `M3` | Matches software references **fidelity** | **REFUSED** | docs/reference-compare-results.json carries no passed/ok/success/green key -- no verdict to read |
 | `M4` | Matches real hardware **fidelity** | **BLOCKED** | 0 of 222 Legowelt recordings qualify -- needs one documented self-oscillation clip |
-| `M5` | Noise, osc-3 modulation, full waveform set | **TODO** | issue #48 |
-| `D1` | Drum kit bit-exact | **STALE** | rtl-sketch/drum_kit.v changed since node/D-drums-bitexact was cut |
-| `D2` | Is an 808, per the reference **fidelity** | **GREEN** | 105 passed in 403.72s (0:06:43) |
+| `D1` | Drum kit bit-exact | **STAMPED** | node/D-drums-bitexact |
+| `D2` | Is an 808, per the reference **fidelity** | **GREEN** | 105 passed in 409.13s (0:06:49) |
 | `D3` | Per-voice measured against targets **fidelity** | **RED** | model/sound_report.py exit 1 |
-| `D4` | Complete 808 -- all 16 sounds | **TODO** | issue #22 |
-| `I1` | Control link carries every write | **TODO** | never run -- `tools/compile_dag.py --run` |
-| `I2` | Whole chip at its pins | **TODO** | never run -- `tools/compile_dag.py --run` |
-| `S1` | Routed on gf180, DRC clean | **GREEN** | pnr/orfs/evidence/synth_top/joined-d1e5068/6_report.json EXISTS ONLY -- no verdict declared |
+| `I1` | Control link carries every write | **GREEN** | verify_ctl: PASS -- all 209 writes reached the register port exactly as sent, every one in |
+| `I2` | Whole chip at its pins | **GREEN** | verify_synth_top: PASS -- 2851 I2S periods decoded from the wire, every one identical to t |
+| `S1` | Routed on gf180, DRC clean | **GREEN** | pnr/orfs/evidence/synth_top/joined-d1e5068/verdict.json passed=True |
 | `S2` | Fits a real shuttle padframe | **BLOCKED** | LibreLane half-slot, in flight: padcells 0 -> 754 placed with all 5 wafer.space IP macros, 73.07 % core utilisation, drum_regs 3,520/3,520 flops placed on the run's own DEF. Detailed routing has NOT completed (iteration 60 of a 64 cap, 1 Metal2 short), so there is no final router DRC count, no post-route antenna check and no post-route STA at any corner. The verdict this node will read is pnr/shuttle/evidence/halfslot-verdict.json ('passed' = the AREA question only); finish it with pnr/shuttle/finish_halfslot.py finish. docs/pnr-shuttle-halfslot.md, PR #348 |
-| `S3` | FPGA build of the real engine | **GREEN** | fpga/reports/ecp5_25f.txt EXISTS ONLY -- no verdict declared |
+| `S3` | FPGA build of the real engine | **GREEN** | fpga/reports/ecp5_25f.txt contains 'RESULT: routed.' |
+
+> **Unvalidated subsystems.** Minimoog voice: no green fidelity evidence -- UNVALIDATED against anything external
 
 <sub>Compiled from `docs/dag.json` by `tools/compile_dag.py`. Status is derived from evidence, not asserted.</sub>
 <!-- DAG:END -->
@@ -412,7 +413,12 @@ the fixed 0.9. At the reference volume nothing clips and `growl-bass` measures
 the cutoff-coefficient ROM in front of the ladder. Three things were measured
 before the widths above were chosen (`model/voice_fx_sweep.py`).
 
-**Aliasing.** Inharmonic energy of a sawtooth, same measurement as DR 0001:
+**Aliasing (historical Hann measurements).** The table records the sawtooth's
+inharmonic energy over 0.5 s using DR 0001's Hann window. To reproduce it,
+run `python model/voice_fx_sweep.py` at [revision `ae87d15c`](https://github.com/2AMLogic/gf180-parasynth/blob/ae87d15c9d66e88fe6af24f633d4742a0bb6f9f3/model/voice_fx_sweep.py).
+The current sweep uses a Blackman-Harris window and prints `REFUSED` with the
+reason when a reading falls outside the estimator's domain. At note 28 the
+harmonic guards cover 53.4% of the spectrum, above the 50% limit.
 
 | note | f0 | naive | float PolyBLEP | fixed PolyBLEP |
 |---:|---:|---:|---:|---:|
@@ -422,8 +428,8 @@ before the widths above were chosen (`model/voice_fx_sweep.py`).
 | 88 | 1319 Hz | −14.8 dB | −31.0 dB | −31.0 dB |
 | 100 | 2637 Hz | −11.9 dB | −28.5 dB | −28.5 dB |
 
-Fixed point loses nothing. The surprise is *why* the reciprocal width does not
-matter for this number: a reciprocal error is constant for a held note, so the
+The historical float and fixed readings agree to the precision shown. A
+reciprocal error is constant for a held note, so the
 waveform error it causes is periodic with f0 and lands on the harmonics — it is
 invisible to an aliasing measure even at 4 bits. The 16-bit width is set by a
 different requirement, tracking the float PolyBLEP inside the Q1.15 LSB (71 LSB
@@ -500,6 +506,7 @@ locks it.
 | `model/` | The fixed-point voice (`voice_fx.py`) and filter (`fixed.py`), their sizing sweeps, renderers, and regression tests |
 | `rtl-sketch/` | The chip's RTL: `synth_top.v` (the top), `spi_ctl.v` (the link) + `stubs/spi_ctl_dr7rev1.v` (revision 1, kept as a control), `drum_regs.v` (the drum control image), `voice_dp.v` + `recip_div.v` (the voice), `ladder_dp.v` / `ladder_dp_n.v` (the ladder, one or N contexts), `modal_dp.v` / `modal_dp_rom.v` (the bank), the drum section (`drum_dp.v` + `drum_kit.v`), `i2s_tx.v`; their benches and the `verify_*.py` drivers, each bit-exact against its model with negative controls (`test_rtl.py`); `area/` (the gf180mcu synthesis flow) |
 | `docs/ARCHITECTURE.md` | The chip: block diagram, signal path, the 256-cycle schedule, multipliers, clock and reset, pins, register map, measured area, what is verified |
+| `docs/ROADMAP.md` | Now / Next / Later: the hand-written ordering of the work, what is blocked and on what. The board and capability graph above stay the source for status |
 | `docs/pnr-synth-top.md` | `synth_top` placed and routed on gf180mcu: die and core (fixed inputs), the utilisation actually achieved, DRC, STA at tt/ss/ff, where the area went block by block, and what `DONT_USE_CELLS` costs |
 | `spec/NUMERIC-CONTRACT.md` | The voice and the drum section as a numeric contract, revision 8, **proposed, not ratified**: every per-sample operation, the seven tables pinned by SHA-256, and the open items. `spec/reference/gen_tables.py --check` fails if any table or hash stops being the model's |
 | `spec/decision-records/` | Why things are the way they are: the filter model (0001), the product (0002), note-on semantics (0003), glide (0004), gain structure (0005), resonance compensation (0006), the control interface (0007), the drum section on the modal bank (0008), the bass drum's frequency (0009), one gate per oscillator (0010) — all proposed |
@@ -509,13 +516,27 @@ locks it.
 ## Playing it
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install numpy sounddevice mido python-rtmidi pyserial
+python3 -m venv .venv && .venv/bin/pip install numpy sounddevice
 .venv/bin/python audition/play.py
 ```
 
+Keyboard audition needs only those two: without mido the player starts in
+keyboard mode and reports `midi in : none -- computer keyboard only`.
+
 `a s d f g h j k` is a white-key octave, `w e t y u` the sharps. `SPACE` holds
-a note on; `[` `]` sweep the cutoff, `-` `=` resonance, `;` `'` drive. A MIDI
-device is auto-detected (CC 74 cutoff, CC 71 resonance, CC 73 drive).
+a note on; `[` `]` sweep the cutoff, `-` `=` resonance, `;` `'` drive.
+
+Optional add-ons, each installed on the line of the tool that needs it:
+
+```bash
+.venv/bin/pip install mido python-rtmidi  # MIDI in for audition/play.py
+.venv/bin/pip install pyserial            # the FPGA UART bridge (fpga/uart_host.py, fpga/ARTY.md)
+```
+
+With mido present a MIDI device is auto-detected (CC 74 cutoff, CC 71
+resonance, CC 73 drive). A broken MIDI backend — python-rtmidi with no ALSA
+sequencer — still fails enumeration at startup; leave the MIDI pair off and
+play from the keyboard there.
 
 ```bash
 .venv/bin/python -m pytest model/ spec/reference -q   # the model's tests

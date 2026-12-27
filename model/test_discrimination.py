@@ -100,6 +100,7 @@ import hashlib
 import hashlib
 import math
 import os
+import pathlib
 import sys
 import warnings
 from dataclasses import dataclass, field
@@ -109,7 +110,11 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "audition"))
+_REFUSAL_TOOLS = str(pathlib.Path(__file__).resolve().parents[1] / "tools")
+if _REFUSAL_TOOLS not in sys.path:
+    sys.path.append(_REFUSAL_TOOLS)
 
+import refusal  # noqa: E402
 from scipy.io import wavfile
 from scipy.signal import butter, sosfilt, sosfiltfilt
 from scipy.stats import beta as beta_dist
@@ -261,8 +266,24 @@ def ref_clips(refdir: str, voices=None, include_unmodelled: bool = False) -> lis
     return out
 
 
+class Refused(refusal.Refused, ValueError):
+    """A WAV this module cannot read: absent, not RIFF, or not 16-bit PCM
+    (#1861). Also a `ValueError`, which the width refusal it carries was
+    before (`tools/test_wav_reader_refusal.py` reads it as one)."""
+
+
 def read_wav(path: str) -> tuple:
-    sr, x = wavfile.read(path)
+    """16-bit PCM WAV to float full scale, `(x, sr)`; REFUSES any other
+    sample width (#817): `/32768` is only the 16-bit divisor, and a 24-bit
+    file (scipy returns left-justified int32) would read 96 dB hot with
+    nothing raised. REFUSES too a path that is not a readable WAV file
+    (#1861): absent, a directory, a git-lfs pointer, 0 bytes."""
+    try:
+        sr, x = wavfile.read(path)
+    except (OSError, ValueError) as exc:
+        raise Refused(f"{path}: unreadable WAV ({exc})") from exc
+    if x.dtype != np.int16:
+        raise Refused(f"{path}: {x.dtype} samples, expected 16-bit PCM (int16)")
     x = x.astype(np.float64)
     if x.ndim > 1:
         x = x.mean(axis=1)
@@ -447,7 +468,8 @@ def dct_ii(x: np.ndarray, n_out: int) -> np.ndarray:
     return (np.cos(np.pi * k * (2 * m + 1) / (2 * n)) @ x) * np.sqrt(2.0 / n)
 
 
-def features(x: np.ndarray, sr: int, floor_clamp: bool = True, extra: bool = False) -> tuple:
+def features(x: np.ndarray, sr: int, floor_clamp: bool = True, extra: bool = False,
+             dphase_floor_ppm: float | None = None) -> tuple:
     """Returns (vector, names). 40 log-mel bands x 4 segments (mean) plus
     20 MFCCs x 4 segments (mean and std) = 320 numbers.
 
@@ -456,7 +478,11 @@ def features(x: np.ndarray, sr: int, floor_clamp: bool = True, extra: bool = Fal
     constant-Q sub-bands and the multi-scale windows. They are deterministic
     transforms handed to the SAME classifier and read on the SAME
     knob-equivalent yardstick -- not a learned judge, and the arm is reported
-    both ways so the cost of the addition is visible."""
+    both ways so the cost of the addition is visible.
+
+    `dphase_floor_ppm` reaches `discrimination_features.jitter_features` and
+    is #768's floor-off arm. It is inert without `extra`, because the 320
+    base columns do not contain `jit.dphase_ar1.seg0`."""
     lm = logmel(x, sr, floor_clamp)
     mf = dct_ii(lm, N_MFCC)
     bounds = np.linspace(0, lm.shape[1], N_SEG + 1).astype(int)
@@ -474,7 +500,7 @@ def features(x: np.ndarray, sr: int, floor_clamp: bool = True, extra: bool = Fal
             names.append(f"mfcc{c:02d}.seg{s}.std")
     if extra:
         import discrimination_features as dfx
-        ev, en = dfx.extra_features(x, sr)
+        ev, en = dfx.extra_features(x, sr, dphase_floor_ppm=dphase_floor_ppm)
         vals = list(vals) + list(ev)
         names = names + en
     return np.asarray(vals, dtype=float), names
@@ -883,34 +909,6 @@ def _degrade_envs(voice: str):
     return base
 
 
-def _cy_hi_amp(target_ratio: float) -> float:
-    """M_CYHI's amp that puts the cymbal's 5-13 kHz / 2-5 kHz energy at
-    `target_ratio`. Band power is quadratic in the amp, so one calibration
-    render fixes the law exactly -- the same closed form the snare's partial
-    balance and both envelope peaks already use, rather than a search."""
-    ratio0, amp0 = _calibrate()["cy_tone"]
-    return float(min(1.0, amp0 * math.sqrt(max(target_ratio, 1e-12) / max(ratio0, 1e-12))))
-
-
-def _cy_decay_scale(target_tau: float) -> float:
-    """The factor on E_CYD and E_CYL that puts the rendered voice's measured
-    tau at `target_tau`.
-
-    Two calibration renders, not one: the DECAY knob scales two of the three
-    cymbal envelopes and leaves the 12 ms one alone (drums_fx CY_TAU_SHORT),
-    so the whole voice is NOT a clean time-scaling of itself and a
-    single-point solve would be wrong by the short band's share. Fitting
-    log tau against log k through two points and inverting is exact to the
-    extent the relation is a power law, and is refused -- the factor is
-    clamped to the measured bracket -- outside it."""
-    (k1, t1), (k2, t2) = _calibrate()["cy_decay"]
-    if t1 <= 0 or t2 <= 0 or abs(math.log(t2 / t1)) < 1e-9:
-        return 1.0
-    a = math.log(k2 / k1) / math.log(t2 / t1)
-    k = k1 * (max(target_tau, 1e-6) / t1) ** a
-    return float(min(8.0, max(0.05, k)))
-
-
 def kit_at(voice: str, knobs: tuple, laws: dict, arm: str = "ours"):
     """The reference kit with this voice's knobs applied through the fitted
     law, then the arm's modification. Returns a write list."""
@@ -976,13 +974,17 @@ def kit_at(voice: str, knobs: tuple, laws: dict, arm: str = "ours"):
         kit_f0, kit_q, _ = dx.TOM_PRESET[voice]
         set_mode(m, f0, kit_q * f0 / kit_f0)
     elif voice == "CY":
-        tone, decay = knobs
-        set_mode(dx.M_CYHI, dx.CY_HI_HZ, dx.CY_HI_Q,
-                 _cy_hi_amp(laws["CY.tone_ratio"](tone)), num=dx.BP)
-        k = _cy_decay_scale(laws["CY.decay_tau"](decay))
-        for e in (dx.E_CYD, dx.E_CYL):
-            set_env(e, dx.CY, k * _env_tau_from_reg(base[dx.A_ENV + e * dx.ENV_STRIDE + 2]),
-                    base[dx.A_ENV + e * dx.ENV_STRIDE + 1] / dx.FULL24)
+        # #413: delegated. The old branch solved TONE for the REFERENCE's own
+        # band ratio (`CY.tone_ratio`, so it reproduced the recording it was
+        # judged against by construction) and DECAY through a clamped two-point
+        # power law whose E_CYL tau ran off the end of the Q0.16 rate register
+        # (7.5 and 10.0 rendered bit-identical). Both are gone: the image comes
+        # from the one shared constructor, `cymbal_candidate.shipped_knob_kit`,
+        # which at the anchor writes nothing, so it IS the shipped kit. `laws`
+        # is accepted for compatibility and deliberately unread for CY.
+        import cymbal_candidate as cc
+        base.clear()
+        base.update(dict(cc.shipped_knob_kit(knobs[0], knobs[1], sound=voice)))
 
     # --- the arm ------------------------------------------------------------
     if arm == "docfix":
@@ -1096,24 +1098,6 @@ def _calibrate():
     lo = float((y0[:w] ** 2).sum()) * band_share(y0[:w], sr, 0.0, 300.0)
     hi = max(1e-12, float((y1[:w] ** 2).sum()) * band_share(y1[:w], sr, 300.0, 20000.0))
     _CAL["bd"] = (lo, hi, 0.06)
-    # CY TONE: the rendered 5-13 kHz / 2-5 kHz ratio at the kit's own M_CYHI
-    # amp. CY DECAY: the rendered tau at two scalings of E_CYD and E_CYL.
-    img = {a: v for a, v in dx.kit_with_sounds("CY")}
-    c0, sr = _render_raw(dx.CY, sorted(img.items()))
-    _CAL["cy_tone"] = (band_share(c0, sr, 5000.0, 13000.0)
-                       / max(band_share(c0, sr, 2000.0, 5000.0), 1e-9),
-                       img[dx.A_MODE + dx.M_CYHI * dx.MODE_STRIDE + 2] / 65536.0)
-    pts = []
-    for k in (1.0, 2.0):
-        w = dict(img)
-        for e in (dx.E_CYD, dx.E_CYL):
-            for a, v in dx.env_writes(e, dx.CY,
-                                      k * _env_tau_from_reg(img[dx.A_ENV + e * dx.ENV_STRIDE + 2]),
-                                      img[dx.A_ENV + e * dx.ENV_STRIDE + 1] / dx.FULL24):
-                w[a] = v
-        y, sy = _render_raw(dx.CY, sorted(w.items()))
-        pts.append((k, measure_tau(y, sy)))
-    _CAL["cy_decay"] = tuple(pts)
     return _CAL
 
 
@@ -1165,12 +1149,6 @@ def render(voice: str, knobs: tuple, laws: dict, arm: str = "ours") -> tuple:
     the same circuit, but that is luck, and LC would fire stop 3 (HT)."""
     import drums_fx as dx
     return _render_raw(dx.SOUND_STOP[voice], kit_at(voice, knobs, laws, arm))
-
-
-def ours_clips(voices, arm: str, refs) -> list:
-    """One of our clips for every real clip, at the same knobs. Matching the
-    settings one for one is what makes the paired test possible."""
-    return [Clip(c.voice, c.knobs, arm) for c in refs if c.voice in voices]
 
 
 # ---------------------------------------------------------------------------
@@ -1581,7 +1559,11 @@ def distance_curve(refdir, cache, voice, matrix_fn, level_match=True, floor_clam
 
 def ours_distance(refs, cache, voice, arm, matrix_fn, test_only=True, scale=None) -> float:
     """Median feature-space distance between the real machine and our render
-    at the SAME knob setting, over the held-out settings."""
+    at the SAME knob setting, over the held-out settings.
+
+    Our arm is one of our clips for every real clip, at the same knobs;
+    matching the settings one for one is what makes the paired distance
+    possible."""
     use = [c for c in refs if c.voice == voice and (c.is_test or not test_only)]
     if not use:
         use = [c for c in refs if c.voice == voice]
@@ -1762,6 +1744,125 @@ def _tone(f, sr=44100, dur=WINDOW_S + 0.05, tau=0.05, seed=0):
     t = np.arange(int(dur * sr)) / sr
     rng = np.random.default_rng(seed)
     return np.sin(2 * np.pi * f * t) * np.exp(-t / tau) + 1e-4 * rng.standard_normal(len(t))
+
+
+def test_the_dphase_floor_override_reaches_the_column_the_run_reports():
+    """CHECK THAT THE THING BEING TESTED IS THE THING THAT SHIPS (#768).
+
+    The floor-off arm is only a control over #763 if the flag travels the
+    whole path the run uses -- argparse, `discrimination_run._featurise`,
+    `features`, `discrimination_features.extra_features`, `jitter_features`
+    -- and arrives at the column. The hooks existed from #763 and reached
+    none of it: `extra_features` called `jitter_features(x, sr)` with neither
+    argument, so a run could not turn the floor off however the flag was
+    spelled, and an A/B driven from the CLI would have produced two identical
+    arms and a confident null result.
+
+    The second half matters as much as the first: the override must move
+    `jit.dphase_ar1.seg0` and NOTHING else. If it moved a second column the
+    A/B would be a test of the floor plus whatever else came with it."""
+    import discrimination_features as dfx  # noqa: F401  (the module under the flag)
+    sr = 44100
+    t = np.arange(int(0.24 * sr)) / sr
+    under = np.sin(2 * np.pi * 410.0 * t)   # 0.47 ppm: under any sane floor
+
+    on, names = features(under, sr, True, True)
+    off, _ = features(under, sr, True, True, dphase_floor_ppm=0.0)
+    i = names.index("jit.dphase_ar1.seg0")
+    assert on[i] == 0.0, on[i]
+    assert off[i] != 0.0, (
+        "with the floor off this column must report the autocorrelation of "
+        "the numerical noise -- that is the pre-#763 behaviour the A/B is "
+        "the control for, and if it is still zero the flag did not arrive")
+
+    moved = [nm for nm, x, y in zip(names, on, off) if x != y]
+    assert moved == ["jit.dphase_ar1.seg0"], (
+        f"the floor override moved {moved}: the A/B would not isolate #763")
+
+    # the base 320 do not contain the column, so the flag is inert there
+    b_on, _ = features(under, sr, True, False)
+    b_off, _ = features(under, sr, True, False, dphase_floor_ppm=0.0)
+    assert np.array_equal(b_on, b_off)
+
+
+def test_ms_windows_cannot_silently_share_a_grouping_label():
+    """The ms.* buckets are keyed on a LOSSY label; assert it is still
+    distinct (#939).
+
+    `extra_group` buckets every `ms*` column on field 0 of its name --
+    `ms4ms.20-200Hz.seg0` -> `ms.4ms` -- and that token is `%.0f`, which
+    renders 4.4e-3 and 4.0e-3 identically ("4"). The grouping is healthy as
+    committed only because the three MS_WINDOWS_S values happen to round
+    apart; nothing asserted it, so a future window added beside a near
+    neighbour would merge two windows into one double-width bucket: #929's
+    exact failure shape (grouped permutation importance shuffling 12 columns
+    where its neighbours shuffle 6), visible only as "one bucket looks
+    unusually large".
+
+    `ms_window_ms_label` owns the token, so this test reads the SHIPPED
+    format, not a copy of it. Two halves, per verification-rules rule 8: the
+    precondition holds for the committed windows with the shipped names
+    landing one equal-size bucket per window -- and the SAME distinctness
+    check, run on a tuple chosen to collide, is shown to report the
+    collision. A guard that cannot fail checks nothing."""
+    import discrimination_features as dfx
+
+    def distinct(ws):
+        labs = [dfx.ms_window_ms_label(T) for T in ws]
+        return len(set(labs)) == len(labs), labs
+
+    ok, labs = distinct(dfx.MS_WINDOWS_S)
+    assert ok, (
+        f"MS_WINDOWS_S {dfx.MS_WINDOWS_S} renders {labs}: two windows share "
+        "one ms.* bucket, so grouped permutation importance would shuffle a "
+        "double-width bucket and read as one (#939; the shape #929 fixed for "
+        "MPD). Give the colliding windows a distinct %.0f label, or widen the "
+        "format deliberately and rename every consumer with it")
+
+    # The shipped names, not the label arithmetic: one bucket per window of
+    # len(MS_BANDS_HZ) each, and the msd* columns hit the earlier `msd`
+    # branch -- they must never be counted into a window bucket.
+    names = dfx.extra_names()
+    buckets: dict = {}
+    for nm in names:
+        if nm.startswith("msd"):
+            assert dfx.extra_group(nm) == "ms.scale-difference", nm
+            continue
+        g = dfx.extra_group(nm)
+        if g is not None and g.startswith("ms."):
+            buckets.setdefault(g, []).append(nm)
+    expected = {f"ms.{dfx.ms_window_ms_label(T)}ms": len(dfx.MS_BANDS_HZ)
+                for T in dfx.MS_WINDOWS_S}
+    sizes = {b: len(cols) for b, cols in buckets.items()}
+    assert sizes == expected, (
+        f"ms.* buckets {sizes} != one bucket of {len(dfx.MS_BANDS_HZ)} per "
+        f"window {expected}: a window's columns have merged or drifted")
+
+    # CONTROL: the same check on a tuple chosen to collide must report it --
+    # through the predicate's OWN verdict, not a recomputation of it: a
+    # recomputation stays green under a defeated guard, which is exactly the
+    # input this control must turn red on.
+    ok_c, labs_c = distinct((4.0e-3, 4.4e-3, 25.0e-3))
+    assert not ok_c, (
+        f"the distinctness guard passed on (4.0e-3, 4.4e-3, 25.0e-3) -> "
+        f"{labs_c}: the control cannot collide, so the precondition above is "
+        "unguarded and this test checks nothing")
+
+    # ...and the harm is real, not just a repeated label: the shipped
+    # grouper merges BOTH colliding windows' band columns into ONE bucket of
+    # 2 * len(MS_BANDS_HZ) -- #929's double-width bucket, which grouped
+    # permutation importance shuffles as one.
+    coll_names = [f"ms{dfx.ms_window_ms_label(T)}ms.{lo:.0f}-{hi:.0f}Hz.seg0"
+                  for T in (4.0e-3, 4.4e-3) for lo, hi in dfx.MS_BANDS_HZ]
+    merged: dict = {}
+    for nm in coll_names:
+        g = dfx.extra_group(nm)
+        merged.setdefault(g, []).append(nm)
+    assert {b: len(cols) for b, cols in merged.items()} == {
+        f"ms.{labs_c[0]}ms": 2 * len(dfx.MS_BANDS_HZ)}, (
+        f"the shipped grouper did not merge both colliding windows into one "
+        f"double-width bucket ({dict(merged)}): the control does not "
+        "reproduce #929's failure shape, so the precondition is unguarded")
 
 
 def test_window_is_shorter_than_every_reference_file():
@@ -2118,6 +2219,40 @@ def test_the_extra_columns_append_and_never_reorder_the_original_320():
     assert "jit.stability" in g and "jit.period" in g and "ms.scale-difference" in g
 
 
+def test_each_mpd_stride_is_its_own_grouping_bucket():
+    """#929: `extra_group()` bucketed MPD columns by `nm.split(".")[1]`, which
+    is the DECIMALS of the stride, not the stride: `mpd10.00ms` and
+    `mpd5.00ms` both formatted to `mpd.00ms`, so six strides collapsed into
+    five buckets and grouped permutation importance shuffled 16 columns (two
+    strides x 4 stats x 2 segments) where every other MPD bucket shuffles 8.
+
+    Names are built through the real `mpd_features` naming via `extra_names()`
+    -- the same strings the study ships -- and asserted per stride, not by
+    count. The guard-defeating input (docs/verification-rules.md rule 8): a
+    bucket-count assertion alone would pass a fix that merged two strides and
+    split another to keep the total at six, and `%.2f` always renders one
+    `.`, so the test pins the exact bucket derived from each stride and the
+    equal 8-column size, not just the number of buckets.
+
+    Red on `main` as of 2026-11-17: `mpd.00ms` carries 16 columns, the other
+    four buckets 8 each."""
+    import discrimination_features as dfx
+    names = dfx.extra_names()
+    mpd_names = [nm for nm in names if nm.startswith("mpd")]
+    assert len(mpd_names) == 6 * 4 * dfx.MPD_SEGS, len(mpd_names)
+    for T in dfx.MPD_PERIODS_S:
+        prefix = f"mpd{T * 1e3:.2f}ms."
+        stride_names = [nm for nm in mpd_names if nm.startswith(prefix)]
+        assert len(stride_names) == 4 * dfx.MPD_SEGS, (prefix, stride_names)
+        expected = f"mpd.{T * 1e3:.2f}ms"
+        got = {dfx.extra_group(nm) for nm in stride_names}
+        assert got == {expected}, (prefix, got)
+    buckets = {k: len(v) for k, v in feature_groups(names).items()
+               if k.startswith("mpd.")}
+    assert set(buckets) == {f"mpd.{T * 1e3:.2f}ms" for T in dfx.MPD_PERIODS_S}, buckets
+    assert set(buckets.values()) == {4 * dfx.MPD_SEGS}, buckets
+
+
 def test_the_cross_validation_grouping_does_not_move_between_processes():
     """The defect that made this study's accuracies unreproducible: `hash()`
     on a str is salted per process, so the grouped inner CV saw different
@@ -2151,3 +2286,19 @@ def test_the_frozen_ruler_makes_the_two_distances_commensurate():
     # property that hides the mismatch rather than the property we want
     assert np.allclose(_zspace(None, np.vstack([a, b])),
                        _zspace(None, np.vstack([a * 7.0, b * 7.0])))
+
+
+# ---- #413: the CY knob branch is the shipped constructor, not a fitted law ----
+def test_cy_knob_render_is_delegated_and_reads_no_fitted_law():
+    """`kit_at("CY", ...)` used to solve TONE for the reference's own band ratio
+    and DECAY through a clamped power law (7.5 and 10.0 rendered bit-identical).
+    Pass NO laws: if the branch still read `CY.tone_ratio` / `CY.decay_tau` this
+    would KeyError, and the anchor must be the shipped image exactly."""
+    import cymbal_candidate as cc
+    import drums_fx as dx
+    assert not hasattr(sys.modules[__name__], "_cy_hi_amp")
+    assert not hasattr(sys.modules[__name__], "_cy_decay_scale")
+    assert dict(kit_at("CY", (5.0, 2.5), {})) == dict(dx.kit_with_sounds("CY"))
+    img75, img10 = dict(kit_at("CY", (5.0, 7.5), {})), dict(kit_at("CY", (5.0, 10.0), {}))
+    assert img75 != img10                                  # the historical saturation
+    assert img10 == dict(cc.shipped_knob_kit(5.0, 10.0))   # one constructor, not two

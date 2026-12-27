@@ -82,6 +82,23 @@ REFUSALS (a depth is refused, not answered)
   * the band holds no energy above its floor;
   * the record is shorter than the common analysis window (see next).
 
+THE EXIT STATUS OF A RUN IN WHICH SOMETHING REFUSED (#1765, the #1699 ruling)
+------------------------------------------------------------------------------
+A refusal that is recorded in band ({"refused": ...}) and printed is still a
+row with no number in it, so a process that goes on to exit 0 reads as PASS to
+anything that looks only at the exit status. `main` therefore returns
+`exit_contract.REFUSED` (2, which `tools/run_all.py` renders NO-VERDICT) when a
+row that was SUPPOSED to answer refused: a requested setting refusing in every
+window that ran for any reason but the documented short-record one, any
+refusal in the noise-floor control, or a refused `--candidate`. The measured
+rows are still printed and still written to `--out`, which carries the list
+under `unexpected_refusals`. The short-record refusals are not refusals of the
+run -- a Fischer record shorter than one window is what three windows exist
+for -- and a clean `--all-settings` corpus exits 0 with its twenty by-design
+refusals (five at 2.0 s, fifteen at 3.5 s) present. `unexpected_refusals()`
+states the whole rule, including the one case in which "refused in every
+window" is still by design.
+
 THE PRECONDITION THAT IS ASSERTED, NOT ASSUMED
 ----------------------------------------------
 A Schroeder curve is computed from the END of the record backwards, so its
@@ -164,6 +181,25 @@ renders read is the downward one: `rho-tracks` is a planted SLOWER low component
 its own skirt baseline). A suite with only the first would have had no control
 at all on the sign it is actually used to report.
 
+`FORWARD_INTEGRAL` must ANSWER WRONG, never refuse (#1869). It integrates
+from the strike instead of from the end, so its curve is the cumulative energy
+ARRIVED, rising to 0 dB, and the level crossing is read where that curve
+REACHES the depth: T(d) becomes the time by which a fraction 10^(d/10) of the
+energy has arrived, -(tau/2)ln(1-10^(d/10)) for one exponential -- 1/21.9 of
+the Schroeder time at -10 dB. That reddens `edt-known` on a NUMBER (0.052 of
+the planted time), which no defect had ever done. Until #1869 the defect
+normalised by `sch[0]`, the first sample rather than the total, and produced
+no measurement at all: it raised Refused where that sample sat below the
+floor and answered None at every depth where it sat above, and `check()`
+credited the refusal as a catch. Two readings were traced first and rejected.
+Normalised by its own total but still read as the first sample AT OR BELOW the
+depth, the rising curve answers 0.00 ms at every depth on every record, and
+`measure()` then dies on 0/0 computing rho. Integrated forward and read
+back-to-front, it crosses late and the end-margin guard refuses every depth:
+red through None, which is the refusal again. All four readings are re-run by
+`tools/probes/cymbal_low_tail_forward_trace.py`, which fails if any of them
+stops behaving this way.
+
 Wrong-then-right rate of this module: 5 of the numbers below were wrong before
 they were right, and the controls caught all five rather than inspection.
   1. `t_edt` said a Schroeder curve falls 2*8.686/tau dB/s, so every planted
@@ -210,6 +246,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "model"), str(ROOT / "tools")]
 import run_case as rc  # noqa: E402
 import cymbal_bands as cb  # noqa: E402
+from exit_contract import REFUSED  # noqa: E402  -- 2: the declared refusal status
+import refusal
+from finite_number import is_finite_number  # noqa: E402
 
 # FROZEN before this module was used to judge anything (#400 acceptance 1).
 LOW_BANDS = {"M": (891.0, 2828.0), "Mn": (891.0, 1782.0)}
@@ -231,8 +270,23 @@ ONSET_S = 0.005                  # the click window of the onset-confound figure
 LEAK_HZ = (3450.0, 7100.0, 10320.0)
 
 
-class Refused(RuntimeError):
+class Refused(refusal.Refused, RuntimeError):
     pass
+
+
+class TooShort(Refused):
+    """`_trim`'s refusal: the record LOADED, and is shorter than the window
+    asked for -- the one refusal this module documents as by design (the
+    DECAY-length table in the module docstring). It carries the record's own
+    length because that is what `unexpected_refusals` excuses a refusal on: a
+    1.501 s DECAY 00 file refusing a 3.5 s window is the table, and a 1.0 s
+    file refusing all three is a damaged corpus, and both say "less than the
+    common analysis window"."""
+
+    def __init__(self, have_s: float, need_s: float):
+        super().__init__(f"record is {have_s:.3f} s after t=0, "
+                         f"less than the {need_s:.3f} s common analysis window")
+        self.have_s, self.need_s = have_s, need_s
 
 
 # --------------------------------------------------------------------------
@@ -260,8 +314,7 @@ def _trim(y, sr, trim_s):
     o = rc.required_lead_samples(sr)
     need = o + int(round(trim_s * sr))
     if len(y) < need:
-        raise Refused(f"record is {(len(y) - o) / sr:.3f} s after t=0, "
-                      f"less than the {trim_s:.3f} s common analysis window")
+        raise TooShort((len(y) - o) / sr, trim_s)
     return np.asarray(y[:need], dtype=np.float64)
 
 
@@ -280,17 +333,19 @@ def schroeder_times(x, sr, depths=DEPTHS, *, defect=None) -> dict:
         raise Refused("band is silent")
     q = p - (0.0 if defect == "NO_FLOOR_SUB" else floor)
     q = np.maximum(q, 0.0)
-    sch = np.cumsum(q[::-1])[::-1] if defect != "FORWARD_INTEGRAL" else np.cumsum(q)
-    if sch[0] <= 0:
+    fwd = defect == "FORWARD_INTEGRAL"
+    sch = np.cumsum(q) if fwd else np.cumsum(q[::-1])[::-1]
+    ref = float(sch[-1] if fwd else sch[0])     # the band's total energy, whichever end it lands at
+    if ref <= 0:
         raise Refused("band holds no energy above its floor")
-    c = 10 * np.log10(np.maximum(sch / sch[0], 1e-30))
+    c = 10 * np.log10(np.maximum(sch / ref, 1e-30))
     t = np.arange(len(c)) / sr
     lvl_end = 10 * math.log10(max(float(np.mean(env[-sm:])), 1e-30) / pk)
     floor_db = 10 * math.log10(max(floor, 1e-30) / pk)
     out = {"floor_db_re_peak": round(floor_db, 2), "times_ms": {}, "refused": {}, "margin_db": {}}
     for d in depths:
         key = f"{d:.0f}"
-        i = np.nonzero(c <= d)[0]
+        i = np.nonzero(c >= d)[0] if fwd else np.nonzero(c <= d)[0]
         if not len(i):
             out["times_ms"][key] = None
             out["refused"][key] = f"the energy curve never reaches {d:.0f} dB"
@@ -604,15 +659,24 @@ def fischer(refs: pathlib.Path, settings=None, *, trim_s=TRIM_S) -> dict:
     function of the DECAY code -- 1.501 s at DECAY 00, 2.001 at 25, 2.501 at 50,
     3.501 at 75 and 4.001 at 10 -- so NO single window covers all 25, and the
     two frozen windows this module reports (1.5 s, which every file supports,
-    and 2.0 s, which 20 of 25 support) are never mixed in one comparison."""
+    and 2.0 s, which 20 of 25 support) are never mixed in one comparison.
+
+    A short record's entry carries its length as `record_s` beside the reason
+    (`TooShort`): the mark `unexpected_refusals` excuses a refusal on."""
     out = {}
     for s in (settings or [f"CY{t}{d}" for t in cb.CODES for d in cb.CODES]):
         p = refs / "cy8" / f"{s}.WAV"
-        x, sr = cb._load(p)
+        # the base class, not this module's sibling: cb._load and rc.prepare
+        # raise THEIR modules' Refused (#1160), which `except Refused` here
+        # never caught -- a refusing record exited 1 as a traceback, a refusal
+        # rendered as a FAIL result.
         try:
+            x, sr = cb._load(p)
             out[s] = measure(rc.prepare(x, sr, side=p.name), sr, trim_s=trim_s)
-        except Refused as e:
+        except refusal.Refused as e:
             out[s] = {"refused": str(e)}
+            if isinstance(e, TooShort):
+                out[s]["record_s"] = round(e.have_s, 3)
     return out
 
 
@@ -787,11 +851,18 @@ def noise_floor_control(refs, setting="CY5025", *, trim_s=TRIM_S, band="M") -> d
     the matched floor and 10 dB noisier still."""
     x, sr = rc.render_drum_solo("CY")
     ours = rc.prepare(x, sr, side="shipped CY")
-    p = pathlib.Path(refs) / "cy8" / f"{setting}.WAV"
-    rx, rsr = cb._load(p)
-    ref = rc.prepare(rx, rsr, side=p.name)
     m_ours = measure(ours, sr, trim_s=trim_s)
-    m_ref = measure(ref, rsr, trim_s=trim_s)
+    p = pathlib.Path(refs) / "cy8" / f"{setting}.WAV"
+    # base class again (#1160): a refusing reference record is a refusal of the
+    # whole control, reported as such, not an exit-1 traceback out of main.
+    try:
+        rx, rsr = cb._load(p)
+        ref = rc.prepare(rx, rsr, side=p.name)
+        m_ref = measure(ref, rsr, trim_s=trim_s)
+    except refusal.Refused as e:
+        return {"setting": setting, "band": band, "trim_s": trim_s,
+                "ours": {"rho_M": m_ours["rho"]["M"], "rho_Mn": m_ours["rho"]["Mn"]},
+                "refused": str(e)}
     f_ours = m_ours["bands"][band]["floor_db_re_peak"]
     f_ref = m_ref["bands"][band]["floor_db_re_peak"]
     out = {"setting": setting, "band": band, "trim_s": trim_s,
@@ -864,7 +935,20 @@ def summarise(res: dict) -> dict:
     REFUSES a JSON whose `controls_pass` is not true. The tool that wrote the
     file already refuses in that case, so this is the second gate on the same
     precondition -- deliberately, because the JSON is what a reader picks up
-    later, by which time the console output is gone."""
+    later, by which time the console output is gone.
+
+    REFUSES also a skirt-baseline aggregate or a render's rho that is not a
+    finite number (#2110). Five numbers are read here rather than computed, and
+    a NaN compares with nothing: a NaN baseline top had every 808 FAIL to clear
+    it, so the row printed 0/10 where the scorecard quotes 10/10, and a NaN in
+    any of the other four printed as `nan` in its column -- exit 0 either way.
+    `None` is not that: it is a depth that record refused, and it stays.
+
+    REFUSES also a rho that is not a finite number (#2081). `min()` and
+    `max()` drop a NaN that is not the first setting and keep one that is, so
+    `argmin` / `argmax` would name another 808 and the median would come back
+    NaN, in a row that still prints. `None` is not that: it is a depth the 808
+    refused, and the setting stays out of the row."""
     if not res.get("controls_pass"):
         raise Refused("this result file's own controls did not pass; it may not be summarised")
     sb = res["skirt_baseline"]
@@ -874,11 +958,27 @@ def summarise(res: dict) -> dict:
         rows = {}
         for band in ("M", "Mn"):
             for depth in ("-5", "-10"):
-                v = {k: m["rho"][band][depth] for k, m in answered.items()
-                     if m["rho"][band][depth] is not None}
+                v = {}
+                for k, m in answered.items():
+                    x = m["rho"][band][depth]
+                    if x is None:
+                        continue
+                    if not is_finite_number(x):
+                        raise Refused(f"window {wname}: 808 {k}'s rho_{band}({depth}) is {x!r}, "
+                                      "which is not a finite number; the file may not be summarised")
+                    v[k] = x
                 if not v:
                     continue
                 b = sb[f"{band}_{depth}"]
+                cand = w.get("candidate", {}).get("rho", {}).get(band, {}).get(depth)
+                for field, x in ((f"skirt_baseline {band}_{depth} min", b["min"]),
+                                 (f"skirt_baseline {band}_{depth} max", b["max"]),
+                                 (f"skirt_baseline {band}_{depth} median", b["median"]),
+                                 (f"shipped rho_{band}({depth})", w["shipped"]["rho"][band][depth]),
+                                 (f"candidate rho_{band}({depth})", cand)):
+                    if x is not None and not is_finite_number(x):
+                        raise Refused(f"window {wname}: {field} is {x!r}, which is not a finite number; "
+                                      "the file may not be summarised")
                 vals = sorted(v.values())
                 rows[f"{band}{depth}"] = {
                     "n_808": len(v), "min": vals[0], "max": vals[-1],
@@ -887,7 +987,7 @@ def summarise(res: dict) -> dict:
                     "baseline_min": b["min"], "baseline_max": b["max"], "baseline_median": b["median"],
                     "n_808_above_baseline_max": sum(1 for x in vals if x > b["max"]),
                     "shipped": w["shipped"]["rho"][band][depth],
-                    "candidate": w.get("candidate", {}).get("rho", {}).get(band, {}).get(depth),
+                    "candidate": cand,
                 }
         out["windows"][wname] = {
             "n_answered": len(answered),
@@ -928,6 +1028,56 @@ def _row(label, m) -> str:
             + f"  | onset M-Ln {m['onset_excess_db']['M']}")
 
 
+def unexpected_refusals(res: dict) -> list[str]:
+    """The rows of a `main` result that were supposed to answer and hold no
+    number, named; empty on a clean run. `main` returns `exit_contract.REFUSED`
+    when it is not (#1765, the #1699 ruling). Meant for a result `main` has just
+    built: every place that records a refusal and lets the run continue is read
+    here, and there are three.
+
+    A requested Fischer setting is UNEXPECTED when it refused in every window
+    that ran AND its refusals are not all the documented short-record kind:
+    `_trim` refusing (`TooShort`) a record at least as long as the shortest
+    frozen window, 1.5 s, which every setting supports. DECAY 00 at 2.0 s and at
+    3.5 s is that, and answers at 1.5 s. An unreadable file, a record cut into
+    its strike, or one shorter than 1.5 s is not, and refuses wherever it is
+    asked. The record's LENGTH is read, not only the count of windows, because
+    `--windows 3.5` alone makes fifteen settings refuse in the only window that
+    ran and every one of them is by design: counting windows alone would make
+    that run REFUSED for good, and excusing the KIND alone would pass a 1.0 s
+    file that refuses with the same words. A record between 1.5 s and its DECAY
+    code's documented length is classed by design -- that table is prose and a
+    test, not something this function looks up.
+
+    Any refusal in the noise-floor control -- at its top level, or in either of
+    its two runs -- or in a `--candidate` result is unexpected: the control is
+    what decides whether the rho gap is a floor artefact, the candidate is half
+    of the comparison, and nothing documents either one refusing."""
+    out, windows = [], res.get("windows", {})
+    for s in sorted({s for w in windows.values() for s in w["fischer"]}):
+        refused = {wn: w["fischer"][s] for wn, w in windows.items() if "refused" in w["fischer"].get(s, {})}
+        if not refused:
+            continue
+        lengths = [m["record_s"] for m in refused.values() if "record_s" in m]
+        if len(lengths) == len(refused) and min(lengths) >= min(WINDOWS_S):
+            continue                        # shorter than these windows: by design
+        if len(refused) < len(windows):
+            continue                        # it answered in another window
+        out.append(f"808 {s} refused in every window ({', '.join(refused)}): "
+                   f"{next(iter(refused.values()))['refused']}")
+    n = res.get("noise_floor_control") or {}
+    if "refused" in n:
+        out.append(f"noise-floor control ({n['setting']}, {n['band']} band): {n['refused']}")
+    for tag, r in n.get("runs", {}).items():
+        if "refused" in r:
+            out.append(f"noise-floor control, {tag} run: {r['refused']}")
+    for wname, w in windows.items():
+        c = w.get("candidate")
+        if c is not None and "refused" in c:
+            out.append(f"candidate in the {wname} window: {c['refused']}")
+    return out
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--refs", default=str(rc.configured_refs()))
@@ -947,7 +1097,7 @@ def main(argv=None) -> int:
             print_summary(json.loads(a.report.read_text()))
         except Refused as e:
             print(f"REFUSED: {e}")
-            return 1
+            return REFUSED            # was 1: run_all.py reads 1 as a RESULT
         return 0
 
     if a.check:
@@ -964,7 +1114,7 @@ def main(argv=None) -> int:
     print("\n".join(lines))
     if not ok:
         print("REFUSED: the measurement's own controls do not pass; no result is reported")
-        return 1
+        return REFUSED            # was 1: a refusal, not a mismatch -- no result exists
 
     settings = None if a.all_settings else ["CY5025"]
     res["windows"] = {}
@@ -972,7 +1122,10 @@ def main(argv=None) -> int:
         w = {"fischer": fischer(pathlib.Path(a.refs), settings, trim_s=trim_s),
              "shipped": shipped(trim_s=trim_s)}
         if a.candidate:
-            w["candidate"] = candidate(trim_s=trim_s)
+            try:
+                w["candidate"] = candidate(trim_s=trim_s)
+            except refusal.Refused as e:      # ce.calibrate raises the base (#1160)
+                w["candidate"] = {"refused": str(e)}
         res["windows"][f"{trim_s:.1f}s"] = w
         print(f"\n=== common analysis window {trim_s:.1f} s ===")
         print(f"{'record':14s} " + " ".join(f"{d:>5.0f}" for d in DEPTHS)
@@ -994,18 +1147,22 @@ def main(argv=None) -> int:
             f"(median {sb[f'{b}_{d:.0f}']['median']:.3f})" for d in (-5.0, -10.0, -20.0)))
     if "2.0s" in res["windows"]:
         n = res["noise_floor_control"] = noise_floor_control(a.refs, "CY5025")
-        print(f"\nnoise-floor control (M band, {n['setting']}, {n['trim_s']} s window):")
-        print(f"  as measured:  ours floor {n['ours_floor_db']:8.2f} dB  rho(-10) {n['ours']['rho_M']['-10']}"
-              f"   |   808 floor {n['ref_floor_db']:8.2f} dB  rho(-10) {n['ref']['rho_M']['-10']}")
-        print(f"  the {n['cleaner']} record is the cleaner one, so noise is added to {n['noise_added_to']}")
-        for tag, r in n["runs"].items():
-            if "refused" in r:
-                print(f"  {tag:16s} REFUSED: {r['refused']}")
-            else:
-                print(f"  {tag:16s} floor {r['floor_db']:8.2f} dB   rho(-10) {r['rho_M']['-10']}")
-        if "moved_toward_other_by" in n:
-            print(f"  gap in rho(-10) before {n['gap_before']}; the matched floor closed it by "
-                  f"{n['moved_toward_other_by']}")
+        if "refused" in n:
+            print(f"\nnoise-floor control (M band, {n['setting']}, {n['trim_s']} s window): "
+                  f"REFUSED: {n['refused']}")
+        else:
+            print(f"\nnoise-floor control (M band, {n['setting']}, {n['trim_s']} s window):")
+            print(f"  as measured:  ours floor {n['ours_floor_db']:8.2f} dB  rho(-10) {n['ours']['rho_M']['-10']}"
+                  f"   |   808 floor {n['ref_floor_db']:8.2f} dB  rho(-10) {n['ref']['rho_M']['-10']}")
+            print(f"  the {n['cleaner']} record is the cleaner one, so noise is added to {n['noise_added_to']}")
+            for tag, r in n["runs"].items():
+                if "refused" in r:
+                    print(f"  {tag:16s} REFUSED: {r['refused']}")
+                else:
+                    print(f"  {tag:16s} floor {r['floor_db']:8.2f} dB   rho(-10) {r['rho_M']['-10']}")
+            if "moved_toward_other_by" in n:
+                print(f"  gap in rho(-10) before {n['gap_before']}; the matched floor closed it by "
+                      f"{n['moved_toward_other_by']}")
 
     print("\nonset (click) sensitivity: " + ", ".join(
         f"click {r['click_db']} dB: rho {r['rho_M_-10']}, onset M-Ln {r['onset_excess_db']} dB"
@@ -1020,9 +1177,18 @@ def main(argv=None) -> int:
                                    capture_output=True, text=True).stdout.strip()
     res["sources_dirty"] = subprocess.run(["git", "diff", "--quiet", "HEAD", "--", "model", "tools"],
                                           cwd=ROOT).returncode != 0
+    # Decided before `--out` is written, so the file carries its own verdict:
+    # the console line is gone by the time someone picks the JSON up.
+    res["unexpected_refusals"] = bad = unexpected_refusals(res)
     if a.out:
         a.out.parent.mkdir(parents=True, exist_ok=True)
         a.out.write_text(json.dumps(res, indent=1, default=float) + "\n")
+    if bad:
+        print(f"\nREFUSED: {len(bad)} row(s) that were supposed to answer hold no number: "
+              + " | ".join(bad)
+              + ". (A short-record refusal of a record the 1.5 s window covers is by design, "
+                "and is not counted.)")
+        return REFUSED       # was 0: a row with no number is a refusal, not a pass
     return 0
 
 

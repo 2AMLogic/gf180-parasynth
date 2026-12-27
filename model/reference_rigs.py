@@ -106,16 +106,23 @@ import rig_qualification as rq                                      # noqa: E402
 G_ROM = vf.make_g_rom()
 K_ROM = vf.make_k_rom()
 _REAL_LADDER = vf.LadderFx
-_K_ROM_CACHE: dict[int, np.ndarray] = {}
+_K_ROM_CACHE: dict[bytes, np.ndarray] = {}
 
 
 def _k_rom_for(g_rom: np.ndarray) -> np.ndarray:
     """DR 0006's compensation ROM built against a SUBSTITUTED cutoff ROM. The
     compensation is derived from the cutoff coefficients, so a device that
     changes one has to change the other or it measures two defects at once.
-    Byte for byte the same construction as `_k_rom_for` in
-    `model/test_moog_acceptance.py`."""
-    key = id(g_rom)
+
+    The ONE copy of this construction (#759): `model/test_moog_acceptance.py`
+    and `res_tuning.k_rom_for` import it rather than repeat it, because #547 --
+    the cache keyed on `id(g_rom)`, which a freed ROM can hand to the next one
+    -- had to be fixed in two places at once. The cache is keyed on the ROM's
+    CONTENT, and `model/test_res_tuning.py` carries the defeating input.
+
+    The returned array is the cache's own: callers who need a private array
+    must `.copy()` it (`res_tuning.k_rom_for` does)."""
+    key = np.asarray(g_rom, dtype=np.int64).tobytes()   # content, not id(): ids are reused after free
     if key not in _K_ROM_CACHE:
         step = (1 << 15) >> vf.KROM_BITS
         _K_ROM_CACHE[key] = np.array(
@@ -126,15 +133,26 @@ def _k_rom_for(g_rom: np.ndarray) -> np.ndarray:
 
 
 class _Variant(_REAL_LADDER):
-    """The model's inner loop with two knobs, byte for byte the same code as
-    `_LadderVariant` in `model/test_moog_acceptance.py` (which pins it to
-    `LadderFx` bit-exactly in its non-defective setting).
+    """A ladder that is NOT the model, for controls and comparisons: the
+    model's inner loop (contract 11.4) with two knobs.
 
-    `stages`  4 is the model; 2 is the dropped-pole defect
+    `stages`  how many one-poles are in the cascade; 4 is the model, 2 is the
+              dropped-pole defect
     `nonlin`  'every'    tanh in every stage -- the model, DR 0001
-              'feedback' four LINEAR poles and one saturating element in the
-                         feedback: the Stilson/Smith shape DR 0001 rejected
-              'input'    one tanh at the input, four linear poles
+              'feedback' ONE saturating element, on the feedback signal, with
+                         a hard-limited input stage and four LINEAR poles:
+                         the Stilson & Smith shape DR 0001 rejected
+              'input'    ONE tanh at the input stage, four linear poles
+
+    The ONE copy of this loop (#759); `model/test_moog_acceptance.py` imports
+    it rather than repeat it. Because a drifted control measures its own drift
+    and nothing else, it is pinned to `LadderFx` bit-exactly in its
+    non-defective setting from BOTH directions -- through the rig in
+    `test_reference_compare.test_the_variant_is_our_ladder_when_it_is_not_defective`
+    and through the acceptance suite's own probe in
+    `test_moog_acceptance.test_the_negative_control_is_the_model_when_it_is_not_defective`.
+    If either goes red, this class has drifted and every comparison that uses
+    it is void.
     """
 
     def __init__(self, *a, stages=4, nonlin="every", **kw):
@@ -163,7 +181,7 @@ class _Variant(_REAL_LADDER):
             for _ in range(os_):
                 fb = (d1 + d2) >> 1
                 if nl == "feedback":
-                    fb = shl(self.tanh_fx(fb), TQ)
+                    fb = shl(self.tanh_fx(fb), TQ)          # the one saturating element
                 u = sat(shl(xi * gain, TQ - 16) - ((k * fb) >> 14), SB)
                 w0 = self.tanh_fx(u) if nl != "feedback" else sat(shl(u, -TQ), 16)
                 for s in range(S):
@@ -291,6 +309,72 @@ class OurLadder:
 # ===========================================================================
 # the plugin rigs
 # ===========================================================================
+class RenderRefusal(am.InsufficientEvidence):
+    """The host boundary will not vouch for the render it was handed: the host
+    returned no frames, or the plugin's REPORTED latency leaves nothing once
+    removed (#2106).
+
+    An `InsufficientEvidence` because that is the family `require_finite`
+    raises from this same boundary, and the harnesses already written around it
+    (`sound_report`, `reference_compare`, `render_miniv4_suite`) turn it into
+    the no-verdict they turn weak evidence into. Deliberately NOT a
+    `NonFiniteAudio`: the samples are numbers, and a caller that reports
+    "non-finite audio" for this would name the wrong defect. Nor a
+    `rq.RigRefusal`: that one says a precondition of the RIG failed and carries
+    a `Qualification`, which a single render cannot."""
+
+
+def _trim_latency(y, lat, what: str) -> np.ndarray:
+    """`y` with the plugin's reported latency removed, REFUSED rather than
+    empty when that would leave nothing (#2106).
+
+    `require_finite` on the FULL buffer is the caller's and comes first, so a
+    non-finite sample is reported as that and never masked by an empty trim.
+
+    Three refusals in three wordings, because they have three causes. A latency
+    at or above the render length is a reported-latency anomaly and the host
+    DID render -- it is not "the host returned 0 frames", and a record that
+    says so sends the next person to the host rather than to the latency
+    report. A NEGATIVE latency is refused because `y[lat:]` would then hand
+    back the END of the render: finite, non-empty and wrong, which is the input
+    that defeats a `lat >= len(y)` guard on its own."""
+    n, lat = int(y.size), int(lat)
+    if n == 0:
+        raise RenderRefusal(f"{what}: the host returned 0 frames. Nothing was "
+                            f"rendered, so this says nothing about the plugin")
+    if lat < 0:
+        raise RenderRefusal(f"{what}: the plugin reports a NEGATIVE latency of "
+                            f"{-lat} samples, which is not a latency")
+    if lat >= n:
+        raise RenderRefusal(
+            f"{what}: the plugin's reported latency is {lat} samples against a "
+            f"render of {n} samples -- reported latency >= render length -- so "
+            f"removing it leaves nothing. The host did render {n} frames: this "
+            f"is a reported-latency anomaly, not silence")
+    return y[lat:] if lat else y
+
+
+def render_midi_note(processor, engine, name, note, velocity, start, duration,
+                     seconds):
+    """Deliver one MIDI note to a DawDreamer PluginProcessor, render, and read
+    the first channel back: finite-checked (#134), with the plugin's own
+    latency removed, and REFUSED rather than empty when that removal leaves
+    nothing (#2106). Returns mono float64.
+
+    Shared by `_Plugin.render` and `tools/render_miniv4_suite.py` so the host
+    call that delivers the note exists once (#1403): the Mini V4 adapter called
+    `add_note`, which DawDreamer's PluginProcessor does not have, and its test
+    passed because the fake rig sat above that call. The caller keeps its own
+    timing -- note, velocity, start and duration are explicit."""
+    processor.clear_midi()
+    processor.add_midi_note(note, velocity, start, duration)
+    engine.render(seconds)
+    y = np.asarray(engine.get_audio())[0].astype(np.float64)
+    what = f"{name}'s {seconds:.3f} s render"
+    am.require_finite(y, what)
+    return _trim_latency(y, processor.get_latency_samples(), what)
+
+
 class _Plugin:
     """One dawdreamer engine holding one plugin, with an optional audio input.
     Parameters are set by index; every index used here was found by name from
@@ -349,15 +433,18 @@ class _Plugin:
                 and cls.render_cutoff is not _Plugin.render_cutoff)
 
     def qualify(self):
-        """Pins first (unchanged contract: RuntimeError), then -- for any rig
-        that defines `render_note`/`render_cutoff` -- the signal-side causality
-        battery of `model/rig_qualification.py`, so a rig whose commands cause
-        nothing REFUSES construction with the record attached (#137). A rig
-        with no adapters keeps `self.qualification = None`: NOT MEASURED, which
-        is not the same as qualified. The battery drives the patch away from
-        its measurement state, so `setup()` is re-run afterwards."""
-        self._qualify_pins()
+        """Pins first (unchanged contract: RuntimeError on mismatch), then --
+        for any rig that defines `render_note`/`render_cutoff` -- the
+        signal-side causality battery of `model/rig_qualification.py`, so a rig
+        whose commands cause nothing REFUSES construction with the record
+        attached (#137). A rig with no adapters keeps `self.qualification =
+        None`: NOT MEASURED, which is not the same as qualified. The battery
+        drives the patch away from its measurement state, so `setup()` is
+        re-run afterwards."""
+        pins = self._qualify_pins()
         if not self.has_causality_adapters():
+            if not pins.ok:
+                raise RuntimeError(f"{self.name}: {pins.why}")
             return
         try:
             battery = rq.qualify_voice(
@@ -367,13 +454,12 @@ class _Plugin:
                 steady=self.steady, cutoff_knobs=self.CUTOFF_KNOBS)
         finally:
             self.setup()
-        checks = [rq.Check("pins", rq.PASS, "pinned settings held",
-                           {"n_pins": len(self.PINS)})]
+        checks = [pins]
         checks.extend(battery.checks)
         self.qualification = rq.Qualification(self.name, self.host, tuple(checks))
         self.qualification.require()
 
-    def _qualify_pins(self):
+    def _qualify_pins(self) -> rq.Check:
         """Render once, then hold every pinned setting to its NAME and its
         READBACK. Both halves are needed and neither is decoration:
 
@@ -392,9 +478,10 @@ class _Plugin:
             self.pb.set_data(np.zeros((2, int(0.05 * SR)), dtype=np.float32))
         self.p.clear_midi()
         self.eng.render(0.05)
-        bad = self.check_pins()
-        if bad:
-            raise RuntimeError(f"{self.name}: pinned settings did not hold: {bad}")
+        pins = self._pins_check()
+        if pins.outcome == rq.FAIL:
+            raise RuntimeError(f"{self.name}: pinned settings did not hold: {pins.detail['bad']}")
+        return pins
 
     # -- helpers -------------------------------------------------------------
     def set(self, idx, v):
@@ -429,11 +516,18 @@ class _Plugin:
         return {f"{i}:{self.p.get_parameter_name(i)}": self.text(i)
                 for i, _v, _n, _w in self.PINS}
 
+    def _pin_expectations(self):
+        return [(idx, name, want) for idx, _val, name, want in self.PINS
+                if name is not None or want is not None]
+
+    def _pins_check(self):
+        return rq.check_pins(self.check_pins, n_pins=len(self._pin_expectations()))
+
     def check_pins(self) -> list:
         """Every pinned index must still carry the name it was pinned by, and
         read back what it was set to. Call this AFTER a render."""
         bad = []
-        for idx, _val, name, want in self.PINS:
+        for idx, name, want in self._pin_expectations():
             got_name = self.p.get_parameter_name(idx)
             if name is not None and got_name != name:
                 bad.append((idx, "NAME", name, got_name))
@@ -469,14 +563,9 @@ class _Plugin:
             buf[0, :m] = x[:m]
             buf[1, :m] = x[:m]
             self.pb.set_data(buf)
-        self.p.clear_midi()
-        self.p.add_midi_note(self.note, 100, note_at, seconds if note_len is None else note_len)
-        self.eng.render(seconds)
-        a = self.eng.get_audio()
-        y = a[0].astype(np.float64)
-        am.require_finite(y, f"{self.name}'s {seconds:.3f} s render")
-        lat = self.p.get_latency_samples()
-        return y[lat:] if lat else y
+        return render_midi_note(self.p, self.eng, self.name, self.note, 100,
+                                note_at, seconds if note_len is None else note_len,
+                                seconds)
 
     def silence_state(self, seconds=0.4):
         """Render silence with no note so the filter state decays before the
@@ -1056,7 +1145,38 @@ class MiniV3Rig(_Plugin):
         return y[pre:pre + n]
 
 
-class DivaRig(_Plugin):
+class _NoiseResponseRig(_Plugin):
+    """Measure the ladder against its own noise source with the filter wide open."""
+
+    def noise_curve(self, freqs, cut, res, seconds=4.0, level=1.0):
+        filtered = self.noise_render(cut, res, seconds, level)
+        f, power = _welch(filtered, "filtered capture")
+        key = (seconds, level)
+        cached = getattr(self, "_wide_open_cache", None)
+        reusing_reference = cached is not None and cached[0] == key
+        if reusing_reference:
+            reference_power = cached[1]
+        else:
+            reference = self.noise_render(1.0, 0.0, seconds, level)
+            _, reference_power = _welch(reference, "wide-open reference")
+
+        gains = []
+        for band in _smoothing_bands(f, freqs):
+            denominator = reference_power[band]
+            if np.any(denominator == 0):
+                if reusing_reference:
+                    self._wide_open_cache = None  # retry this grid with a fresh capture
+                raise am.InsufficientEvidence("wide-open reference is silent in a requested Welch bin")
+            # Floor each relative gain before averaging in dB. An absolute
+            # power floor would change the result when both captures scale.
+            with np.errstate(divide="ignore"):
+                gain_db = 10 * (np.log10(power[band]) - np.log10(denominator))
+            gains.append(np.mean(np.maximum(gain_db, -300.0)))
+        self._wide_open_cache = (key, reference_power)
+        return np.array(gains)
+
+
+class DivaRig(_NoiseResponseRig):
     """u-he Diva, VCF model "Ladder" in 24 dB mode. Diva has NO audio input,
     so the source is its own white-noise generator, gated off after the first
     30 ms for the free-ring measurement and held on for the response
@@ -1187,29 +1307,6 @@ class DivaRig(_Plugin):
         return self.FREQ_ANCHOR_HZ * 2.0 ** ((30.0 + 120.0 * knob
                                               - self.FREQ_ANCHOR_VALUE) / 12.0)
 
-    def noise_curve(self, freqs, cut, res, seconds=4.0, level=1.0):
-        """Transfer by noise excitation: the filter's own white noise through
-        the ladder at (cut, res), divided by the SAME source through the ladder
-        wide open. The ratio removes the source spectrum and the output path;
-        what is left is the filter, at a stated drive.
-
-        Diva has no audio input, so this is the only way to measure it. The
-        method's agreement with the stepped tone is checked on Surge, where
-        both are possible (`--stage validate`); it is not assumed."""
-        num = self.noise_render(cut, res, seconds, level)
-        den = self._wide_open(seconds, level)
-        fn, pn = _welch(num)
-        _, pd = _welch(den)
-        g = 10 * np.log10(np.maximum(pn, 1e-30) / np.maximum(pd, 1e-30))
-        return _smooth_log(fn, g, freqs)
-
-    def _wide_open(self, seconds=4.0, level=1.0):
-        key = (round(seconds, 3), round(level, 6))
-        if getattr(self, "_wo_key", None) != key:
-            self._wo = self.noise_render(1.0, 0.0, seconds, level)
-            self._wo_key = key
-        return self._wo
-
     def drive_tone(self, f, cut, res, amp):
         raise NotImplementedError(
             "Diva has 0 audio input channels, so no known signal can be put into its "
@@ -1254,25 +1351,24 @@ def _knob(cache, dev, name, hz):
     return cache[key]
 
 
-def _welch(x, nfft=8192):
+def _welch(x, what, nfft=8192):
     """Power spectrum, Hann windows, 50 % overlap, averaged. `len(x)/nfft*2`
     segments, so the per-bin standard error is 1/sqrt(that) -- about 0.9 dB
     for a 4 s record, taken down under 0.2 dB by the 1/12-octave smoothing
-    `_smooth_log` applies after."""
-    x = np.asarray(x, dtype=np.float64)
+    applied to the resulting gain curve."""
+    x = am.require_finite(np.asarray(x, dtype=np.float64), what)
     w = np.hanning(nfft)
     step = nfft // 2
     segs = [np.abs(np.fft.rfft(x[i:i + nfft] * w)) ** 2
             for i in range(0, len(x) - nfft + 1, step)]
     if not segs:
-        raise ValueError("record shorter than one FFT window")
-    return np.fft.rfftfreq(nfft, 1.0 / SR), np.mean(segs, axis=0)
+        raise am.InsufficientEvidence(f"{what} is shorter than one FFT window")
+    power = am.require_finite(np.mean(segs, axis=0), f"{what} Welch power")
+    return np.fft.rfftfreq(nfft, 1.0 / SR), power
 
 
-def _smooth_log(f, g_db, at, frac: float = 1 / 12.0):
-    """Average a dB curve over a fractional-octave band at each requested
-    frequency. In dB (the quantity being compared), and the band is stated."""
-    out = []
+def _smoothing_bands(f, at, frac: float = 1 / 12.0):
+    """Select a fractional-octave band, falling back to neighboring FFT bins."""
     for fc in at:
         lo, hi = fc * 2 ** (-frac / 2), fc * 2 ** (frac / 2)
         sel = (f >= lo) & (f <= hi)
@@ -1280,14 +1376,13 @@ def _smooth_log(f, g_db, at, frac: float = 1 / 12.0):
             i = int(np.argmin(np.abs(f - fc)))
             sel = np.zeros(len(f), bool)
             sel[max(0, i - 1):i + 2] = True
-        out.append(float(np.mean(g_db[sel])))
-    return np.array(out)
+        yield sel
 
 
 PATH_MODELD = f"{VST3}/Model D.vst3"
 
 
-class ModelDRig(_Plugin):
+class ModelDRig(_NoiseResponseRig):
     """**Moog's own Minimoog Model D.** Not another third-party interpretation:
     written by the people with the schematics, with the brand's name on it.
 
@@ -1390,21 +1485,6 @@ class ModelDRig(_Plugin):
         y = self.render(np.zeros(1), seconds)
         self.set(self.I['noise_on'], 0.0)
         return y[int(0.35 * SR):]
-
-    def noise_curve(self, freqs, cut, res, seconds=4.0, level=1.0):
-        num = self.noise_render(cut, res, seconds, level)
-        den = self._wide_open(seconds, level)
-        fn, pn = _welch(num)
-        _, pd = _welch(den)
-        g = 10 * np.log10(np.maximum(pn, 1e-30) / np.maximum(pd, 1e-30))
-        return _smooth_log(fn, g, freqs)
-
-    def _wide_open(self, seconds=4.0, level=1.0):
-        key = (round(seconds, 3), round(level, 6))
-        if getattr(self, "_wo_key", None) != key:
-            self._wo = self.noise_render(1.0, 0.0, seconds, level)
-            self._wo_key = key
-        return self._wo
 
     def drive_tone(self, f, cut, res, amp):
         raise NotImplementedError(
@@ -1701,7 +1781,8 @@ class _PedalboardPlugin(_Plugin):
     # -- host ---------------------------------------------------------------
     def render(self, x, seconds, note_at=0.02, note_len=None):
         """`seconds` of audio with one note held, the plugin's reported latency
-        removed, mono (channel 0).
+        removed, mono (channel 0): finite-checked and refused rather than
+        empty, exactly as the dawdreamer boundary is (#134, #2106).
 
         `x` exists only to keep the signature identical to `_Plugin.render`, so
         code written against one host runs against the other. A pedalboard
@@ -1725,8 +1806,9 @@ class _PedalboardPlugin(_Plugin):
         y = np.asarray(a, dtype=np.float64)
         if y.ndim > 1:
             y = y[0]
-        lat = self.p.get_latency_samples()
-        return y[lat:] if lat else y
+        what = f"{self.name}'s {dur:.3f} s render"
+        am.require_finite(y, what)
+        return _trim_latency(y, self.p.get_latency_samples(), what)
 
     def silence_state(self, seconds=0.4):
         """Render with NO note, which under this host also makes the parameter
@@ -1826,17 +1908,34 @@ class _PedalboardPlugin(_Plugin):
         The record is built whatever the outcome and stored on
         `self.qualification` BEFORE anything is raised, so a rig that cannot be
         qualified is a finding with numbers in it. `RigRefusal` carries the same
-        record."""
+        record.
+
+        That includes a render the host boundary REFUSES (#2106) -- a reported
+        latency that leaves nothing, a non-finite buffer. Before the boundary
+        asserted those, an empty render reached the sweeps as silence and the
+        record blamed the plugin: "NOT correctable through this plugin's own
+        parameters", for a host anomaly. The refusal is a `render: REFUSED`
+        row in the boundary's own words, and nothing that needs audio is
+        claimed after it.
+
+        The one empty render the boundary cannot refuse -- a trim that leaves
+        too little for the steady window -- reaches the Range sweep as EMPTY
+        rows, and the sweep's own summary is REFUSED for them too (#2151),
+        not the same wrong blame."""
         self.silence_state(0.05)
-        checks = [rq.check_pins(self.check_pins, n_pins=len(self.PINS)),
-                  self.written_pins_check()]
-        checks.extend(self.patch_checks())
-        battery = rq.qualify_voice(
-            rig=self.name, host=self.host, render_note=self.render_note,
-            render_cutoff=self.render_cutoff, note_hz=vf.note_hz, note=self.note,
-            sr=self.sr, expect_wave=self.EXPECT_WAVE, steady=self.steady,
-            cutoff_knobs=self.CUTOFF_KNOBS)
-        checks.extend(battery.checks)
+        checks = [self._pins_check(), self.written_pins_check()]
+        try:
+            checks.extend(self.patch_checks())
+            checks.extend(rq.qualify_voice(
+                rig=self.name, host=self.host, render_note=self.render_note,
+                render_cutoff=self.render_cutoff, note_hz=vf.note_hz,
+                note=self.note, sr=self.sr, expect_wave=self.EXPECT_WAVE,
+                steady=self.steady, cutoff_knobs=self.CUTOFF_KNOBS).checks)
+        except am.InsufficientEvidence as why:
+            checks.append(rq.Check(
+                "render", rq.REFUSED,
+                f"the host boundary refused a render -- {why}. Nothing that "
+                f"needs audio was measured", {"refusal": type(why).__name__}))
         self.qualification = rq.Qualification(self.name, self.host, tuple(checks))
         self.qualification.require()
 
@@ -1992,6 +2091,17 @@ class ModelDPedalboardRig(_PedalboardPlugin):
         commanded note is rejected rather than accepted -- that is the exact
         failure mode this control has.
 
+        A row whose steady window is EMPTY is recorded as that -- `peak: None`,
+        `empty: True` -- and not as `peak: 0.0`, which is also what an
+        exact-silence render gives (#2106). The host boundary refuses a render
+        whose latency trim leaves nothing, so an empty window here is a trim
+        that left too little for the steady cut.
+
+        When EVERY row is empty, this Check is REFUSED and names the render
+        (#2151): a sweep that measured nothing has no verdict about the plugin.
+        The "NOT correctable" sentence is for a sweep that measured positions
+        and rejected them -- including one with some empty rows.
+
         Selection rule, stated before the sweep runs: among the positions
         inside `RANGE_MAX_CENTS`, the one whose measured fundamental is CLOSEST
         to the commanded note. Ties cannot occur (the metric is a float) and a
@@ -2009,9 +2119,10 @@ class ModelDPedalboardRig(_PedalboardPlugin):
                 # same reason every readback in this file is read back.
                 held = float(self.p.get_parameter(idx))
                 y = self.steady(self.render_note(self.note))
-                pk = float(np.abs(y).max()) if y.size else 0.0
+                empty = not y.size
+                pk = None if empty else float(np.abs(y).max())
                 row = {"raw": float(v), "raw_held": held, "text": self.text(idx),
-                       "peak": pk}
+                       "peak": pk, "empty": empty}
                 if y.size and pk > rq.SILENCE_FLOOR:
                     e = am.refine_f0(y, cmd, self.sr, max_cents=self.RANGE_MAX_CENTS)
                     row["f0_hz"] = float(e.value) if e.ok else None
@@ -2021,7 +2132,10 @@ class ModelDPedalboardRig(_PedalboardPlugin):
                     row["ok"] = bool(e.ok)
                 else:
                     row.update(f0_hz=None, cents=None, ok=False,
-                               why="the render is silent at this Range position")
+                               why=("the steady window of the render at this Range "
+                                    "position is EMPTY (0 frames): nothing was measured "
+                                    "here, which is not silence" if empty else
+                                    "the render is silent at this Range position"))
                 rows.append(row)
         finally:
             self.set(idx, was)
@@ -2032,6 +2146,15 @@ class ModelDPedalboardRig(_PedalboardPlugin):
                "default_text": self.text(idx)}
         good = [r for r in rows if r["ok"]]
         if not good:
+            if all(r["empty"] for r in rows):
+                return rq.Check(
+                    "osc range calibration", rq.REFUSED,
+                    f"no Osc 1 Range position could be MEASURED: the sweep has "
+                    f"{len(rows)} rows and every one of them is EMPTY -- the "
+                    f"render, once the plugin's reported latency was removed, "
+                    f"was too short for the steady window. Nothing was measured, "
+                    f"so this is a finding about the host and its render, not "
+                    f"about whether the octave default can be corrected", det)
             return rq.Check(
                 "osc range calibration", rq.FAIL,
                 f"no Osc 1 Range position in {len(rows)} sounds the commanded "
@@ -2075,7 +2198,12 @@ class ModelDPedalboardRig(_PedalboardPlugin):
         dB down carries 20 dB less of whatever it is a reference for, and the
         quantisation floor of the fixed-point side it will be compared against
         is not movable. Every row is recorded, so "the clipping cannot be
-        corrected" is a table and not an assertion."""
+        corrected" is a table and not an assertion.
+
+        That sentence is for rows that were MEASURED and failed. A row
+        `check_level` REFUSED (an empty or silent render) measured nothing
+        about the level; when every row is one, the Check is REFUSED and
+        names the render (#2151)."""
         idx = self.I['master']
         was = self.p.get_parameter(idx)
         rows, chosen = [], None
@@ -2101,6 +2229,15 @@ class ModelDPedalboardRig(_PedalboardPlugin):
                "peak_window": [rq.PEAK_MIN, rq.PEAK_MAX],
                "clipped_max": rq.CLIPPED_MAX, "sweep": rows}
         if chosen is None:
+            if all(r["outcome"] == rq.REFUSED for r in rows):
+                return rq.Check(
+                    "level trim", rq.REFUSED,
+                    f"no master-volume position could be MEASURED: the sweep has "
+                    f"{len(rows)} rows and the level check REFUSED every one -- "
+                    f"an empty or silent render, which is the host's doing and "
+                    f"not a level. Nothing was measured about the clipping, so "
+                    f"this is a finding about the host and its render, not about "
+                    f"whether the clipping can be corrected", det)
             return rq.Check(
                 "level trim", rq.FAIL,
                 f"no master-volume position in {len(rows)} puts the peak inside "

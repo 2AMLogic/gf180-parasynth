@@ -1,6 +1,8 @@
 import hashlib
 import json
+import pathlib
 
+import numpy as np
 import pytest
 
 import mono_m5a_score as score
@@ -10,10 +12,17 @@ def test_corrupted_reference_refuses_before_measurement(tmp_path, monkeypatch):
     audio = tmp_path / "broken.wav"
     audio.write_bytes(b"not the frozen audio")
     manifest = tmp_path / "manifest.json"
-    manifest.write_text(json.dumps({"case_id": "M5A", "audio": {
-        "file": audio.name,
-        "sha256": hashlib.sha256(b"different content").hexdigest(),
-    }}))
+    # The identity block is the suite gate's input, so the fixture carries a
+    # genuine V3 identity: this test is about the HASH gate firing before any
+    # measurement, not about the suite gate (#1050), which has its own tests.
+    manifest.write_text(json.dumps({
+        "case_id": "M5A",
+        "identity": {"name": "Mini V3", "version": "3.12.0.3422",
+                     "bundle_id": "com.Arturia.Mini-V3.vst3"},
+        "audio": {
+            "file": audio.name,
+            "sha256": hashlib.sha256(b"different content").hexdigest(),
+        }}))
     monkeypatch.setattr(score, "MANIFEST", manifest)
     with pytest.raises(score.Refused, match="hash mismatch"):
         score.measure()
@@ -37,6 +46,36 @@ def test_mono_pitch_mutation_is_explicit_and_bounded():
 def test_m5b_missing_reference_injection_refuses_with_the_mutation_name():
     with pytest.raises(score.Refused, match="no-such-file.wav"):
         score.measure(case_id="M5B", inject="REF_MISSING")
+
+
+def test_frozen_manifest_that_cannot_be_read_refuses_naming_it(tmp_path, monkeypatch):
+    """#1939 row 3: `read_bytes()` on the frozen manifest was outside every
+    try, so an absent one left `measure` as a bare FileNotFoundError -- a
+    traceback at lead_drive_337 (exit 1), an execution-error record with a
+    `traceback` field at run_case (origin/main @ e2d1bae7). The audio read
+    two lines below already refused; the manifest read now does the same."""
+    absent = tmp_path / "absent.json"
+    monkeypatch.setattr(score, "MANIFEST", absent)
+    with pytest.raises(score.Refused, match=r"frozen M5A manifest .*absent\.json"):
+        score.measure()
+
+
+def test_model_wav_destination_that_cannot_be_written_refuses_naming_it(tmp_path):
+    """#1939 row 3: the WAV write at the end of `measure` was outside every
+    try. Pass the committed M5B WAV as `candidate_wav` so the test reaches
+    the same `keep_audio` write block without a second full M5B synthesis
+    render in the `verify-fast` batch (#1730): a destination that cannot be
+    created is stated as `Refused` naming the path, not left as the bare
+    FileExistsError it was on origin/main @ e2d1bae7."""
+    legacy = json.loads(
+        (score.ROOT / "docs/scorecard/mono-m5b-miniv3/legacy-score-v1.json").read_text())
+    blocker = tmp_path / "blocker"
+    blocker.write_text("a regular file where a directory is needed")
+    with pytest.raises(score.Refused,
+                       match=r"cannot write the M5B model WAV .*blocker[/\\]x\.wav") as raised:
+        score.measure(case_id="M5B", candidate_wav=score.ROOT / legacy["audio"],
+                      output_path=blocker / "x.wav")
+    assert isinstance(raised.value.__cause__, FileExistsError)
 
 
 def test_pitch_deviation_uses_cents_not_semitone_percent():
@@ -156,6 +195,20 @@ def test_m5b_model_score_covers_both_waveforms_and_notes(tmp_path):
     assert [(event["wave"], event["midi"]) for event in measured["event_diagnostics"]] == [
         ("saw", 72), ("saw", 84), ("pulse", 72), ("pulse", 84)]
 
+    import numpy as np
+    from scipy.io import wavfile
+
+    timeline = json.loads(score.MANIFESTS["M5B"].read_text())["timeline"]
+    saw, pulse = timeline["segments"]
+    written_sr, written = wavfile.read(tmp_path / "m5b-model.wav")
+    assert written_sr == score.SR
+    assert written.dtype == np.int16
+    assert len(written) == pulse["offset_samples"] + pulse["samples"]
+    assert measured["duration_s"] == pytest.approx(len(written) / score.SR)
+    assert not np.any(written[saw["samples"]:pulse["offset_samples"]])
+    assert np.any(written[:saw["samples"]])
+    assert np.any(written[pulse["offset_samples"]:])
+
 
 def test_shared_mono_engine_profiles_name_effective_wave_and_every_filter_flag():
     selected = score.engine_configuration("selected")
@@ -195,19 +248,43 @@ def test_shared_mono_engine_profiles_name_effective_wave_and_every_filter_flag()
     assert legacy["saw_volume_correction_db"] == 0.0
 
 
-def test_saw_cutoff_override_is_scored_on_complete_phrase_and_leaves_pulse_fixed():
+def test_saw_cutoff_override_is_scored_on_complete_phrase_and_leaves_pulse_fixed(monkeypatch, tmp_path):
     import score_m5a_i2s
+    from scipy.io import wavfile
 
+    scorer_write = wavfile.write
+
+    def write_only_under_tmp_path(path, *args, **kwargs):
+        if not pathlib.Path(path).is_relative_to(tmp_path):
+            pytest.fail(f"the scorer wrote {path} outside tmp_path")
+        return scorer_write(path, *args, **kwargs)
+
+    monkeypatch.setattr(wavfile, "write", write_only_under_tmp_path)
+    monkeypatch.setattr(score, "ROOT", tmp_path)
+    default_wav = tmp_path / "build/scorecard/M5A-model.wav"
     common = {"pulse_shape": "pulse479",
               "voice_factory": score_m5a_i2s._candidate_factory}
-    cutoff_reference = int(round(json.loads(score.MANIFEST.read_text())
-                                 ["patch"]["cutoff_measurement"]["f0_hz"]))
+    manifest = json.loads(score.MANIFEST.read_text())
+    cutoff_reference = int(round(manifest["patch"]["cutoff_measurement"]["f0_hz"]))
     baseline = score.measure(**common, model_label="cutoff-control-baseline",
                              saw_cutoff_override=cutoff_reference,
-                             saw_volume_correction_db=0.0)
+                             saw_volume_correction_db=0.0,
+                             output_path=tmp_path / "cutoff-control-baseline.wav")
+    assert not default_wav.exists(), "the baseline call wrote the default M5A model WAV"
+    default_wav.parent.mkdir(parents=True)
+    seeded = b"seeded in place of the archived M5A model WAV\x00\xff\x00\xff"
+    default_wav.write_bytes(seeded)
     candidate = score.measure(**common, model_label="cutoff-control-20000",
                               saw_cutoff_override=20000,
-                              saw_volume_correction_db=-0.45428)
+                              saw_volume_correction_db=-0.45428,
+                              output_path=tmp_path / "cutoff-control-20000.wav")
+    assert default_wav.read_bytes() == seeded, "the candidate call rewrote the default M5A model WAV"
+
+    assert baseline["reference_sha256"] == candidate["reference_sha256"] == manifest["audio"]["sha256"]
+    phrase = [(segment["wave"], int(event["note"])) for segment in manifest["timeline"]["segments"]
+              for event in segment["midi_events"]]
+    assert [(event["wave"], event["midi"]) for event in baseline["event_diagnostics"]] == phrase
+    assert [(event["wave"], event["midi"]) for event in candidate["event_diagnostics"]] == phrase
 
     assert set(candidate["metrics"]) == set(score.TOLERANCES)
     assert candidate["model_configuration"]["saw_cutoff_override_hz"] == 20000
@@ -305,3 +382,216 @@ def test_supplied_i2s_audio_is_scored_without_rendering_the_software_voice(monke
     # Reproduce the committed scored WAV after the scorer's timeline trim.
     expected_audio = score.ROOT / expected["audio"]
     assert hashlib.sha256(output.read_bytes()).hexdigest() == hashlib.sha256(expected_audio.read_bytes()).hexdigest()
+
+
+def test_supplied_i2s_listening_wav_keeps_the_captured_gap_between_segments(monkeypatch, tmp_path):
+    import numpy as np
+    from scipy.io import wavfile
+
+    manifest = json.loads(score.MANIFEST.read_text())
+    record = json.loads((score.ROOT / "docs/scorecard/results/M5A.json").read_text())
+    capture = score.MANIFEST.parent / "saw-cutoff-20khz-i2s.wav"
+    assert hashlib.sha256(capture.read_bytes()).hexdigest() == record["diagnostics"]["decoded_i2s_sha256"]
+    sr, clean = wavfile.read(capture)
+    phrase = int(manifest["audio"]["samples"])
+    first, second = manifest["timeline"]["segments"]
+    start = first["offset_samples"] + first["samples"]
+    stop = second["offset_samples"]
+    assert stop - start == round(sr * manifest["timeline"]["segment_silence_s"]) >= 48
+    assert not np.any(clean[start:stop])
+    assert len(clean) == phrase + 21
+
+    marked = clean.copy()
+    marked[start:start + 48] = 16384
+    candidate, output = tmp_path / "candidate.wav", tmp_path / "scored.wav"
+    wavfile.write(candidate, sr, marked)
+
+    def unexpected_render(*_args, **_kwargs):
+        pytest.fail("supplied I2S audio must not render the software voice")
+
+    monkeypatch.setattr(score.vf, "render_mono_fx", unexpected_render)
+    measured = score.measure(candidate_wav=candidate, output_path=output)
+    assert measured["candidate_i2s_sha256"] == hashlib.sha256(candidate.read_bytes()).hexdigest()
+    scored_sr, scored = wavfile.read(output)
+    assert scored_sr == sr
+    np.testing.assert_array_equal(scored[start:stop], marked[start:stop])
+    np.testing.assert_array_equal(scored, marked[:phrase])
+
+
+def test_measure_without_audio_writes_no_wav_and_changes_nothing_else(tmp_path):
+    """`keep_audio=False` is the writer's switch for `--no-audio` (#1430), and
+    until it existed `measure` wrote its WAV to whatever destination it was
+    given. With the switch off it overwrites nothing -- the sentinel at the
+    destination is read back byte for byte -- and everything it returns but
+    `audio` is what the audio-enabled call returns, metrics included. The
+    audio-enabled call is unchanged: the default still writes, where it is
+    told."""
+    sentinel = tmp_path / "M5B-model.wav"
+    sentinel.write_bytes(b"sentinel: written by a test, by no render")
+    quiet = score.measure(case_id="M5B", output_path=sentinel, keep_audio=False)
+    assert quiet["audio"] == "not written (--no-audio)"
+    assert sentinel.read_bytes() == b"sentinel: written by a test, by no render"
+
+    loud = score.measure(case_id="M5B", output_path=sentinel)
+    assert sentinel.read_bytes() != b"sentinel: written by a test, by no render"
+    assert loud["audio"] != "not written (--no-audio)"
+    assert {k: v for k, v in quiet.items() if k != "audio"} \
+        == {k: v for k, v in loud.items() if k != "audio"}
+
+
+def test_load_reference_returns_the_frozen_record_with_its_digests():
+    reference = score.load_reference("M5A")
+    manifest = json.loads(score.MANIFEST.read_text())
+    assert reference.manifest == manifest
+    assert reference.audio_path == score.MANIFEST.parent / manifest["audio"]["file"]
+    assert reference.audio_sha256 == manifest["audio"]["sha256"]
+    assert reference.manifest_sha256 == hashlib.sha256(score.MANIFEST.read_bytes()).hexdigest()
+    assert reference.pcm.dtype == np.float64
+    assert len(reference.pcm) == manifest["audio"]["samples"]
+
+
+def _damaged_m5a_record(tmp_path, damage):
+    """An M5A record that fails exactly one gate of `load_reference`."""
+    from scipy.io import wavfile
+
+    manifest = json.loads(score.MANIFEST.read_text())
+    audio = tmp_path / "audio.wav"
+    if damage in ("nan", "int16"):
+        samples = int(manifest["audio"]["samples"])
+        pcm = (np.full(samples, np.nan, dtype=np.float32) if damage == "nan"
+               else np.zeros(samples, dtype=np.int16))
+        wavfile.write(audio, score.SR, pcm)
+        manifest["audio"] = {**manifest["audio"], "file": audio.name,
+                             "sha256": hashlib.sha256(audio.read_bytes()).hexdigest()}
+    elif damage == "hash":
+        audio.write_bytes(b"not the frozen audio")
+        manifest["audio"] = {**manifest["audio"], "file": audio.name, "sha256": "0" * 64}
+    elif damage == "suite":
+        manifest["identity"] = {"name": "Mini V4", "version": "4.0.4.6366"}
+    else:
+        manifest["case_id"] = "M5B"
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(manifest))
+    return path
+
+
+@pytest.mark.parametrize(("damage", "reason"), [
+    ("suite", "reference-suite mix"),
+    ("case", "identifies as 'M5B', expected M5A"),
+    ("hash", "hash mismatch"),
+    ("nan", "finite-sample"),
+    ("int16", "not mono float32"),
+])
+def test_load_reference_refuses_each_drifted_gate(tmp_path, damage, reason):
+    # #1570: the five gates the three sibling tools had each dropped a part of.
+    with pytest.raises(score.Refused, match=reason):
+        score.load_reference("M5A", manifest_path=_damaged_m5a_record(tmp_path, damage))
+
+
+def test_load_reference_honours_the_m5a_manifest_override(tmp_path, monkeypatch):
+    monkeypatch.setattr(score, "MANIFEST", _damaged_m5a_record(tmp_path, "case"))
+    with pytest.raises(score.Refused, match="identifies as"):
+        score.load_reference("M5A")
+
+
+def test_harmonic_summary_rounds_each_partial_but_not_the_max():
+    model = {"h2": -40.0, "h3": -20.0, "floor4": -65.0}
+    reference = {"h2": -30.0, "h3": -21.0, "h4": -30.0}
+    summary = score.harmonic_summary(model, reference, 1000.0, 1000.0, 48000,
+                                     context="saw MIDI 84")
+    assert summary.errors["h2"] == -10.0 and summary.errors["h3"] == 1.0
+    assert summary.errors["h4"] == -35.0 and summary.statuses["h4"] == "model_below_floor_bound"
+    assert summary.errors["h5"] is None and summary.statuses["h5"] == "both_below_floor"
+    assert summary.max_abs_error == 35.0
+    # The scorecard metric is rounded to 5 dp, so the max must stay unrounded.
+    near = score.harmonic_summary({"h2": -30.00004, "h3": -20.00003},
+                                 {"h2": -30.0, "h3": -20.0}, 1000.0, 1000.0, 48000)
+    assert near.errors["h2"] == 0.0 and near.errors["h3"] == 0.0
+    assert near.max_abs_error == pytest.approx(0.00004)
+
+
+def test_harmonic_summary_refuses_fewer_than_two_comparable_partials():
+    signature = {"h2": -40.0, "h3": -30.0, "h4": -50.0}
+    for f0 in (9000.0, 12000.0):
+        with pytest.raises(score.Refused,
+                           match="saw MIDI 96 has fewer than two comparable partials"):
+            score.harmonic_summary(signature, signature, f0, f0, 48000, context="saw MIDI 96")
+    silent = {"h2": None, "h3": None, "h4": None}
+    with pytest.raises(score.Refused, match="fewer than two comparable partials"):
+        score.harmonic_summary(silent, silent, 1000.0, 1000.0, 48000)
+
+
+def test_selected_engine_voice_passes_blep_through_and_defaults_on():
+    profile = score.engine_configuration("selected")
+    assert score._voice_for_engine(profile).blep is True
+    assert score._voice_for_engine(profile, blep=False).blep is False
+
+
+def _swap_after_first_read(monkeypatch, target, decoy_bytes):
+    """Replace `target` with `decoy_bytes` right after the first read of it."""
+    real_bytes, real_text = pathlib.Path.read_bytes, pathlib.Path.read_text
+    state = {"swapped": False}
+
+    def swap(path):
+        if pathlib.Path(path) == target and not state["swapped"]:
+            state["swapped"] = True
+            target.write_bytes(decoy_bytes)
+
+    def read_bytes(self):
+        data = real_bytes(self)
+        swap(self)
+        return data
+
+    def read_text(self, *args, **kwargs):
+        data = real_text(self, *args, **kwargs)
+        swap(self)
+        return data
+
+    monkeypatch.setattr(pathlib.Path, "read_bytes", read_bytes)
+    monkeypatch.setattr(pathlib.Path, "read_text", read_text)
+    return state
+
+
+def _m5a_copy(tmp_path):
+    manifest = json.loads(score.MANIFEST.read_text())
+    (tmp_path / manifest["audio"]["file"]).write_bytes(
+        (score.MANIFEST.parent / manifest["audio"]["file"]).read_bytes())
+    path = tmp_path / "manifest.json"
+    path.write_bytes(score.MANIFEST.read_bytes())
+    return path, manifest
+
+
+def test_load_reference_manifest_content_and_digest_come_from_one_read(tmp_path, monkeypatch):
+    # #1586 review: a file replaced between the parse and the hash must not pair
+    # one file's content with another's digest.
+    path, manifest = _m5a_copy(tmp_path)
+    original = path.read_bytes()
+    decoy = json.dumps({**manifest, "case_id": "M5B"}).encode()
+    state = _swap_after_first_read(monkeypatch, path, decoy)
+    reference = score.load_reference("M5A", manifest_path=path)
+    assert state["swapped"]
+    assert reference.manifest["case_id"] == "M5A"
+    assert reference.manifest_sha256 == hashlib.sha256(original).hexdigest()
+
+
+def test_load_reference_audio_content_and_digest_come_from_one_read(tmp_path, monkeypatch):
+    from scipy.io import wavfile
+
+    path, manifest = _m5a_copy(tmp_path)
+    audio = tmp_path / manifest["audio"]["file"]
+    silent = tmp_path / "silent.wav"
+    wavfile.write(silent, score.SR, np.zeros(int(manifest["audio"]["samples"]), np.float32))
+    state = _swap_after_first_read(monkeypatch, audio, silent.read_bytes())
+    reference = score.load_reference("M5A", manifest_path=path)
+    assert state["swapped"]
+    assert np.count_nonzero(reference.pcm) > 0
+    assert reference.audio_sha256 == manifest["audio"]["sha256"]
+
+
+def test_load_reference_accepts_a_manifest_with_a_utf8_bom(tmp_path):
+    # Attack-bias parsed bytes, so a BOM was accepted before it used this loader.
+    path, manifest = _m5a_copy(tmp_path)
+    path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+    reference = score.load_reference("M5A", manifest_path=path)
+    assert reference.manifest == manifest
+    assert reference.manifest_sha256 == hashlib.sha256(path.read_bytes()).hexdigest()

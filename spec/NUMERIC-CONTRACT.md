@@ -1,6 +1,6 @@
 # Monosynth Voice — Numeric Contract
 
-**Revision 16 — 2026-10-07 — status: PROPOSED. Not ratified.**
+**Revision 17 — 2026-10-08 — status: PROPOSED. Not ratified.**
 
 Revision 13 is one normative change: the shark-tooth's triangle share now
 carries a **polyBLAMP** correction on its two corners as well as the PolyBLEP
@@ -10,7 +10,9 @@ no register and no arithmetic: it is two values in the reference kit (Appendix
 G), the rimshot's two bridged-T modes' relative drive and the level re-balance
 that follows it (#388). Revision 16 adds one register, the shared-bus DC
 coupling's enable at drum-page `0x30` (15.10, DR 0025; #551), reset off, with
-no RTL yet. Section 18 has all four.
+no RTL yet. Revision 17 changes nothing: it records in 5.1 and 5.2 the seven
+registers and the fourth `wave` bit that revision 9 shipped (#321). Section 18
+has all five.
 
 This document is a proposal for the complete, bit-exact specification of the
 gf180-parasynth voice: three band-limited oscillators with an on-chip glide, a
@@ -234,10 +236,19 @@ slower. *Informative:* revision 3 adds six multiplies per frame to the front
 end — three glide slews, the kc interpolation, `k · kc` and the VCA — all on
 a shared multiplier; the output stage of 12 adds two more. The whole voice as
 sequenced in `rtl-sketch/voice_dp.v` (one multiplier, one divider, the ladder
-inside) measures 150 cycles in its worst frame — three reciprocals, three
-squares, the drum filter of `docs/ARCHITECTURE.md` on — and 66 in a steady one
-(`tb_synth_top.v`); that figure is the chip with the *placeholder* drum
-sources, not the drum section of 15 (17.23).
+inside) was measured at 150 cycles in its worst frame — three reciprocals,
+three squares, the drum filter of `docs/ARCHITECTURE.md` on — and 66 in a
+steady one (`tb_synth_top.v`), under the pre-17.23 configuration those
+figures date from; that configuration is retired (17.23 is closed: the drum
+section of 15 is in the chip). The measured figures for the chip as it ships
+are committed in `docs/ARCHITECTURE.md` section 5: worst sample-strobe **154**
+(mean 132, `tb_synth_top.v`), **124** over `rtl-sketch/verify_synth_top.py`'s
+stimulus (`tb_top_bx.v`), the drum buses ready at cycle 93 (worst 94) —
+measured with the real drum engine in place.
+<!-- claim: grep="154 of 256 cycles" in=docs/ARCHITECTURE.md issue=797 note="the current measured cycle figures, committed; the 150/66 figures above belong to the retired pre-17.23 configuration, so this repair cites them rather than re-measuring (issue 797: no bench runs)" -->
+<!-- claim: grep="mean 132" in=docs/ARCHITECTURE.md issue=873 note="the mean paired with the 154 worst above is still what ARCHITECTURE section 5 commits; a re-measurement that changes it grades this STALE (issue 873)" -->
+<!-- claim: grep="\*\*124\*\* \| worst sample-strobe cycle over the 2 040-frame" in=docs/ARCHITECTURE.md issue=873 note="the 124 row of ARCHITECTURE section 5, as cited above; the bold-plus-cell-text anchor is deliberate -- a bare 124 would be satisfied by any stray number in the file (docs/verification-rules.md rule 8)" -->
+<!-- claim: grep="\*\*93 / 94\*\* \| the drum buses ready" in=docs/ARCHITECTURE.md issue=873 note="the drum-bus-ready row (mean/worst), as cited above; same deliberate anchoring as the 124 marker" -->
 
 ---
 
@@ -260,8 +271,9 @@ product the host's job (5.5).
 | Register | Width | Per | Meaning | Model |
 |---|---:|---|---|---|
 | `inc_tgt[k]` | 24 u | osc | phase-increment target; `inc[k] = inc_acc[k] >> 8` is what the phase accumulator adds (6.7) | `OscFx.inc_tgt` |
-| `wave[k]` | 3 | osc | one of saw, square, pulse25, tri, sine (encoding in 5.2) | `waves[k]` |
+| `wave[k]` | 4 | osc | one of nine shapes, codes 0–8; 9–15 are sine (table in 6.4, encoding in 5.2) | `waves[k]` |
 | `w[k]` | 16 u | osc | mixer weight, Q0.15 | `weights[k]` |
+| `WN` | 16 u | voice | noise mixer weight, Q0.15, the fourth term of 7; the noise colour is `NSEL` (6.10) | `weights[3]` |
 | `a_inc`, `d_dec`, `sus` | 24 u | env ×2 | attack increment, decay decrement, sustain level, Q0.24 | `AdsrFx.a_inc`, `.d_dec`, `.sus` |
 | `rate` | 24 u | env ×2 | release fraction as 16-bit Q0.16 mantissa + 8-bit binary exponent | `AdsrFx.rate` |
 | `gate` | 1 | voice | envelope gate (both envelopes) | `VoiceFx.gate` |
@@ -271,6 +283,12 @@ product the host's job (5.5).
 | `k` | 17 u | voice | ladder resonance, 4·res in Q3.14, before the compensation of 10.2 | `LadderFx.regs`, `VoiceFx.k_reg` |
 | `gain` | 20 u | voice | ladder input gain, drive·2.6 in Q4.16 | same |
 | `ogain` | 20 u | voice | ladder output gain, (1+2·res)/2.6 in Q4.16 | same |
+| `NSEL` | 1 | voice | noise colour: clear puts white in the mixer and pink on the modulation bus, set puts pink and red (6.10) | `nsel` |
+| `MROUTE` | 3 | voice | modulation routing: bit 0 OSC, bit 1 FILT, bit 2 OSC-3 as a destination (6.9) | `mroute` |
+| `MMIX` | 16 u | voice | MOD MIX pan between oscillator 3 and noise, Q1.15, values above 32768 clamp to 32768 (6.9) | `mmix` |
+| `MWHEEL` | 16 u | voice | modulation amount, Q1.15; 0 is bit-identical to no modulation path (6.9) | `mwheel` |
+| `MPD` | 16 u | voice | oscillator modulation depth: the full-scale (`amt` = 1.0) swing in octaves, Q3.12 (6.9) | `mpd` |
+| `MFD` | 16 u | voice | filter modulation depth: the full-scale swing in octaves, Q3.12 (6.9) | `mfd` |
 | `drift` | 16 u | voice | per-oscillator drift depth, Q0.16; 0 is off and bit-identical to no drift at all (6.11) | `VoiceFx.drift` |
 
 The two envelopes are `amp` (section 9) and `filt` (section 10); each has its
@@ -309,13 +327,16 @@ and `seg` per envelope (section 8.1), the ladder's `y[0..3]`, `w[0..3]`,
 | Write | Effect at the next frame boundary (4.3) |
 |---|---|
 | SET_INC k, v, jump | `inc_tgt[k] ← v`. If `jump = 1` or `glide = 0`, `inc_acc[k] ← v << 8` at once; otherwise the slew of 6.7 walks it there frame by frame. Whenever `inc_acc[k] >> 8` changes, `(e[k], r[k])` MUST be recomputed by 6.6.1 before it is next used, i.e. before the next sample's PolyBLEP. `phase[k]` is not touched. |
-| SET_WAVE k, s | `wave[k] ← s`. Takes effect from the next sample, mid-note. |
-| SET_WEIGHT k, v | `w[k] ← v`. |
+| SET_WAVE k, s | `wave[k] ← s` (4 bits). Takes effect from the next sample, mid-note. |
+| SET_WEIGHT k, v | `w[k] ← v`. `WN ← v` is the noise term's weight. |
 | SET_ENV e, a_inc/d_dec/sus/rate | the named parameter of envelope e ← v. The envelope update at the end of the frame in which the write was applied already uses it. |
 | SET_CUT lo/hi/track | the named cutoff register ← v. |
 | SET_LADDER k/gain/ogain | the named coefficient ← v. Held for the whole frame (both passes). |
 | SET_GLIDE v | `glide ← v`. |
 | SET_VOL v | `vol ← v`. |
+| SET_NSEL v | `NSEL ← v[0]`. Selects the noise colours of 6.10. |
+| SET_MROUTE v | `MROUTE ← v[2:0]`. Read by the next frame's modulation step (6.9). |
+| SET_MOD v | `MMIX`, `MWHEEL`, `MPD` or `MFD` ← v (16 bits). `mod_sig` is computed at the end of a frame and read at the start of the next (6.9), so the write is seen by the following frame's pan and the next frame's amount. |
 | SET_DRIFT v | `drift ← v`. Takes effect on the next frame's deviation (6.11), not at the next walk update: the three walks advance whether `drift` is zero or not, so when drift was switched on does not change what it does. |
 | GATE_ON | `gate ← 1`, and for both envelopes `seg ← ATTACK` with `level` unchanged (8.5, DR 0003). Nothing else changes: no phase, no ladder state. |
 | TRIG | for both envelopes `seg ← ATTACK` with `level` and `gate` unchanged (8.5): the multi-trigger retrigger while a key is held. |
@@ -328,14 +349,17 @@ bits, a page bit, an 8-bit address and 32 data bits,
 1's 32-bit frame could not address the drum image of 15.1 at all, and the
 measurement is in that record). `SEC` = 0 is this page. The addresses
 (DR 0007 section 3): `INC_TGT[k]` 0x00–0x02 with `F` = jump; `WAVE[k]`
-0x04–0x06; `W[k]` 0x08–0x0A; `GLIDE` 0x0C; `VOL` 0x0D; amp envelope
+0x04–0x06; `W[k]` 0x08–0x0A; `WN` 0x0B; `GLIDE` 0x0C; `VOL` 0x0D; amp envelope
 `a_inc, d_dec, sus, rate` 0x10–0x13 and filter envelope 0x14–0x17;
-`CUT_LO, CUT_HI, TRACK_HZ` 0x18–0x1A; `K, GAIN, OGAIN` 0x1C–0x1E; `GATE_ON`
-0x20, `GATE_OFF` 0x21, `TRIG` 0x22, `RESET` 0x23 (data ignored); `NOP` 0x3F.
+`CUT_LO, CUT_HI, TRACK_HZ` 0x18–0x1A; `NSEL` 0x1B; `K, GAIN, OGAIN` 0x1C–0x1E;
+`MROUTE` 0x1F; `GATE_ON`
+0x20, `GATE_OFF` 0x21, `TRIG` 0x22, `RESET` 0x23 (data ignored); `MMIX` 0x24,
+`MWHEEL` 0x25, `MPD` 0x26, `MFD` 0x27; `NOP` 0x3F.
 `BVOL` is 0x2C, `DVOL` 0x0E (12) and `DRIFT` 0x2D (6.11). A register narrower than 32 bits takes
 the low bits of `D`; the rest MUST be zero. `SEC` = 1 selects the drum
-section's page, whose map is 15.1's unchanged. **`wave[k]`: 0 saw, 1 square, 2 pulse25, 3 tri, 4 sine, and 5–7 also
-sine** (bit 2 set selects sine, so every 3-bit value is defined). The chip
+section's page, whose map is 15.1's unchanged. **`wave[k]` is four bits: 0 saw, 1 square, 2 pulse25, 3 tri, 4 sine, 5 shark-tooth,
+6 reverse saw, 7 pulse29, 8 pulse15, and 9–15 also sine** (6.4's table is
+normative; every 4-bit value is defined, and the register keeps `D[3:0]`). The chip
 adds registers outside this voice — the drum bus level, the drum routing
 and the drum filter, 0x0E, 0x0F, 0x28–0x2B, and the drum section's 0x40–0x7F
 — which `docs/ARCHITECTURE.md` and the drum section's own record define.
@@ -1333,17 +1357,27 @@ clip of its own to the path of a signal: the tap rail (7) and the state
 word (8) are reachable by register values only, and the reference kit is
 tested not to reach them (`test_bank_headroom_zero_and_nineteen_bits_hold_the_kits_loudest_hit`).
 
-*Informative:* `rtl-sketch/synth_top.v` does **not** yet implement the output
-stage above. It carries the placeholder drum section of
-`docs/ARCHITECTURE.md` section 4 — one 19-bit bus, two terms,
-`sample = sat16(((v · vol) >> 15) + ((d · dvol) >> 15))`, two shifts and two
-rails rather than the one exact sum of 12 — and with `dvol = 0`, or a silent
-drum section, that is this section's sample bit for bit, which is what
-`rtl-sketch/verify_voice.py` checks. Closing that gap is 17.23. In rev 1
+*Informative:* the output stage above **is** implemented — in
+`rtl-sketch/voice_dp.v`, where the master mix lives (`synth_top.v` only
+resolves the drum buses and hands them to the voice) — as 12's one exact sum:
+`tacc <= macc + dacc`, the three products summed with no intermediate shift,
+then one shift (`tacc >>> 15`) and one rail (`sat16t`, the chip's one rail);
+the two buses enter the gains unclipped. With `dacc` at zero — `dvol` at 0,
+or a silent drum section (`tb_voice.v` ties the drum buses to zero) — the sum
+is the voice term alone, which is the reduction
+`rtl-sketch/verify_voice.py`'s voice-only bench sits on. The forms 12
+forbids — a bus clipped to 16 bits before the gains, each product floored
+before the sum, no rail at all — exist only under the `INJECT_BUG_VOICE_*`
+negative controls, and the two mix-shape ones are asserted-red nightly jobs.
+17.23 is closed. In rev 1
 the ladder's output was 16 bits and clamp 5 was where four of the eight
 audition patches clipped; with the width, the VCA after the filter and the
 volume, the float-versus-fixed gap on `growl-bass` is −32 dB instead of
 −13 dB, the ladder's own quantisation (`voice_fx_render.py`).
+<!-- claim: grep="tacc <= macc \+ dacc" in=rtl-sketch/voice_dp.v issue=797 note="12's exact sum of three products, no intermediate shift" -->
+<!-- claim: grep="sample <= sat16t\(tsh\)" in=rtl-sketch/voice_dp.v issue=797 note="one rail, after the one shift" -->
+<!-- claim: grep="verify_synth_top\.py --inject VOICE_MASTER_PRESHIFT --expect-fail" in=.github/workflows/nightly.yml issue=797 note="the two-floor form is a nightly asserted-red control, so the exact sum cannot regress silently" -->
+<!-- claim: grep="verify_synth_top\.py --inject VOICE_DRUM_CLAMP16\s+--expect-fail" in=.github/workflows/nightly.yml issue=797 note="the 16-bit pre-clip form is likewise an asserted-red nightly control (the workflow aligns the flags with padding, so the gap is \s+, not one space)" -->
 
 ---
 
@@ -2270,12 +2304,16 @@ record that extends this document; none may be resolved by picking a reading.
     What the rev-11 text asked — "whether to model drift anyway … is a musical
     decision and one constant" — turned out to be the right framing for a
     reason that had to be measured to be known. **The references cannot supply
-    the amount.** Every single-oscillator window in the frozen Mini V3 set
-    wanders by 0.001–0.024 cents rms and the same commanded note 13.6 s apart
-    in one continuous render differs by 0.0011 cents: 30–100× below anything a
-    player could hear, so the frozen references *bound* drift rather than
-    measure it (`docs/scorecard/mono-osc-drift/reference-drift-v1.json`;
-    Surge XT and Diva are REFUSED there, with the missing precondition named).
+    the amount.** In the frozen Mini V3 set, pitch variation measured
+    0.001–0.024 cents rms within the usable isolated-oscillator windows.
+    The MIDI gates last 0.6 s. In one M1A render, isolated oscillator 2 at
+    MIDI 48 measured 0.0102 cents higher in the second window (4.106–4.713 s)
+    than in the first (0.107–0.712 s). Pitch between them is unobserved.
+    `docs/scorecard/mono-osc-drift/reference-drift-v1.json` records both
+    MIDI-36 pairs as `TOO_FEW_PERIODS` and names the missing evidence for
+    Surge XT and Diva.
+    The saw and pulse takes of one M5A note, 0.0011 cents apart, are two
+    independent captures and bound nothing (#1433, DR 0019 Corrections).
     The target range is therefore 0.8–4.0 cents rms per oscillator as a
     **musical decision** (DR 0019), stated as a range because the service
     manual documents different oscillator boards per serial range, and the
@@ -2361,17 +2399,34 @@ record that extends this document; none may be resolved by picking a reading.
     schematic supports that reading, or whether a further stage the
     walk-through missed does the band-limiting, is not settled;
     `docs/tr808-reference.md` §3 carries the amendment.
-29. **The chip does not yet carry this drum section** (12, 15):
-    `rtl-sketch/synth_top.v` instantiates `drum_section_placeholder` — the
-    modal bank alone on a single 19-bit bus, no sources of its own — and its
-    master mix is the two-term `sat16(((v · vol) >> 15) + ((d · dvol) >> 15))`
-    of `docs/ARCHITECTURE.md` section 4, not the one exact sum of 12.
-    `drum_kit.v` is verified bit-exact against `model/drums_fx.py`
-    standalone (`rtl-sketch/verify_drums.py`) and the placeholder is
-    verified through the pins (`rtl-sketch/verify_top.py`), but nothing
-    verifies the two joined. Replacing the placeholder with `drum_kit` and
-    the mix with 12's formula, and re-running `rtl-sketch/headroom_check.py`
-    and the area flow on the result, is unscheduled work, not a decision.
+29. **The chip carries this drum section, and the master mix is 12's one
+    exact sum** (12, 15): `rtl-sketch/synth_top.v` instantiates `drum_regs`
+    and `drum_kit`, and no stand-in module or instantiation is left anywhere
+    under `rtl-sketch/*.v` or `fpga/rtl/*.v`. The master mix lives in
+    `rtl-sketch/voice_dp.v`: `tacc <= macc + dacc`, the exact sum of the
+    three products with no intermediate shift, one shift (`tacc >>> 15`) and
+    one rail (`sat16t`). `drum_kit.v` remains verified bit-exact against
+    `model/drums_fx.py` standalone (`rtl-sketch/verify_drums.py`), and the
+    two joined are verified too: `rtl-sketch/verify_synth_top.py` compares
+    the whole chip at its pins against `model/synth_top_model.py` with no
+    tolerance, as the nightly "I4" job (`rtl-sketch/verify_top.py` measures
+    the frame schedule; its I2S comparison is a plumbing check — the
+    bit-exactness verdict lives in `verify_synth_top.py`). A gain-structure
+    table including drum-bus material at the master mix is committed
+    (`docs/ARCHITECTURE.md` section 4.3, 0 samples clipped), though
+    `docs/DESIGN.md` section 9 still records a `headroom_check.py` re-run as
+    owed — the two documents disagree and are not reconciled here. The area
+    flow on the joined top level is the one thread still open, recorded in
+    `docs/DESIGN.md` section 9 and `docs/ARCHITECTURE.md` section 10.
+    <!-- claim: absent="^\s*(module\s+)?drum_section_placeholder" in=rtl-sketch/*.v,fpga/rtl/*.v issue=797 note="no stand-in module or instantiation is left. The pattern MUST stay anchored: synth_top.v:22 carries a header COMMENT saying the stand-in is gone, and an unanchored absent= on this string is satisfied by that comment -- i.e. it grades STALE on this tree, which is this marker's own defeating input (docs/verification-rules.md rule 8)" -->
+    <!-- claim: grep="^\s*drum_kit #\(" in=rtl-sketch/synth_top.v issue=797 note="the shipping top level instantiates the real engine" -->
+    <!-- claim: grep="rtl-sketch/verify_synth_top\.py" in=docs/dag.json issue=797 note="the joined chip IS verified at its pins: the verifier is a slow DAG node, executed nightly by the record step. The old in=nightly.yml binding died when job I4's bare run line became the record step; the --inject negative controls also name the script, and one pattern guards one line (issue #904)" -->
+    <!-- claim: grep="tools/compile_dag\.py --run --slow" in=.github/workflows/nightly.yml issue=797 note="the nightly's record step runs every slow DAG node -- the scheduling half of the pins-verification binding; the dag.json claim above is the naming half, so dropping the bench or the step each turns a claim stale (issue #904)" -->
+    <!-- claim: grep="tsh = tacc >>> 15" in=rtl-sketch/voice_dp.v issue=873 note="the one shift this item asserts; the exact sum and the rail were already guarded by the issue 797 markers above, the shift was not" -->
+    <!-- claim: grep="\*\*0 samples clipped\*\*" in=docs/ARCHITECTURE.md issue=873 note="the section 4.3 gain-structure table still reports 0 samples clipped; bold-anchored to the measured cell so a re-measurement that clips grades this STALE" -->
+    <!-- claim: grep="## 9\. What is NOT done" in=docs/DESIGN.md issue=873 note="the sentences above cite DESIGN by section NUMBER -- this guards the heading, so a renumber or rename of section 9 goes stale instead of silent" -->
+    <!-- claim: grep="headroom_check\.py` must be re-run" in=docs/DESIGN.md issue=873 note="DESIGN section 9 still records the headroom re-run as owed, exactly as this item states" -->
+    <!-- claim: grep="not placed or routed" in=docs/DESIGN.md issue=873 note="DESIGN section 9 still records the joined top level as synthesised but not placed -- the area-flow thread this item calls the one still open" -->
 30. **The snare's two partials are balanced by MEASUREMENT, not from the
     schematic** (15.7). Roland states that VR8 TONE sets "the output ratio of
     the two" bridged-T resonators, and the reference unit at TONE 5.0 puts the
@@ -2397,6 +2452,24 @@ record that extends this document; none may be resolved by picking a reading.
 ---
 
 ## 18. Revision history
+
+- **Rev 17 (2026-10-08)** — **records what revision 9 already shipped in 5.1
+  and 5.2** (#321; found while writing Rev 9's own entry, #301). **No behaviour
+  change**: no arithmetic, width, address, clamp or reset value moves, and no
+  pinned table, hash or reference sequence changes. Revision 9 added seven
+  host-writable voice registers — `WN` 0x0B (16 u), `NSEL` 0x1B (1), `MROUTE`
+  0x1F (3), `MMIX` 0x24, `MWHEEL` 0x25, `MPD` 0x26, `MFD` 0x27 (16 u each) —
+  and widened `wave[k]` from 3 to 4 bits, and described them in 6.4, 6.9, 6.10
+  and 7 but never in the control-interface sections, so 5.1 and 5.2 still
+  specified a 3-bit `wave` that could not reach six of 6.4's nine codes. 5.1
+  now lists the seven and states `wave[k]` as 4 bits; 5.2 lists their
+  addresses and rewrites the encoding sentence to 6.4's nine codes with 9–15
+  sine. Widths were read from `model/synth_top_model.py` (the `W1`/`W3`/`W4`/
+  `W16` masks) and `rtl-sketch/voice_dp.v`'s write case, which agree.
+  `spec/reference/test_register_map.py` is the gate that keeps the two halves
+  from drifting again: every address the model decodes must appear in 5.2, the
+  model and RTL decode the same set, the stated widths equal the enforced ones,
+  and every 6.4 code fits `wave[k]`'s width.
 
 - **Rev 16 (2026-10-07)** — **the shared-bus DC coupling's numeric contract**
   (15.10; DR 0025; #551, part of #510). Model and contract only: a `COUPLE`
@@ -2491,9 +2564,9 @@ record that extends this document; none may be resolved by picking a reading.
 
   **Measured, and one of the numbers was wrong before it was right.** The
   references were measured FIRST and did not give the answer expected: the
-  frozen Mini V3 set's isolated oscillators wander by 0.001–0.024 cents rms,
-  30–100× below audibility, so they bound drift rather than supply it and the
-  amount is a musical decision (17.18). The end-to-end cents check first
+  frozen Mini V3 set measures 0.001–0.024 cents rms within its usable
+  isolated-oscillator windows. The amount is a musical decision (17.18).
+  The end-to-end cents check first
   compared a pitch probe's reading against the *commanded* rms and read 0.601×
   at three depths — which looks like a 40 % error in the mechanism and is not
   one: over ten correlation times a bounded walk's own mean is not zero, and a

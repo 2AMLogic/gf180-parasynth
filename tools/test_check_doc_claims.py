@@ -15,6 +15,7 @@ shipped one.
 """
 from __future__ import annotations
 
+import os
 import pathlib
 import shutil
 import sys
@@ -246,6 +247,80 @@ def test_a_glob_matching_zero_files_is_refused_for_both_polarities(fixtures):
 
 
 # --------------------------------------------------------------------------
+# grep= uniqueness (issue #904): a pattern matching several lines cannot say
+# which one it guards, and a marker that cannot say that guards nothing.
+# --------------------------------------------------------------------------
+
+def test_a_grep_pattern_matching_several_lines_is_refused(fixtures):
+    """Issue #904. `check_grep()` used to stop at each file's first hit, so a
+    pattern matching 40 lines of one file graded OK identically to one
+    matching a single line -- the cited figure could drift onto the unrelated
+    line and the marker stayed green by construction. One match in total is
+    still exactly the OK case it always was, including under a glob spanning
+    several files."""
+    (fixtures / "u_multi_one_file.txt").write_text(
+        "first\nneedle here\nneedle again\nlast\n")
+    (fixtures / "u_multi_a.txt").write_text("needle in a\n")
+    (fixtures / "u_multi_b.txt").write_text("needle in b\n")
+    (fixtures / "u_single_c.txt").write_text("nothing to see\n")
+    rel = fixtures.relative_to(ROOT).as_posix()
+    v = verdicts(write_doc(fixtures, {
+        "two-in-one-file":
+            f'grep="needle" in={rel}/u_multi_one_file.txt',
+        "one-in-each-of-two-files":
+            f'grep="needle" in={rel}/u_multi_[ab].txt',
+        "unique-under-a-glob":
+            f'grep="needle in a" in={rel}/u_multi_[ab].txt,{rel}/u_single_c.txt',
+    }))
+    two = v["two-in-one-file"]
+    assert two.status == cdc.REFUSED, two.detail
+    assert "2 lines" in two.detail and "(+1 more)" in two.detail
+    spread = v["one-in-each-of-two-files"]
+    assert spread.status == cdc.REFUSED, spread.detail
+    assert "(+1 more)" in spread.detail
+    ok = v["unique-under-a-glob"]
+    assert ok.status == cdc.OK, ok.detail
+    assert "u_multi_a.txt:1" in ok.detail
+
+
+def test_absent_with_several_hits_is_stale_exactly_as_before(fixtures):
+    """The other polarity reads the same collected hits and keeps its old
+    semantics: for a 'not yet' claim ANY hit means done, so a multi-hit
+    absence stays STALE, never REFUSED -- issue #904 changed only the grep=
+    grade."""
+    (fixtures / "u_absent_hits.txt").write_text(
+        "gone? not yet:\nstill here\nstill here too\n")
+    rel = fixtures.relative_to(ROOT).as_posix()
+    v = verdicts(write_doc(fixtures, {
+        "absent-two-hits": f'absent="still here" in={rel}/u_absent_hits.txt',
+    }))
+    c = v["absent-two-hits"]
+    assert c.status == cdc.STALE, c.detail
+    assert "now EXISTS" in c.detail
+
+
+def test_an_unreadable_target_file_is_refused(fixtures):
+    """Test-plan edge: an unreadable target is 'could not examine', never
+    evidence -- for grep= when nothing else matched, and for absent=
+    unconditionally, since the unreadable file could be hiding exactly the
+    thing claimed absent."""
+    f = fixtures / "u_unreadable.txt"
+    f.write_text("needle\n")
+    f.chmod(0)
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        f.chmod(0o644)
+        pytest.skip("running as root: file permissions are not enforceable")
+    rel = fixtures.relative_to(ROOT).as_posix()
+    v = verdicts(write_doc(fixtures, {
+        "grep-unreadable": f'grep="needle" in={rel}/u_unreadable.txt',
+        "absent-unreadable": f'absent="needle" in={rel}/u_unreadable.txt',
+    }))
+    assert v["grep-unreadable"].status == cdc.REFUSED, v["grep-unreadable"].detail
+    assert "could not read" in v["grep-unreadable"].detail
+    assert v["absent-unreadable"].status == cdc.REFUSED, v["absent-unreadable"].detail
+
+
+# --------------------------------------------------------------------------
 # commit=
 # --------------------------------------------------------------------------
 
@@ -427,6 +502,86 @@ def test_a_marker_in_a_code_block_or_backticks_is_an_example_not_a_claim(tmp_pat
     assert [c.raw for c in found] == ["commit=abc"]
 
 
+def test_iter_claim_markers_applies_both_skip_rules_once():
+    """#962: the fence and inline-backtick skip grammar exists exactly once,
+    in `iter_claim_markers`, because two readers walk documents with it --
+    `find_claims` and the #789 probe's `injected_state` -- and a hand copy
+    in the probe had drifted (it lacked the backtick rule). Edge cases from
+    the issue's test plan: a ~~~ fence, an odd backtick count before a
+    marker on its own line, and an unterminated fence (everything after it
+    is inside the fence, so nothing further yields)."""
+    lines = [
+        "<!-- claim: commit=abc -->",        # 1: a plain claim
+        "~~~",                                # 2: tilde fence opens
+        "<!-- claim: grep=x -->",             # 3: inside the fence
+        "~~~",                                # 4: fence closes
+        "`odd <!-- claim: grep=y -->",        # 5: odd backticks before the marker
+        "`even` <!-- claim: grep=z -->",      # 6: balanced, so a claim
+        "```",                                # 7: fence opens, never closed
+        "<!-- claim: grep=w -->",             # 8: inside the unterminated fence
+    ]
+    found = [(i, m.group("body")) for i, _, m in cdc.iter_claim_markers(lines)]
+    assert found == [(1, "commit=abc"), (6, "grep=z")]
+
+
+def test_second_marker_on_one_line_is_refused_not_dropped(tmp_path):
+    """#1041 control: a satisfiable marker followed by an unsatisfiable one on
+    the SAME line. Before the fix the second was never parsed (`search`, not
+    `finditer`): rc 0, one claim counted. It must now be counted and REFUSED,
+    and the iterator both readers share must yield both."""
+    doc = tmp_path / "d.md"
+    doc.write_text(
+        "A <!-- claim: commit=HEAD --> and B "
+        "<!-- claim: grep='NO_SUCH_KEY' in=nope.json -->\n")
+    assert [m.group("body") for _, _, m in
+            cdc.iter_claim_markers(doc.read_text().splitlines())] == \
+        ["commit=HEAD", "grep='NO_SUCH_KEY' in=nope.json"]
+    got = cdc.check([doc], sys.executable)
+    assert len(got) == 2
+    assert got[0].status != cdc.REFUSED or "second claim marker" not in got[0].detail
+    assert got[1].status == cdc.REFUSED
+    assert "second claim marker" in got[1].detail
+    assert got[1].where.endswith("d.md:1")
+
+
+def test_second_marker_in_backticks_is_still_an_example(tmp_path):
+    doc = tmp_path / "d.md"
+    doc.write_text("A <!-- claim: commit=HEAD --> and `<!-- claim: grep=x -->`\n"
+                   "```\nB <!-- claim: grep=y --> <!-- claim: grep=z -->\n```\n")
+    assert [c.raw for c in cdc.find_claims(doc)] == ["commit=HEAD"]
+
+
+def test_unclosed_opener_is_refused_not_dropped(tmp_path):
+    """#1044 control: a marker whose `-->` is on a later line. Before the fix
+    MARKER needed both ends on one line, so the opener matched nothing: the
+    claim vanished, rc 0, beside a valid claim. It must be REFUSED, naming the
+    opener's file:line, and the run must exit non-zero."""
+    doc = tmp_path / "d.md"
+    doc.write_text("ok <!-- claim: commit=HEAD -->\n"
+                   "<!-- claim: grep='NO_SUCH_KEY'\n"
+                   "     in=nope.json -->\n")
+    got = cdc.check([doc], sys.executable)
+    assert len(got) == 2
+    assert got[1].status == cdc.REFUSED
+    assert "no `-->` on its line" in got[1].detail
+    assert got[1].where.endswith("d.md:2")
+
+
+def test_unclosed_opener_in_fence_or_backticks_is_an_example(tmp_path):
+    doc = tmp_path / "d.md"
+    doc.write_text("A <!-- claim: commit=HEAD -->\n"
+                   "see `<!-- claim: grep=x` here\n"
+                   "```\n<!-- claim: grep=y\n```\n")
+    assert [c.raw for c in cdc.find_claims(doc)] == ["commit=HEAD"]
+
+
+def test_unclosed_opener_on_last_line_is_refused(tmp_path):
+    doc = tmp_path / "d.md"
+    doc.write_text("text\n<!-- claim: grep=x")
+    got = cdc.find_claims(doc)
+    assert len(got) == 1 and got[0].unclosed and got[0].line == 2
+
+
 def test_markers_are_found_with_the_prose_they_back(tmp_path):
     doc = tmp_path / "d.md"
     doc.write_text("\n".join([
@@ -441,6 +596,154 @@ def test_markers_are_found_with_the_prose_they_back(tmp_path):
     assert [c.line for c in found] == [4, 5]
     assert found[0].prose == "The estimator suite exists."
     assert found[1].prose == "Trailing form."
+
+
+# --------------------------------------------------------------------------
+# paragraph-splitting placement (#1033). A marker standing ALONE between two
+# prose lines of one paragraph is a CommonMark HTML-block start condition and
+# interrupts the paragraph, so the prose renders as two <p> elements where
+# the author wrote one (measured on GitHub's renderer; the two instances were
+# docs/tr808-reference.md:254 and :921). The checker refuses that placement.
+# These are the guard's controls: the injected defect (mid-paragraph, bare and
+# inside a list item) must turn red, and every placement the renderer measured
+# safe -- trailing form, paragraph end, list-item boundaries, stacked markers
+# at a paragraph end -- must stay green.
+# --------------------------------------------------------------------------
+
+def test_a_marker_between_two_prose_lines_is_refused(tmp_path):
+    """The injected defect, red by construction: remove the guard and this
+    claim validates as though its placement were fine."""
+    doc = tmp_path / "d.md"
+    doc.write_text("\n".join([
+        "The paragraph's first sentence stands here.",
+        "<!-- claim: commit=HEAD -->",
+        "The sentence after the marker continues the same paragraph.",
+    ]))
+    got = cdc.check([doc], sys.executable)
+    assert len(got) == 1
+    assert got[0].status == cdc.REFUSED
+    assert "splits its paragraph" in got[0].detail
+    assert got[0].where.endswith("d.md:2")
+
+
+def test_the_refusal_carries_the_rule8_disclosure(tmp_path):
+    """The guard catches only the adjacent form; it must say so where the
+    finding is read, not just in the documentation."""
+    doc = tmp_path / "d.md"
+    doc.write_text("Prose above.\n<!-- claim: commit=HEAD -->\nProse below.\n")
+    got = cdc.check([doc], sys.executable)
+    assert "blank line" in got[0].detail and "escapes" in got[0].detail
+
+
+def test_trailing_form_is_not_a_paragraph_split(tmp_path):
+    doc = tmp_path / "d.md"
+    doc.write_text("\n".join([
+        "The claim trails on the claim's own line. <!-- claim: commit=HEAD -->",
+        "",
+        "Next paragraph.",
+    ]))
+    got = cdc.check([doc], sys.executable)
+    assert [c.status for c in got] == [cdc.OK], [c.detail for c in got]
+
+
+def test_marker_at_paragraph_end_is_not_a_paragraph_split(tmp_path):
+    doc = tmp_path / "d.md"
+    doc.write_text("\n".join([
+        "The paragraph's last sentence stands here.",
+        "<!-- claim: commit=HEAD -->",
+        "",
+        "A later paragraph.",
+    ]))
+    got = cdc.check([doc], sys.executable)
+    assert [c.status for c in got] == [cdc.OK], [c.detail for c in got]
+
+
+def test_marker_between_prose_lines_within_one_list_item_is_refused(tmp_path):
+    """The input that defeats 'exempt every indented marker': this marker is
+    indented exactly like a list-item boundary one, but the prose below
+    belongs to the SAME item, so the item's paragraph really is split."""
+    doc = tmp_path / "d.md"
+    doc.write_text("\n".join([
+        "- an item whose text runs to here",
+        "  <!-- claim: commit=HEAD -->",
+        "  and continues on an indented line of the same item.",
+    ]))
+    got = cdc.check([doc], sys.executable)
+    assert len(got) == 1
+    assert got[0].status == cdc.REFUSED
+    assert "splits its paragraph" in got[0].detail
+
+
+def test_list_item_boundary_markers_are_not_a_paragraph_split(tmp_path):
+    """The measured boundaries (docs/ci-segfault-2026-09-28.md:178,
+    docs/pedalboard-rig.md:237 and :257): a marker at the end of one item's
+    content with the next ITEM starting below it. There is no paragraph
+    spanning that boundary, so there is nothing to split."""
+    doc = tmp_path / "d.md"
+    doc.write_text("\n".join([
+        "1. **First item.** Its content ends on this line.",
+        "   <!-- claim: commit=HEAD -->",
+        "2. **Second item.** A numbered next item must not flag the marker.",
+        "",
+        "- **Bullet item.** Content again.",
+        "  <!-- claim: commit=HEAD -->",
+        "- **Next bullet.** Same shape, bullet flavour.",
+    ]))
+    got = cdc.check([doc], sys.executable)
+    assert [c.status for c in got] == [cdc.OK, cdc.OK], [c.detail for c in got]
+
+
+def test_stacked_markers_at_paragraph_end_are_not_a_paragraph_split(tmp_path):
+    """docs/pedalboard-rig.md:28-29: two markers one after the other, then a
+    blank line. The walk past the stack must judge the first marker by what
+    follows the last one, or this shape false-positives."""
+    doc = tmp_path / "d.md"
+    doc.write_text("\n".join([
+        "A paragraph's final line stands here.",
+        "<!-- claim: commit=HEAD -->",
+        "<!-- claim: commit=HEAD -->",
+        "",
+        "A later paragraph.",
+    ]))
+    got = cdc.check([doc], sys.executable)
+    assert [c.status for c in got] == [cdc.OK, cdc.OK], [c.detail for c in got]
+
+
+def test_stacked_markers_between_prose_lines_are_refused(tmp_path):
+    """Two stacked markers mid-paragraph split it exactly as one does, so
+    both refuse."""
+    doc = tmp_path / "d.md"
+    doc.write_text("\n".join([
+        "First half of the paragraph stands here.",
+        "<!-- claim: commit=HEAD -->",
+        "<!-- claim: commit=HEAD -->",
+        "Second half of the same paragraph.",
+    ]))
+    got = cdc.check([doc], sys.executable)
+    assert [c.status for c in got] == [cdc.REFUSED, cdc.REFUSED]
+
+
+def test_the_paragraph_split_refusal_is_scoped_to_markdown(tmp_path):
+    """The refusal's rationale is a CommonMark HTML-block property: a
+    standalone `<!--` line can interrupt a *rendered* paragraph. Nothing
+    renders a Python docstring as CommonMark, so the same placement on a
+    `.py` source file would make the guard refuse with a reason that cannot
+    be true -- a refusal that answers where it cannot. Scoping it to `.md`
+    leaves docstring markers placement-unchecked by the machine; where one
+    is deliberate it is hand-covered (tools/test_promoted_bands.py covers
+    the marker in model/promoted_measures.py, whose grep backer still has to
+    match). PR #1065's review found the unscoped guard refusing exactly that
+    docstring marker."""
+    doc = tmp_path / "d.py"
+    doc.write_text("\n".join([
+        "The docstring's first sentence stands here.",
+        "<!-- claim: commit=HEAD -->",
+        "The sentence after the marker continues it.",
+    ]))
+    got = cdc.check([doc], sys.executable)
+    assert len(got) == 1
+    assert not got[0].splits_paragraph
+    assert got[0].status == cdc.OK, got[0].detail
 
 
 # --------------------------------------------------------------------------
@@ -672,19 +975,245 @@ def test_the_scope_audit_refuses_rather_than_reporting_clean_when_it_cannot_run(
 
 
 def test_a_marker_in_an_excluded_tree_stays_out_of_both_the_set_and_the_audit(
-        monkeypatch, capsys, fixtures):
+        tmp_path, monkeypatch, capsys):
     """The exclude list is the one remaining silencer, so it is deliberate and
-    enumerated: a vendored `.loom/` document is neither scanned nor refused."""
-    rel_backing = (fixtures / "test_claim_fixture_backing.py").relative_to(ROOT).as_posix()
-    inside = write_doc(fixtures, {"scanned": f"test={rel_backing}::test_fixture_passes"})
-    code, out, _ = run_default(
-        monkeypatch, capsys,
-        includes=(inside.relative_to(ROOT).as_posix(),),
-        excludes=tuple(p for p in cdc.EXCLUDED_PREFIXES if p != "build/") + (".loom/",),
-        tracked=(".loom/docs/vendored.md",),
-    )
-    assert code == 0, out
-    assert "vendored.md" not in out
+    enumerated: a vendored `.loom/` document is neither scanned nor refused.
+
+    The vendored document is a real file on disk, in a throwaway repo (#2263).
+    Until then this control named `.loom/docs/vendored.md` in a mocked listing
+    with nothing on disk, and the checker skipped it as MISSING -- before it
+    ever reached the exclude test. Verified on origin/main @ 146cf719: with
+    `.loom/` removed from the excludes the audit still returned no stray and
+    no reason, so the control passed with or without the list entry it exists
+    to pin. The skip it depended on is the one #2263 turns into a refusal, and
+    the last block below is the half that could not fail before."""
+    repo, _git = tracked_md_repo(tmp_path, monkeypatch, {
+        "CLAUDE.md": ("# fixture\n\nThe head commit is an ancestor of itself.\n"
+                      "<!-- claim: commit=HEAD -->\n"),
+        ".loom/docs/vendored.md": _one_claim("vendored"),
+    })
+    assert (repo / ".loom" / "docs" / "vendored.md").is_file()
+    assert cdc.is_excluded(".loom/docs/vendored.md")
+    code, out, err = run_default(monkeypatch, capsys)
+    assert code == 0, (out, err)
+    assert "vendored.md" not in out + err
+    assert "1 ok" in out
+
+    # The same file with the prefix lifted is a stray: the control can fail.
+    monkeypatch.setattr(cdc, "EXCLUDED_PREFIXES",
+                        tuple(p for p in cdc.EXCLUDED_PREFIXES if p != ".loom/"))
+    code, out, err = run_default(monkeypatch, capsys)
+    assert code == 2, (out, err)
+    assert ".loom/docs/vendored.md" in out
+
+
+# --------------------------------------------------------------------------
+# the scope audit's own precondition (#2263): a tracked `.md` that is not on
+# disk must REFUSE the audit, not drop out of it
+#
+# `out_of_scope_claims()` walks `git ls-files` -- the index, not the disk --
+# and until #2263 skipped a listed file that was not on disk, twice over:
+# `if not path.is_file(): continue`, then `except (OSError, UnicodeDecodeError):
+# continue`. A document deleted from the worktree therefore left the audit
+# without a word, and the result read as "the only unchecked markers are in
+# <the files that are left>", with `err=None`. Same shape as #2251, for
+# Markdown rather than Python.
+#
+# Each control builds a throwaway `git init` repo and repoints `cdc.ROOT` at
+# it, so the listing, the path joins and the exclude test all read the fixture
+# and nothing in the real tree. Every control that names `origin/main` was run
+# RED there first; the positive control says that it is green on both trees.
+# --------------------------------------------------------------------------
+
+def _one_claim(label: str) -> str:
+    """A document holding one marker, `note=label`: prose, then its marker."""
+    return (f"# fixture document\n\n"
+            f"The claim called {label}.\n"
+            f"<!-- claim: commit=HEAD note={label} -->\n")
+
+
+def _own_git_dir(monkeypatch):
+    """A throwaway repo must be THE repo: a GIT_DIR/GIT_WORK_TREE inherited
+    from the harness would make `git init` and `ls-files` answer about ours."""
+    for k in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY"):
+        monkeypatch.delenv(k, raising=False)
+
+
+def tracked_md_repo(tmp_path, monkeypatch, docs: dict[str, str]):
+    """A throwaway `git init` repo with `docs` committed, and `cdc.ROOT` repointed at it.
+
+    Returns (repo, `git(*args, check=True)` runner). Asserts the apparatus
+    before any control relies on it: the listing `tracked_markdown()` reads
+    must hold exactly `docs`, or a control that passes below proves nothing."""
+    import subprocess
+    _own_git_dir(monkeypatch)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*a: str, check: bool = True):
+        return subprocess.run(
+            ["git", "-C", str(repo), "-c", "init.defaultBranch=main",
+             "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+             "-c", "commit.gpgsign=false", *a],
+            capture_output=True, text=True, check=check)
+
+    git("init", "-q")
+    for rel, text in docs.items():
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    git("add", "-A")
+    git("commit", "-q", "-m", "fixture")
+    listed = git("ls-files", "--", "*.md", "**/*.md").stdout.split()
+    assert sorted(listed) == sorted(docs), \
+        f"apparatus: git ls-files holds {listed}, not {sorted(docs)}"
+    monkeypatch.setattr(cdc, "ROOT", repo.resolve())
+    return repo, git
+
+
+def test_control_2263_a_tracked_md_deleted_from_the_worktree_refuses_the_scope_audit(
+        tmp_path, monkeypatch):
+    """`rm gone.md` without `git rm`: the index still lists it, the disk has
+    not. RED on origin/main @ 146cf719 -- `out_of_scope_claims([])` returned
+    `kept.md`'s one claim with `err=None`, so the result read as "the only
+    unchecked markers are in kept.md" while `gone.md`'s was evaluated by
+    nothing."""
+    repo, _git = tracked_md_repo(
+        tmp_path, monkeypatch, {"gone.md": _one_claim("gone"), "kept.md": _one_claim("kept")})
+    (repo / "gone.md").unlink()
+    strays, err = cdc.out_of_scope_claims([])
+    assert err is not None, [(c.where, c.detail) for c in strays]
+    assert "gone.md" in err, err
+    assert strays == [], \
+        "the audit's answer is the refusal, not a list over the files that are left"
+
+
+def test_2263_a_tree_whose_tracked_md_are_all_on_disk_still_reports_every_stray(
+        tmp_path, monkeypatch):
+    """GREEN on both trees. The guard does not fire on a whole tree, and the
+    audit keeps its power: a marker in each of two unscanned documents is
+    still reported by name, with no reason attached."""
+    tracked_md_repo(tmp_path, monkeypatch,
+                    {"gone.md": _one_claim("gone"), "kept.md": _one_claim("kept")})
+    strays, err = cdc.out_of_scope_claims([])
+    assert err is None, err
+    assert {cdc._rel(c.doc) for c in strays} == {"gone.md", "kept.md"}
+    assert all(c.status == cdc.REFUSED for c in strays)
+
+
+def test_control_2263_a_sparse_checkout_is_refused_the_same_way(tmp_path, monkeypatch):
+    """The same state with nobody running `rm`: `git sparse-checkout` keeps
+    the index whole and takes the file off disk. RED on origin/main @
+    146cf719 (err was None)."""
+    repo, git = tracked_md_repo(
+        tmp_path, monkeypatch, {"gone.md": _one_claim("gone"), "kept.md": _one_claim("kept")})
+    r = git("sparse-checkout", "set", "--no-cone", "/kept.md", check=False)
+    if r.returncode != 0:
+        pytest.skip(f"git sparse-checkout unavailable here: {r.stderr.strip()}")
+    assert not (repo / "gone.md").exists(), "apparatus: the file is still on disk"
+    assert git("ls-files").stdout.split() == ["gone.md", "kept.md"], \
+        "apparatus: the index no longer lists the missing file"
+    strays, err = cdc.out_of_scope_claims([])
+    assert err is not None and "gone.md" in err, (strays, err)
+
+
+def test_control_2263_a_tracked_md_on_disk_but_unreadable_is_named_not_swallowed(
+        tmp_path, monkeypatch):
+    """The arm the `is_file()` check cannot reach: the file EXISTS, so the
+    listing check passes it, and only the read fails (`PermissionError`, an
+    `OSError`). The old `except` swallowed it and said nothing. RED on
+    origin/main @ 146cf719 (err was None, with `kept.md`'s claim the whole
+    answer)."""
+    repo, _git = tracked_md_repo(
+        tmp_path, monkeypatch, {"locked.md": _one_claim("locked"), "kept.md": _one_claim("kept")})
+    locked = repo / "locked.md"
+    locked.chmod(0)
+    if os.access(locked, os.R_OK):
+        locked.chmod(0o644)
+        pytest.skip("this platform reads a mode-000 file (root, or no mode enforcement)")
+    try:
+        strays, err = cdc.out_of_scope_claims([])
+    finally:
+        locked.chmod(0o644)
+    assert err is not None and "locked.md" in err, (strays, err)
+
+
+def test_control_2263_a_tracked_md_that_is_not_utf8_is_named_not_swallowed(
+        tmp_path, monkeypatch):
+    """Present, readable, not UTF-8. The old `except` named this very error
+    and swallowed it anyway. RED on origin/main @ 146cf719 (err was None)."""
+    repo, _git = tracked_md_repo(
+        tmp_path, monkeypatch, {"bad.md": _one_claim("bad"), "kept.md": _one_claim("kept")})
+    (repo / "bad.md").write_bytes(b"<!-- claim: commit=HEAD -->\n\xff\xfe\n")
+    strays, err = cdc.out_of_scope_claims([])
+    assert err is not None and "bad.md" in err, (strays, err)
+
+
+def test_control_2263_every_missing_tracked_md_is_named_and_no_tree_is_exempt(
+        tmp_path, monkeypatch):
+    """Two missing files are both named, in one reason; and a missing file
+    under an EXCLUDED prefix is named too. The rejected alternative was to keep
+    skipping a missing file whose path is excluded or in scope, on the ground
+    that its markers are not evaluated anyway -- but a tree with a listed file
+    missing is not the tree the audit is for, and the simpler rule is the one
+    a reader can check. RED on origin/main @ 146cf719 (err was None)."""
+    gone = ("gone-a.md", "gone-b.md", ".claude/vendored-gone.md")
+    repo, _git = tracked_md_repo(
+        tmp_path, monkeypatch,
+        {**{rel: _one_claim(rel) for rel in gone}, "kept.md": _one_claim("kept")})
+    for rel in gone:
+        (repo / rel).unlink()
+    strays, err = cdc.out_of_scope_claims([])
+    assert err is not None, [(c.where, c.detail) for c in strays]
+    for name in ("gone-a.md", "gone-b.md", "vendored-gone.md"):
+        assert name in err, f"{name} is missing and not named: {err}"
+    assert "kept.md" not in err, err
+
+
+def test_control_2263_the_cli_refuses_rather_than_passing_when_a_tracked_md_is_deleted(
+        tmp_path, monkeypatch):
+    """Through the shipped entry point -- a real process, the real argv, the
+    real exit status -- because `main()` in default mode is the thing `make
+    verify` reads. `docs/gone.md` is IN the scanned set, so deleting it takes
+    its claim out of the run altogether. RED on origin/main @ 146cf719: exit 0
+    with `1 ok`, and the file named nowhere. The same repo with the file
+    restored is the control: the red is the deletion's doing, not the
+    fixture's."""
+    import subprocess
+    _own_git_dir(monkeypatch)
+    (tmp_path / "tools").mkdir()
+    shutil.copyfile(ROOT / "tools" / "check_doc_claims.py",
+                    tmp_path / "tools" / "check_doc_claims.py")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "CLAUDE.md").write_text(
+        "# fixture\n\nThe head commit is an ancestor of itself.\n<!-- claim: commit=HEAD -->\n")
+    (tmp_path / "docs" / "gone.md").write_text(_one_claim("gone"))
+    for cmd in (
+        ["git", "init", "-q", "-b", "main"],
+        ["git", "config", "user.email", "control@example.com"],
+        ["git", "config", "user.name", "control"],
+        ["git", "config", "commit.gpgsign", "false"],
+        ["git", "add", "."],
+        ["git", "commit", "-qm", "fixture"],
+    ):
+        subprocess.run(cmd, cwd=tmp_path, check=True, capture_output=True)
+
+    def run() -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(tmp_path / "tools" / "check_doc_claims.py")],
+            cwd=tmp_path, capture_output=True, text=True, check=False)
+
+    whole = run()
+    assert whole.returncode == 0 and "2 ok" in whole.stdout, (whole.stdout, whole.stderr)
+    gone = tmp_path / "docs" / "gone.md"
+    text = gone.read_text()
+    gone.unlink()
+    r = run()
+    assert r.returncode == 2, (r.returncode, r.stdout, r.stderr)
+    assert "REFUSED" in r.stderr and "docs/gone.md" in r.stderr, (r.stdout, r.stderr)
+    assert "1 ok" in r.stdout, r.stdout        # the scanned claim passed; the run is still red
+    gone.write_text(text)
+    assert run().returncode == 0
 
 
 # --------------------------------------------------------------------------
@@ -699,3 +1228,59 @@ def test_failure_modes_carries_markers_and_they_all_hold():
     assert len(claims) >= 10, "the status list lost its markers"
     bad = [(c.where, c.status, c.detail) for c in claims if c.status != cdc.OK]
     assert not bad, bad
+
+
+# --------------------------------------------------------------------------
+# scope-control probe restoration (#1518): exact entry bytes survive injection
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("entry_bytes", [
+    pytest.param(b"one\ntwo\n", id="LF"),
+    pytest.param(b"one\r\ntwo\r\n", id="CRLF"),
+])
+def test_scope_control_probe_restores_exact_document_bytes(tmp_path, entry_bytes):
+    """Issue #1518: `tools/probes/check_doc_claims_scope_control.py` saved its
+    target document with `read_text()`, which folds CRLF to LF, so `finally`
+    rewrote a 10-byte CRLF README as 8-byte LF after running both checker arms.
+    Assert both STALE findings and the expected REFUSED exit first so an early
+    exit cannot satisfy the final byte comparison."""
+    import subprocess
+
+    probe_rel = pathlib.Path("tools/probes/check_doc_claims_scope_control.py")
+    checker_rel = pathlib.Path("tools/check_doc_claims.py")
+    for rel in (probe_rel, checker_rel):
+        dst = tmp_path / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / rel, dst)
+    (tmp_path / "Makefile").write_bytes(b"all:\n")
+    readme = tmp_path / "pnr" / "orfs" / "README.md"
+    readme.parent.mkdir(parents=True, exist_ok=True)
+    readme.write_bytes(b"one\ntwo\n")
+
+    for cmd in (
+        ["git", "init", "-q", "-b", "main"],
+        ["git", "config", "user.email", "control@example.com"],
+        ["git", "config", "user.name", "control"],
+        ["git", "config", "commit.gpgsign", "false"],
+        ["git", "config", "core.autocrlf", "false"],
+        ["git", "add", "."],
+        ["git", "commit", "-qm", "fixture"],
+    ):
+        subprocess.run(cmd, cwd=tmp_path, check=True, capture_output=True)
+
+    readme.write_bytes(entry_bytes)
+    r = subprocess.run(
+        [sys.executable, str(tmp_path / probe_rel), "--before", "HEAD"],
+        cwd=tmp_path, capture_output=True, text=True, check=False,
+    )
+    out = r.stdout + r.stderr
+
+    assert r.returncode == 2, out
+    assert "--- before (HEAD," in out and "--- after (working tree," in out, out
+    assert out.count(", exit 1) ---") == 2, out
+    assert out.count("STALE   pnr/orfs/README.md:6") == 2, out
+    assert (
+        "REFUSED: the 'before' arm was already red (exit 1) with the defect injected"
+        in out
+    ), out
+    assert readme.read_bytes() == entry_bytes

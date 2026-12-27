@@ -153,6 +153,7 @@ import json
 import pathlib
 import re
 import sys
+import refusal
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "docs" / "corpus-lineage.json"
@@ -172,8 +173,8 @@ CLAIMED_OK_WITH_REASON = "threshold-calibration"
 VERDICT_GROUP = "held-out-validation"
 
 REQUIRED_TEXT = ("name", "instrument", "unit", "lineage_status", "dry_or_processed",
-                 "known_settings", "processing", "relationships", "licence",
-                 "redistribution", "storage", "descent_tested")
+                 "known_settings", "processing", "wav_bit_depth", "relationships",
+                 "licence", "redistribution", "storage", "descent_tested")
 
 #: Fields whose value comes from a CONTROLLED VOCABULARY, where a word that
 #: looks like a placeholder is a legitimate value. `lineage_status: "unknown"`
@@ -296,7 +297,7 @@ _PRECEDING_WORD_RE = re.compile(
     r"([a-z]+(?:\s*/\s*[a-z]+)*)[\s\-\u2010-\u2015(\[\"'`]*\Z", re.I)
 
 
-class Refused(Exception):
+class Refused(refusal.Refused, Exception):
     """A precondition failed: say so instead of producing findings."""
 
 

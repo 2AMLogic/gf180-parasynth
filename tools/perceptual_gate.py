@@ -22,9 +22,10 @@ per candidate:
               own peak (run_case's ONSET_FRAC / TRIM_MS). No cross-correlation
               search: a search is a fit.
   level       BS.1770 K-weighted loudness over the 50 ms blocks within 20 dB
-              of the loudest one, the rule tools/ab_808_loud.py uses for the
-              listening packs, set to the same value for every signal. So the
-              gate compares at the level the operator listens at.
+              of the loudest one -- loudness_db below, which the listening
+              packs (tools/ab_808_loud.py, tools/make_cymbal_pack.py) import
+              rather than re-type -- set to the same value for every signal. So
+              the gate compares at the level the operator listens at.
   span        from t = 0 to TWICE the last 10 ms frame where the TARGET is
               within 60 dB of its loudest frame (+50 ms), capped at 3.0 s, so a
               candidate that rings on is seen. Both sides are read over it.
@@ -82,6 +83,8 @@ import sys
 import numpy as np
 from scipy.io import wavfile
 from scipy.signal import butter, hilbert, lfilter, resample_poly, sosfilt, sosfiltfilt, welch
+from exit_contract import REFUSED as EXIT_REFUSED
+import refusal
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -155,7 +158,7 @@ INJECTIONS = ("pitch-rms", "centroid-max-weights", "span-target-only")
 INJECT: set = set()
 
 
-class Refused(RuntimeError):
+class Refused(refusal.Refused, RuntimeError):
     """A precondition of the apparatus failed; the gate withholds a verdict."""
 
 
@@ -192,12 +195,16 @@ def _load_aiff(path) -> tuple:
     return x, int(sr)
 
 
-def to_rate(x, sr: int) -> np.ndarray:
+def resample_to(x, sr: int, to: int) -> np.ndarray:
     x = np.asarray(x, dtype=np.float64)
-    if sr == SR:
+    if sr == to:
         return x
-    g = math.gcd(SR, sr)
-    return resample_poly(x, SR // g, sr // g)
+    g = math.gcd(to, sr)
+    return resample_poly(x, to // g, sr // g)
+
+
+def to_rate(x, sr: int) -> np.ndarray:
+    return resample_to(x, sr, SR)
 
 
 def kweight(x):
@@ -207,8 +214,11 @@ def kweight(x):
 
 
 def loudness_db(x) -> float:
-    """tools/ab_808_loud.py's rule: K-weighted, 50 ms blocks at 50 % overlap,
-    gated to blocks within 20 dB of the loudest."""
+    """The listening packs' rule (tools/ab_808_loud.py, tools/make_cymbal_pack.py
+    import this): K-weighted, 50 ms blocks at 50 % overlap, gated to blocks
+    within 20 dB of the loudest. No BS.1770 -0.691 offset -- this is the gated
+    mean-square in dB, for matching; a 0 dBFS 1 kHz sine reads -2.3126 dB here,
+    the published -3.01 LKFS plus that constant (test_perceptual_gate.py pins it)."""
     y = kweight(x)
     blk = int(0.05 * SR)
     if len(y) < blk + 1:
@@ -564,11 +574,23 @@ class Target:
     def __init__(self, x, sr, sound, label=""):
         self.label = label
         self.sound = sound
+        self.sr = int(sr)
         self.y = condition(x, sr, side=label or "target")
         self.plan = plan_from_target(self.y, sound)
         self.a = analyse(self.y, self.plan)
 
-    def distance(self, x, sr, label="candidate") -> dict:
+    def distance(self, x, sr, label="candidate", *, match_rate: bool = False) -> dict:
+        """`match_rate=True` is the path for a candidate that did NOT come from
+        a take at the target's rate (our renders, native 48 kHz): it is first
+        sent through the target's own rate, so it meets the same resampler the
+        target met in `condition` (#588). Without it, a 44.1 kHz target carries
+        resampler images above 2 kHz that a native 48 kHz candidate lacks, and
+        `impulse`'s body crest compares them against nothing (BD and the six
+        toms/congas read 3.8-5.0x with no sound defect). Left False for
+        `candidate_path` inputs: an 808 take that went through `to_rate` once
+        already carries the images, and the bar is built from them."""
+        if match_rate:
+            x, sr = resample_to(x, sr, self.sr), self.sr
         y = condition(x, sr, side=label)
         return distances(self.a, analyse(y, self.plan), self.plan)
 
@@ -616,18 +638,22 @@ def resampled(x, sr, r: float) -> tuple:
 
 
 def survey(refs: pathlib.Path, sounds, rs=(1.02, 1.05, 1.10)) -> dict:
+    plan = [(s, rel := target_rel(s), neighbours(s, rel)) for s in sounds]
+    missing = [str(refs / p) for _, rel, expected in plan
+               for p in (rel, *expected) if not (refs / p).is_file()]
+    if missing:
+        raise Refused(
+            f"survey: missing expected reference WAV(s): {', '.join(dict.fromkeys(missing))}"
+        )
     res = {}
-    for s in sounds:
-        rel = target_rel(s)
-        T = Target(*load_wav(refs / rel), s, rel)
+    for s, rel, expected in plan:
+        loaded = {p: load_wav(refs / p) for p in (rel, *expected)}
+        x, sr = loaded[rel]
+        T = Target(x, sr, s, rel)
         row = {"target": rel, "span_s": round(T.plan["span_s"], 3),
-               "f_ref": T.plan.get("f_ref"), "neighbours": {}, "resampled": {}}
-        for nb in neighbours(s, rel):
-            if (refs / nb).exists():
-                row["neighbours"][nb] = T.distance(*load_wav(refs / nb), nb)
-        x, sr = load_wav(refs / rel)
-        for r in rs:
-            row["resampled"][str(r)] = T.distance(*resampled(x, sr, r), f"x{r}")
+               "f_ref": T.plan.get("f_ref"),
+               "neighbours": {nb: T.distance(*loaded[nb], nb) for nb in expected},
+               "resampled": {str(r): T.distance(*resampled(x, sr, r), f"x{r}") for r in rs}}
         res[s] = row
         print(s, json.dumps(row, default=lambda v: round(v, 4) if isinstance(v, float) else v), flush=True)
     return res
@@ -670,14 +696,16 @@ def bar_for(sound: str, refs: pathlib.Path, T: "Target" = None) -> dict:
 
     Single-take sounds: the WEAK calibration (WEAK_R, above)."""
     rel = target_rel(sound)
-    T = T or Target(*load_wav(refs / rel), sound, rel)
-    nbs = {}
-    for nb in neighbours(sound, rel):
-        if (refs / nb).exists():
-            nbs[nb] = T.distance(*candidate_path(*load_wav(refs / nb)), nb)
-    x, sr = load_wav(refs / rel)
+    expected = neighbours(sound, rel)
+    missing = [str(refs / p) for p in (rel, *expected) if not (refs / p).is_file()]
+    if missing:
+        raise Refused(f"{sound} ({rel}): missing expected reference WAV(s): {', '.join(missing)}")
+    loaded = {p: load_wav(refs / p) for p in (rel, *expected)}
+    x, sr = loaded[rel]
+    T = T or Target(x, sr, sound, rel)
+    nbs = {nb: T.distance(*candidate_path(*loaded[nb]), nb) for nb in expected}
     floor = T.distance(*candidate_path(x, sr), "apparatus floor")
-    if nbs:
+    if expected:
         best = min(nbs, key=lambda k: nbs[k]["spec"])
         base, kind, frm = nbs[best], "808-neighbour", best
     else:
@@ -716,6 +744,10 @@ def verdict(d: dict, bar: dict) -> dict:
     overall = "REFUSED" if refused else ("FAIL" if failing else "PASS")
     return {"verdict": overall, "failing": failing, "worst_ratio": worst, "worst_feature": wf,
             "features": per}
+
+
+def feature_suffix(feature: str | None, *, sep: str = " ") -> str:
+    return f"{sep}({feature})" if feature is not None else ""
 
 
 # ---------------------------------------------------------------------------
@@ -942,7 +974,7 @@ def rank(refs: pathlib.Path, wavdir: pathlib.Path | None) -> dict:
             wavdir.mkdir(parents=True, exist_ok=True)
             wavfile.write(wavdir / f"{s}.wav", sr, np.asarray(y, dtype=np.float32))
         try:
-            v = verdict(T.distance(y, sr, f"ours {s}"), b["bar"])
+            v = verdict(T.distance(y, sr, f"ours {s}", match_rate=True), b["bar"])
         except Refused as e:
             v = {"verdict": "REFUSED", "why": str(e), "worst_ratio": math.inf, "failing": []}
         v.update({"target": rel, "bar_kind": b["kind"], "bar_from": b["from"]})
@@ -994,24 +1026,28 @@ def main(argv=None) -> int:
     pr.add_argument("target")
     pr.add_argument("others", nargs="+")
     a = ap.parse_args(argv)
-    if a.cmd == "survey":
-        sounds = a.sounds or list(TWO_KNOB) + list(ONE_KNOB) + list(SINGLE)
-        res = survey(a.refs, sounds)
-        a.out.parent.mkdir(parents=True, exist_ok=True)
-        a.out.write_text(json.dumps(res, indent=1, default=float) + "\n")
+    try:
+        if a.cmd == "survey":
+            sounds = a.sounds or list(TWO_KNOB) + list(ONE_KNOB) + list(SINGLE)
+            res = survey(a.refs, sounds)
+            a.out.parent.mkdir(parents=True, exist_ok=True)
+            a.out.write_text(json.dumps(res, indent=1, default=float) + "\n")
+            return 0
+        if a.cmd in ("prove", "rank", "crosscheck"):
+            res = (prove(a.refs, a.fixtures) if a.cmd == "prove" else
+                   rank(a.refs, a.wavs) if a.cmd == "rank" else crosscheck(a.refs, a.other))
+            res["provenance"] = provenance(a)
+            a.out.parent.mkdir(parents=True, exist_ok=True)
+            a.out.write_text(json.dumps(_r(res), indent=1) + "\n")
+            return 0
+        T = Target(*load_wav(a.target), a.sound, a.target)
+        for o in a.others:
+            print(o, json.dumps({k: (None if v is None else round(v, 4))
+                                 for k, v in T.distance(*load_wav(o), o).items()}))
         return 0
-    if a.cmd in ("prove", "rank", "crosscheck"):
-        res = (prove(a.refs, a.fixtures) if a.cmd == "prove" else
-               rank(a.refs, a.wavs) if a.cmd == "rank" else crosscheck(a.refs, a.other))
-        res["provenance"] = provenance(a)
-        a.out.parent.mkdir(parents=True, exist_ok=True)
-        a.out.write_text(json.dumps(_r(res), indent=1) + "\n")
-        return 0
-    T = Target(*load_wav(a.target), a.sound, a.target)
-    for o in a.others:
-        print(o, json.dumps({k: (None if v is None else round(v, 4))
-                             for k, v in T.distance(*load_wav(o), o).items()}))
-    return 0
+    except refusal.Refused as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return EXIT_REFUSED
 
 
 if __name__ == "__main__":

@@ -9,11 +9,21 @@ success says nothing about that. This measures it.
     .venv/bin/python tools/probes/audio_distance_floor.py
     .venv/bin/python tools/probes/audio_distance_floor.py --json out.json
 
-Exit status follows the repository's verifier convention:
+Exit status follows the repository's verifier convention
+(`tools/exit_contract.py`):
 
-    0   every experiment ran
-    2   REFUSED -- a precondition of the apparatus is unmet (no reference
-        audio on this host), so nothing was attempted
+    0   every experiment measured
+    2   REFUSED -- a precondition was unmet, so at least one row is no
+        evidence and `run_all.py` reports the run NO-VERDICT, never PASS.
+        Returned when nothing could be attempted (the distances failed their
+        own closed-form check; no reference audio on this host) AND when the
+        other experiments measured: an experiment that cannot measure writes
+        `refused: <reason>` in its row (E5, E7) or a `{"refused": <reason>}`
+        record in place of its result (E9), and the run still exits 2, because
+        a process that succeeds while a row holds no number reads as a pass to
+        anything that looks only at the exit status (#1699; before it such a
+        run exited 0). The report and `--json` are written first and carry
+        every row that did measure: a partial result is evidence, not garbage.
 
 WHAT IS MEASURED, AND WHY EACH ONE
 
@@ -89,7 +99,14 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "model"))
 sys.path.insert(0, str(ROOT / "tools"))
 
-REFDIR = pathlib.Path("/tmp/tr808-ref")
+import run_case as _rc_refs  # noqa: E402
+_REFUSAL_TOOLS = str(pathlib.Path(__file__).resolve().parents[2] / "tools")
+if _REFUSAL_TOOLS not in sys.path:
+    sys.path.append(_REFUSAL_TOOLS)
+import exit_contract  # noqa: E402
+import refusal  # noqa: E402
+
+REFDIR = _rc_refs.configured_refs()
 
 #: The TR-808's own session-to-session spread, docs/bd-repeatability-measurement.md
 MACHINE_FLOOR = {"f0_pct": 2.74, "t20_pct": 1.30, "band_db": 0.159}
@@ -106,7 +123,7 @@ SCALES = (2048, 1024, 512, 256, 128, 64)
 LOG_FLOOR_REL = 1e-5
 
 
-class Refused(Exception):
+class Refused(refusal.Refused, Exception):
     """A precondition failed, so nothing was attempted. Distinct from a
     failure: REFUSED means no evidence, not bad evidence."""
 
@@ -131,7 +148,7 @@ def _pair(a: np.ndarray, b: np.ndarray) -> tuple:
     return (np.pad(a, (0, n - len(a))), np.pad(b, (0, n - len(b))))
 
 
-def distances(a: np.ndarray, b: np.ndarray) -> dict:
+def distances(a: np.ndarray, b: np.ndarray, sr: int) -> dict:
     """Four published multi-scale spectral distances, on one pair.
 
     `mss_l1`    DDSP's multi-scale spectrogram term, L1 on linear magnitude,
@@ -147,6 +164,10 @@ def distances(a: np.ndarray, b: np.ndarray) -> dict:
     `mel_dac`   the Descript Audio Codec's multi-scale mel L1, at its own
                 published window lengths and mel-bin counts, mean absolute log
                 difference in nats.
+
+    `sr` is REQUIRED, with no default: the mel filterbank's band edges are
+    functions of the sample rate, so a silent 48 kHz default put every band of
+    every Fischer (44.1 kHz) reading 8.8 % from where the code said (#533).
     """
     a, b = _pair(np.asarray(a, float), np.asarray(b, float))
     out = {k: 0.0 for k in ("mss_l1", "mss_log", "mrstft", "mel_dac")}
@@ -162,7 +183,7 @@ def distances(a: np.ndarray, b: np.ndarray) -> dict:
         out["mrstft"] += sc + float(np.abs(np.log(Ac) - np.log(Bc)).mean())
     for k in out:
         out[k] /= len(SCALES)
-    out["mel_dac"] = _mel_dac(a, b)
+    out["mel_dac"] = _mel_dac(a, b, sr)
     return out
 
 
@@ -202,7 +223,7 @@ def _mel_filters(n_fft: int, n_mels: int, sr: int) -> np.ndarray:
 _MELCACHE: dict = {}
 
 
-def _mel_dac(a: np.ndarray, b: np.ndarray, sr: int = 48000) -> float:
+def _mel_dac(a: np.ndarray, b: np.ndarray, sr: int) -> float:
     total = 0.0
     for n_fft, n_mels in DAC_MEL:
         key = (n_fft, n_mels, sr)
@@ -332,8 +353,8 @@ def e0_ground_truth() -> dict:
     """Known answers, computed before anything else is trusted."""
     rng = np.random.default_rng(20260918)
     x = rng.standard_normal(24000) * 0.3
-    same = distances(x, x)
-    doubled = distances(x, x * 2.0)
+    same = distances(x, x, 48000)
+    doubled = distances(x, x * 2.0, 48000)
     checks = {
         "identical -> 0": {k: same[k] for k in same},
         "x2 gain": {k: doubled[k] for k in doubled},
@@ -362,9 +383,9 @@ def e0_ground_truth() -> dict:
 
 
 def e1_determinism() -> dict:
-    a, _ = render_lt(1.7)
+    a, sr = render_lt(1.7)
     b, _ = render_lt(1.7)
-    d = distances(norm(a), norm(b))
+    d = distances(norm(a), norm(b), sr)
     d["bit_identical"] = bool(np.array_equal(a, b))
     return d
 
@@ -372,20 +393,20 @@ def e1_determinism() -> dict:
 def e2_e3_alignment(x: np.ndarray, sr: int) -> dict:
     out = {}
     for k in (1, 2, 4, 8, 16, 48, 96, 240, 480):
-        out[f"{k} samples ({1000.0 * k / sr:.3f} ms)"] = distances(x, shift(x, k))
+        out[f"{k} samples ({1000.0 * k / sr:.3f} ms)"] = distances(x, shift(x, k), sr)
     return out
 
 
 def e4_sweeps(x: np.ndarray, sr: int) -> dict:
     out = {}
-    out["decay_pct"] = {f"{p:g}": distances(x, perturb_decay(x, sr, p))
+    out["decay_pct"] = {f"{p:g}": distances(x, perturb_decay(x, sr, p), sr)
                         for p in (0.0, MACHINE_FLOOR["t20_pct"], 2.5, 5.0, 10.0, 25.0, 50.0)}
-    out["gain_db"] = {f"{p:g}": distances(x, perturb_gain(x, sr, p))
+    out["gain_db"] = {f"{p:g}": distances(x, perturb_gain(x, sr, p), sr)
                       for p in (0.0, 0.05, 0.159, 0.5, 1.0, 3.0, 6.0)}
-    out["tilt_db"] = {f"{p:g}": distances(x, perturb_tilt(x, sr, p))
+    out["tilt_db"] = {f"{p:g}": distances(x, perturb_tilt(x, sr, p), sr)
                       for p in (0.0, MACHINE_FLOOR["band_db"], 0.5, 1.0, 3.0, 8.0)}
     cents_floor = 1200.0 * math.log2(1.0 + MACHINE_FLOOR["f0_pct"] / 100.0)
-    out["f0_cents"] = {f"{p:g}": distances(x, perturb_f0(x, sr, p))
+    out["f0_cents"] = {f"{p:g}": distances(x, perturb_f0(x, sr, p), sr)
                        for p in (0.0, cents_floor, 50.0, 100.0, 165.0, 400.0, 1200.0)}
     out["f0_cents_floor_equivalent"] = cents_floor
     return out
@@ -434,7 +455,7 @@ def e4b_pure_f0() -> dict:
         hz = base_hz * 2.0 ** (c / 1200.0)
         b, s2 = render_bd(hz)
         b = norm(rc.prepare(b, s2))
-        d = distances(a, b)
+        d = distances(a, b, sr)
         d["f0_hz"] = hz
         d["f0_error_pct"] = 100.0 * (hz - base_hz) / base_hz
         out["rungs"][f"{c:g} cents"] = d
@@ -462,8 +483,8 @@ def e5_tom(seconds_full: float = 1.2) -> dict:
         if k == "1.70 shipped":
             continue
         out["vs_shipped"][k] = {
-            "full": distances(base, y),
-            "first_60ms": distances(base[:n60], y[:n60]),
+            "full": distances(base, y, sr),
+            "first_60ms": distances(base[:n60], y[:n60], sr),
         }
     # what the per-property estimator reads, for the same renders
     out["per_property_pitch_drop_hz"] = {}
@@ -471,21 +492,21 @@ def e5_tom(seconds_full: float = 1.2) -> dict:
         try:
             e = rc._pitch_drop("LT")(y, s)
             out["per_property_pitch_drop_hz"][k] = (float(e.value) if e.ok else None)
-        except Exception as exc:                                  # pragma: no cover
+        except refusal.Refused as exc:
             out["per_property_pitch_drop_hz"][k] = f"refused: {exc}"
     # the floor, on the same signals and in the same units
     a, _ = render_lt(1.7, seconds_full)
     b, _ = render_lt(1.7, seconds_full)
     out["floor_same_patch_twice"] = distances(norm(rc.prepare(a, sr)),
-                                              norm(rc.prepare(b, sr)))
-    out["floor_1_sample_shift"] = distances(base, shift(base, 1))
-    out["floor_1_sample_shift_first_60ms"] = distances(base[:n60], shift(base, 1)[:n60])
+                                              norm(rc.prepare(b, sr)), sr)
+    out["floor_1_sample_shift"] = distances(base, shift(base, 1), sr)
+    out["floor_1_sample_shift_first_60ms"] = distances(base[:n60], shift(base, 1)[:n60], sr)
     # The alignment floor on THE SAME SIGNAL as the defect. Comparing the tom's
     # defect against a bass drum's shift sweep would be comparing two different
     # signals' floors, which is the sort of cross-signal borrowing this
     # repository has been bitten by before.
     out["alignment_on_this_signal"] = {
-        f"{k} samples ({1000.0 * k / sr:.3f} ms)": distances(base, shift(base, k))
+        f"{k} samples ({1000.0 * k / sr:.3f} ms)": distances(base, shift(base, k), sr)
         for k in (1, 4, 16, 48, 96, 240, 480)}
     return out
 
@@ -528,7 +549,7 @@ def e8_blind_spot() -> dict:
     import run_case as rc
     a, sr = render_bd()
     base = norm(rc.prepare(a, sr))
-    floor = distances(base, shift(base, 1))
+    floor = distances(base, shift(base, 1), sr)
     out = {"floor_1_sample_shift": floor, "injections": {}}
     for name, fn, note in (
             ("hf_tone -40 dBFS 12 kHz", inject_hf_tone,
@@ -539,7 +560,7 @@ def e8_blind_spot() -> dict:
              "a noise floor that does not decay with the voice"),
     ):
         y = norm(fn(base, sr))
-        rec = {"note": note, "distances": distances(base, y), "per_property": {}}
+        rec = {"note": note, "distances": distances(base, y, sr), "per_property": {}}
         for mname, units, est, tol in rc.DRUM_PLAN["BD"]:
             ea, eb = est(base, sr), est(y, sr)
             if not (ea.ok and eb.ok):
@@ -567,16 +588,16 @@ def e6_exchange(x: np.ndarray, sr: int) -> dict:
     If that gain is small, the scalar cannot tell a level mistake from a decay
     mistake -- and our renders are peak-normalised, so a level mistake is the
     one error the board deliberately does not score."""
-    target = distances(x, perturb_decay(x, sr, 5.0))
+    target = distances(x, perturb_decay(x, sr, 5.0), sr)
     out = {"target_5pct_decay": target, "equivalent_gain_db": {}}
     for key in ("mss_l1", "mss_log", "mrstft", "mel_dac"):
         lo, hi = 0.0, 12.0
-        if distances(x, perturb_gain(x, sr, hi))[key] < target[key]:
+        if distances(x, perturb_gain(x, sr, hi), sr)[key] < target[key]:
             out["equivalent_gain_db"][key] = ">12"
             continue
         for _ in range(40):
             mid = 0.5 * (lo + hi)
-            if distances(x, perturb_gain(x, sr, mid))[key] < target[key]:
+            if distances(x, perturb_gain(x, sr, mid), sr)[key] < target[key]:
                 lo = mid
             else:
                 hi = mid
@@ -595,12 +616,16 @@ def e7_ceiling() -> dict:
         try:
             a, sa = load_ref(pa)
             b, sb = load_ref(pb)
-        except Refused as exc:
+            a = norm(rc.prepare(a, sa, side=pa))
+            b = norm(rc.prepare(b, sb, side=pb))
+        except refusal.Refused as exc:
             out[f"{pa} vs {pb}"] = f"refused: {exc}"
             continue
-        a = norm(rc.prepare(a, sa))
-        b = norm(rc.prepare(b, sb))
-        out[f"{pa} vs {pb}"] = distances(a, b)
+        if sa != sb:
+            out[f"{pa} vs {pb}"] = (f"refused: {pa} is {sa} Hz but {pb} is {sb} Hz; "
+                                    "one mel filterbank cannot serve both")
+            continue
+        out[f"{pa} vs {pb}"] = distances(a, b, sa)
     return out
 
 
@@ -621,18 +646,18 @@ def e9_noise_floor() -> dict:
     out = {}
     try:
         raw, sr = load_ref("bd8/BD5050.WAV")
-    except Refused as exc:
+        x = norm(rc.prepare(raw, sr, side="bd8/BD5050.WAV"))
+    except refusal.Refused as exc:
         return {"refused": str(exc)}
-    x = norm(rc.prepare(raw, sr))
     pk = float(np.abs(x).max())
     for db in (-60.0, -50.0, -40.0):
         g = x.copy()
         g[np.abs(g) < pk * 10.0 ** (db / 20.0)] = 0.0
-        out[f"gated below {db:g} dBFS"] = distances(x, g)
+        out[f"gated below {db:g} dBFS"] = distances(x, g, sr)
     z = x.copy()
     i = min(len(z), int(1.0 * sr))
     z[i:] = 0.0
-    out["tail after 1.0 s zeroed"] = distances(x, z)
+    out["tail after 1.0 s zeroed"] = distances(x, z, sr)
     # NOT a noise-floor estimate, and kept with that said out loud because it
     # read -3.6 dBFS and looked like one. `run_case.prepare` has already
     # trimmed the signal to 1 ms before the onset, so this window is the front
@@ -640,6 +665,40 @@ def e9_noise_floor() -> dict:
     # converter noise means reading the RAW file before prepare() touches it.
     out["first_1ms_rms_dbfs_NOT_a_noise_floor"] = float(
         20.0 * np.log10(max(np.sqrt(np.mean(x[:int(0.001 * sr)] ** 2)), 1e-12) / pk))
+    return out
+
+
+#: How an experiment that could not measure says so in the result. Two shapes,
+#: and they are the only two this file writes: a `refused: <reason>` string in
+#: place of a measurement (e5, e7) and a `{"refused": <reason>}` record in
+#: place of a whole experiment's result (e9).
+REFUSED_PREFIX = "refused: "
+
+
+def _refusals(node: object, path: str = "") -> list[str]:
+    """Every refusal recorded anywhere below `node`, as `<path>: <reason>`.
+
+    Walks the whole result rather than a list of experiment names, because a
+    refusal is not always at the top: e5 writes one two keys down, under
+    `per_property_pitch_drop_hz`. Recognises the two shapes above at any depth
+    and nothing else. A string that says `refused` WITHOUT the prefix is
+    deliberately not matched: the prefix is this file's own convention and a
+    word-match would flag prose. That leaves a writer which invents a third
+    shape unread, and the writer-count control in
+    tools/test_audio_distance_floor_refusal.py is what closes it."""
+    out: list[str] = []
+    if isinstance(node, dict):
+        for k, v in node.items():
+            here = f"{path}/{k}" if path else str(k)
+            if k == "refused":
+                out.append(f"{here}: {v}")
+            else:
+                out.extend(_refusals(v, here))
+    elif isinstance(node, (list, tuple)):
+        for i, v in enumerate(node):
+            out.extend(_refusals(v, f"{path}[{i}]"))
+    elif isinstance(node, str) and node.startswith(REFUSED_PREFIX):
+        out.append(f"{path}: {node[len(REFUSED_PREFIX):]}")
     return out
 
 
@@ -662,15 +721,15 @@ def main(argv=None) -> int:
     if not res["E0_ground_truth"]["ok"]:
         print("REFUSED: the distances do not reproduce their own closed-form answers")
         print(json.dumps(res["E0_ground_truth"], indent=2))
-        return 2
+        return exit_contract.REFUSED
 
     try:
         import run_case as rc
         raw, sr = load_ref(a.ref)
-    except Refused as exc:
+        x = norm(rc.prepare(raw, sr, side=a.ref))
+    except refusal.Refused as exc:
         print(f"REFUSED: {exc}")
-        return 2
-    x = norm(rc.prepare(raw, sr))
+        return exit_contract.REFUSED
 
     # PRECONDITION, asserted at the point of use. The decay sweep perturbs the
     # signal's OWN measured T20 by a stated percentage, so a reference whose
@@ -686,13 +745,13 @@ def main(argv=None) -> int:
         for q in sorted(REFDIR.glob("bd8/*.WAV")):
             try:
                 z, zs = load_ref(f"bd8/{q.name}")
-            except Refused:
+                zz = norm(rc.prepare(z, zs, side=f"bd8/{q.name}"))
+            except refusal.Refused:
                 continue
-            zz = norm(rc.prepare(z, zs))
             e = am.schroeder_t20(zz, zs)
             if e.ok:
                 print(f"    bd8/{q.name}  T20 {e.value * 1000:.1f} ms")
-        return 2
+        return exit_contract.REFUSED
     res["reference_t20_ms"] = t20.value * 1000.0
 
     res["E1_determinism"] = e1_determinism()
@@ -709,6 +768,18 @@ def main(argv=None) -> int:
         a.json.write_text(json.dumps(res, indent=1, sort_keys=True))
         print(f"wrote {a.json}")
     report(res)
+    # (#1699) An experiment that refused left `refused: ...` in its row while
+    # the others measured. That run is no verdict, not a pass: a batch runner
+    # reads this exit status and nothing else, so exit 0 here rendered a row
+    # with no number as PASS. The report and --json above are written first;
+    # the rows that measured are evidence and are not thrown away.
+    refusals = _refusals(res)
+    if refusals:
+        print(f"\nREFUSED: no measurement in {len(refusals)} of the rows above, "
+              "so this run is NO-VERDICT, not a pass:")
+        for r in refusals:
+            print(f"  {r}")
+        return exit_contract.REFUSED
     return 0
 
 

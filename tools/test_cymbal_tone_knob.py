@@ -24,6 +24,7 @@ import sys
 
 import numpy as np
 import pytest
+from scipy.io import wavfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "model"), str(ROOT / "tools")]
@@ -117,7 +118,86 @@ def test_a_planted_INVERTED_law_is_rejected_by_the_linear_fit():
     numbers available."""
     meas = _synthetic("inverted", (10.0, 11.5))
     f = tk.fit_balance(tk.gain_table(mapping="linear"), meas)
-    assert f["worst_db"] > tk.BOUND_DB, f["worst_db"]
+    assert f["n_inside_bound"] == 0, f
+
+
+BOUNDARY_OFFSETS_DB = (3.0004, 3.0006, 2.9996)
+
+
+@pytest.mark.parametrize("offset_db", BOUNDARY_OFFSETS_DB)
+def test_shape_and_law_use_the_unrounded_residual(monkeypatch, offset_db):
+    monkeypatch.setattr(tk, "BALANCE_DB", np.array([0.0]))
+    g = tk.gain_table()
+    meas = _synthetic("linear", (0.0, 0.0), cols=[tk.ANCHOR_TONE])
+    meas[tk.ANCHOR_TONE][tk.CODES[-1]] += offset_db
+    inside = offset_db <= tk.BOUND_DB
+
+    fit = tk.fit_balance(g, meas)
+    assert fit["worst_db"] == round(offset_db, 3)
+    assert fit["n_inside_bound"] == int(inside)
+    if inside:
+        assert tk.balance_region(g, meas)["n_inside"] == 1
+    else:
+        with pytest.raises(tk.Refused, match="no balance"):
+            tk.balance_region(g, meas)
+        monkeypatch.setattr(tk, "from_artifact", lambda: meas)
+        with pytest.raises(tk.Refused, match="no balance"):
+            tk.verdict()
+    assert tk.shape_audit(meas)["machine"]["reachable"] is inside
+    assert tk._alpha_law(g, meas)["ok"] is inside
+
+
+@pytest.fixture(params=BOUNDARY_OFFSETS_DB)
+def flat_alternative_case(request, monkeypatch):
+    """Both the fixed mapping and the disconnected tone network predict zero
+    change across TONE. Their residual is exactly the planted step. At +6 dB
+    on both high bands the linear headline stays inside for all three steps."""
+    offset_db = request.param
+    column = dict.fromkeys(tk.CODES, 0.0)
+    column[tk.CODES[-1]] = offset_db
+    meas = {tk.ANCHOR_TONE: column}
+    monkeypatch.setattr(tk, "BALANCE_DB", np.array([6.0]))
+    monkeypatch.setattr(tk, "from_artifact", lambda: meas)
+    return meas, offset_db
+
+
+def test_alternative_fails_only_when_the_planted_step_is_outside(flat_alternative_case):
+    meas, offset_db = flat_alternative_case
+    prop = tk._alternative_fails("no-tone-network", meas, tk.config())
+    assert prop["value"] == round(offset_db, 3)
+    assert prop["ok"] is (offset_db > tk.BOUND_DB)
+
+
+def test_verdict_classifies_the_alternative_and_mapping_by_membership(flat_alternative_case):
+    _, offset_db = flat_alternative_case
+    inside = offset_db <= tk.BOUND_DB
+    v = tk.verdict()
+    assert v["headline"]["n_inside_bound"] == 1
+    assert v["alternatives"]["no-tone-network"]["n_inside_bound"] == int(inside)
+    assert v["mapping_sweep"]["fixed"]["n_inside_bound"] == int(inside)
+    decision = "not_resolved" if inside else "resolved"
+    position = "INSIDE" if inside else "outside"
+    assert any("'no-tone-network'" in s and f"({position} the bound)" in s
+               for s in v[decision]), v[decision]
+    [mappings] = [s for s in v["not_resolved"] if "candidate mappings" in s]
+    assert ("fixed " in mappings) is inside
+    admitted = sum(f["n_inside_bound"] > 0 for f in v["mapping_sweep"].values())
+    assert f"{admitted} of {len(v['mapping_sweep'])} candidate mappings" in mappings
+
+
+def test_cli_labels_the_alternative_even_when_both_sides_print_3db(
+        flat_alternative_case, monkeypatch, tmp_path, capsys):
+    _, offset_db = flat_alternative_case
+    # The controls require the normal artifact and grid. Exercise the ordinary
+    # summary with the planted measurement after that independent gate.
+    monkeypatch.setattr(tk, "_check_outcome", lambda **kwargs: (False, False, []))
+    assert tk.main(["--refs", str(tmp_path)]) == 0
+    [row] = [s for s in capsys.readouterr().out.splitlines()
+             if s.lstrip().startswith("no-tone-network ")]
+    assert "3.00 dB" in row
+    expected = ("FAILS the bound (so it is excluded)" if offset_db > tk.BOUND_DB
+                else "inside the bound (NOT excluded by this measurement)")
+    assert expected in row
 
 
 def test_the_family_CAN_reach_a_flat_curve_and_a_straight_ramp():
@@ -209,6 +289,9 @@ def test_each_asserted_blindness_is_verified_blind(defect, blind):
     got = tk.properties(meas=(None if defect in tk.CORPUS_DEFECTS else m), defect=defect)
     if clean[blind]["ok"] is None:
         pytest.skip(f"{blind} is not decidable without the corpus")
+    if got[blind]["ok"] is None:
+        pytest.skip(f"{blind} REFUSED under {defect} ({got[blind].get('refused')}): "
+                    "a refusal is evidence in neither direction")
     assert got[blind]["ok"] == clean[blind]["ok"], (defect, blind,
                                                     clean[blind]["value"], got[blind]["value"])
 
@@ -217,8 +300,172 @@ def test_each_asserted_blindness_is_verified_blind(defect, blind):
 def test_the_globally_blind_control_moves_nothing(blind):
     clean, got = tk.properties(), tk.properties(defect=blind)
     moved = [n for n in tk.PROPERTIES
-             if clean[n]["ok"] is not None and got[n]["ok"] != clean[n]["ok"]]
+             if clean[n]["ok"] is not None and got[n]["ok"] is not None
+             and got[n]["ok"] != clean[n]["ok"]]
     assert not moved, (blind, moved)
+
+
+RAIL = "RAIL_SWAP_HT2_HT3"
+
+
+def _properties_from(table):
+    """A `properties()` stand-in answering from `{defect: {property: ok}}`, the
+    clean run under the `None` key. Every property a row leaves out is decided
+    and passing, so each planted `ok` is the only thing that differs."""
+    def properties(*, refs=None, meas=None, defect=None):
+        out = {}
+        for n in tk.PROPERTIES:
+            ok = table.get(defect, {}).get(n, True)
+            out[n] = {"value": None, "bound": "synthetic", "ok": ok,
+                      "refused": "planted refusal" if ok is None else None}
+        return out
+    return properties
+
+
+def _gate_on(monkeypatch, table, *, blind_to=(), by_construction=()):
+    """`check()` over a synthetic matrix and nothing else: the `RAIL` row with
+    `blind_to` asserted blind to it, then the `by_construction` controls."""
+    monkeypatch.setattr(tk, "DEFECTS", (RAIL,) if blind_to else ())
+    monkeypatch.setattr(tk, "CORPUS_DEFECTS", ())
+    monkeypatch.setattr(tk, "BLIND_PAIRS", {RAIL: tuple(blind_to)})
+    monkeypatch.setattr(tk, "BLIND_BY_CONSTRUCTION", tuple(by_construction))
+    monkeypatch.setattr(tk, "properties", _properties_from(table))
+    return tk.check()
+
+
+def _blind_to_row(lines, prop):
+    [row] = [ln.strip() for ln in lines if ln.strip().startswith(f"blind-to {prop}:")]
+    return row
+
+
+def _control_row(lines, control):
+    [row] = [ln for ln in lines if ln.startswith(control)]
+    return row
+
+
+@pytest.mark.parametrize("got_ok, gate_ok, verdict", [
+    (None, True, "NO VERDICT (refused under the defect)"),
+    (False, False, "MOVED -- the blindness claim is wrong"),
+    (True, True, "verified blind"),
+], ids=["refused-under-defect", "flipped-to-False", "untouched"])
+def test_a_blind_to_property_that_refuses_under_the_defect_is_NO_VERDICT(
+        monkeypatch, got_ok, gate_ok, verdict):
+    """The defect turns `tone-exact` red, so it is caught whatever the blind row
+    says. Red-first at origin/main 474bd2ff for `refused-under-defect`: `None ==
+    True` printed MOVED and failed the gate on a refusal nobody measured.
+    `flipped-to-False` is the half that has to keep failing."""
+    ok, lines = _gate_on(monkeypatch,
+                         {RAIL: {"tone-exact": False, "alpha-law-1s": got_ok}},
+                         blind_to=("alpha-law-1s", "alpha-law-strike"))
+    assert _blind_to_row(lines, "alpha-law-1s") == f"blind-to alpha-law-1s: {verdict}"
+    assert _blind_to_row(lines, "alpha-law-strike") == "blind-to alpha-law-strike: verified blind"
+    assert ok is gate_ok
+
+
+@pytest.mark.parametrize("got_ok", [None, False, True], ids=["refused", "flipped", "untouched"])
+def test_a_blind_to_property_undecided_on_the_clean_run_is_NO_VERDICT_whatever_the_defect_did(
+        monkeypatch, got_ok):
+    """Clean `None` outranks everything: a property the clean run could not
+    decide cannot be moved by a defect, in either direction."""
+    ok, lines = _gate_on(monkeypatch,
+                         {None: {"alpha-law-1s": None},
+                          RAIL: {"tone-exact": False, "alpha-law-1s": got_ok}},
+                         blind_to=("alpha-law-1s",))
+    assert _blind_to_row(lines, "alpha-law-1s") == "blind-to alpha-law-1s: NO VERDICT (not decidable here)"
+    assert ok is True
+
+
+def test_a_blind_to_property_that_fails_clean_and_refuses_under_the_defect_is_NO_VERDICT(
+        monkeypatch):
+    """Got `None` with clean `False`: the clean FAIL fails the gate on its own,
+    and the blind row must not add a MOVED that was never measured. Red-first at
+    origin/main 474bd2ff: `None == False` printed MOVED."""
+    ok, lines = _gate_on(monkeypatch,
+                         {None: {"alpha-law-1s": False},
+                          RAIL: {"tone-exact": False, "alpha-law-1s": None}},
+                         blind_to=("alpha-law-1s",))
+    assert _blind_to_row(lines, "alpha-law-1s") == "blind-to alpha-law-1s: NO VERDICT (refused under the defect)"
+    assert not [ln for ln in lines if "MOVED" in ln], lines
+    assert ok is False
+
+
+def test_a_refusal_beside_a_genuine_move_still_fails_the_gate(monkeypatch):
+    """One blind-to property refuses, its sibling flips True -> False: the first
+    is NO VERDICT, the second is MOVED, and the gate fails on the second."""
+    ok, lines = _gate_on(monkeypatch,
+                         {RAIL: {"tone-exact": False, "alpha-law-1s": None,
+                                 "alpha-law-strike": False}},
+                         blind_to=("alpha-law-1s", "alpha-law-strike"))
+    assert _blind_to_row(lines, "alpha-law-1s") == "blind-to alpha-law-1s: NO VERDICT (refused under the defect)"
+    assert _blind_to_row(lines, "alpha-law-strike") == (
+        "blind-to alpha-law-strike: MOVED -- the blindness claim is wrong")
+    assert ok is False
+
+
+@pytest.mark.parametrize("got_ok, gate_ok, verdict", [
+    (None, True, "verified blind   [NO VERDICT, refused under the control: alpha-law-1s]"),
+    (False, False, "MOVED ['alpha-law-1s']"),
+    (True, True, "verified blind"),
+], ids=["refused-under-control", "flipped-to-False", "untouched"])
+def test_a_blind_by_construction_control_reports_a_refusal_as_NO_VERDICT(
+        monkeypatch, got_ok, gate_ok, verdict):
+    """Red-first at origin/main 474bd2ff for `refused-under-control`: `None !=
+    True` put the refused property in MOVED and failed the gate.
+    `flipped-to-False` is the half that has to keep failing."""
+    ok, lines = _gate_on(monkeypatch, {"SOURCE_FLAT": {"alpha-law-1s": got_ok}},
+                         by_construction=("SOURCE_FLAT",))
+    assert _control_row(lines, "SOURCE_FLAT") == (
+        f"{'SOURCE_FLAT':26s} blind by construction -- {verdict}")
+    assert ok is gate_ok
+
+
+def test_a_refusal_beside_a_genuine_move_in_a_blind_control_still_fails_the_gate(monkeypatch):
+    ok, lines = _gate_on(monkeypatch,
+                         {"SOURCE_FLAT": {"alpha-law-1s": None, "alpha-law-strike": False}},
+                         by_construction=("SOURCE_FLAT",))
+    assert _control_row(lines, "SOURCE_FLAT") == (
+        f"{'SOURCE_FLAT':26s} blind by construction -- MOVED ['alpha-law-strike']"
+        "   [NO VERDICT, refused under the control: alpha-law-1s]")
+    assert ok is False
+
+
+def test_a_property_undecided_on_both_runs_is_not_blamed_on_the_blind_control(monkeypatch):
+    """The no-corpus shape: both windowed alpha-laws are `None` clean AND under
+    `SOURCE_FLAT`. That is `not decidable here`, not a refusal the control
+    caused, so the row must not accuse it."""
+    ok, lines = _gate_on(monkeypatch,
+                         {None: {"alpha-law-strike": None, "alpha-law-tail": None},
+                          "SOURCE_FLAT": {"alpha-law-strike": None, "alpha-law-tail": None}},
+                         by_construction=("SOURCE_FLAT",))
+    assert _control_row(lines, "SOURCE_FLAT") == (
+        f"{'SOURCE_FLAT':26s} blind by construction -- verified blind")
+    assert ok is True
+
+
+def test_the_blindness_twin_skips_a_refusal_under_the_defect_and_still_fails_on_a_move(
+        monkeypatch):
+    """The twin driven by a stand-in, since no defect on this tree refuses a
+    blind-to property. Red-first at origin/main 474bd2ff: the refusal reached
+    `None == True` and raised AssertionError instead of skipping."""
+    monkeypatch.setattr(tk, "properties", _properties_from(
+        {RAIL: {"tone-exact": False, "alpha-law-1s": None, "alpha-law-strike": False}}))
+    monkeypatch.setitem(globals(), "_maybe_measured", lambda: "synthetic")
+    with pytest.raises(pytest.skip.Exception, match=f"REFUSED under {RAIL}"):
+        test_each_asserted_blindness_is_verified_blind(RAIL, "alpha-law-1s")
+    with pytest.raises(AssertionError, match="alpha-law-strike"):
+        test_each_asserted_blindness_is_verified_blind(RAIL, "alpha-law-strike")
+
+
+def test_the_blind_control_twin_ignores_a_refusal_and_still_fails_on_a_move(monkeypatch):
+    """Red-first at origin/main 474bd2ff: a lone refusal landed in `moved` and
+    failed the twin."""
+    monkeypatch.setattr(tk, "properties", _properties_from(
+        {"SOURCE_FLAT": {"alpha-law-1s": None, "alpha-law-strike": False}}))
+    with pytest.raises(AssertionError, match="alpha-law-strike"):
+        test_the_globally_blind_control_moves_nothing("SOURCE_FLAT")
+    monkeypatch.setattr(tk, "properties", _properties_from(
+        {"SOURCE_FLAT": {"alpha-law-1s": None}}))
+    test_the_globally_blind_control_moves_nothing("SOURCE_FLAT")
 
 
 def test_the_source_tilt_is_blind_and_by_how_much():
@@ -281,6 +528,160 @@ def test_require_corpus_is_reachable_from_the_command_line(tmp_path, capsys):
 
 
 # ---------------------------------------------------------------------------
+# a silent corpus WAV is a refused precondition, not a crash (#1163)
+# ---------------------------------------------------------------------------
+SR_SILENT = 48000
+
+
+def _silent_refs(tmp_path: pathlib.Path) -> pathlib.Path:
+    """`cy8/CY0000.WAV` as a digitally silent 16-bit mono PCM file, 2 s at
+    48 kHz -- the shape that crashed `measure_windows`. That length carries
+    both the 1 s window and the 0.1 s floor estimate, so the refusals asserted
+    below cannot be the window-fit or floor ones: a missing file, a too-short
+    window and a silent record are three different outcomes, and only the
+    third is what these controls pin."""
+    refs = tmp_path / "refs"
+    (refs / "cy8").mkdir(parents=True)
+    wavfile.write(str(refs / "cy8" / "CY0000.WAV"), SR_SILENT,
+                  np.zeros(2 * SR_SILENT, dtype="<i2"))
+    return refs
+
+
+def test_a_silent_corpus_wav_refuses_the_windowed_measurement(tmp_path):
+    """Red-first at origin/main 897bacba: this drove `measure_windows` to a
+    ZeroDivisionError at the H/L division (log10 of 0/0 band energies), an
+    exit-1 traceback instead of a refusal. A silent reference recording is a
+    missing precondition -- `run_case`'s own reference load refuses it, and so
+    must the windowed measurement, with no H/L value produced."""
+    meas, why = tk.measured_or_refused(_silent_refs(tmp_path))
+    assert meas is None
+    assert "CY0000.WAV" in why and "silent" in why, why
+
+
+def test_check_on_a_silent_corpus_degrades_to_NO_VERDICT(tmp_path, capsys):
+    """The refusal must reach the CLI as the module's designed corpus-absent
+    degradation: exit 0, the windowed refusal reason reported, the two
+    corpus-gated controls NO VERDICT, and the artifact-backed alpha-law-1s
+    still decided -- the gate answers on what it can, and says so on what it
+    cannot, rather than dying between the two."""
+    assert tk.main(["--check", "--refs", str(_silent_refs(tmp_path))]) == 0
+    out = capsys.readouterr().out.splitlines()
+    joined = "\n".join(out)
+    assert "the windowed measurement REFUSED:" in joined and "CY0000.WAV" in joined, joined[-600:]
+    for d in tk.CORPUS_DEFECTS:
+        row = [ln for ln in out if ln.startswith(d)]
+        assert len(row) == 1 and "NO VERDICT" in row[0], (d, row)
+    a1 = [ln for ln in out if ln.startswith("alpha-law-1s")]
+    assert len(a1) == 1 and a1[0].rstrip().endswith("pass"), a1
+    assert "Traceback" not in joined
+
+
+def test_require_corpus_on_a_silent_corpus_exits_1(tmp_path, capsys):
+    """The other half of the contract: where the corpus controls are REQUIRED
+    (`make reference-integration`), an undecided row is a failure, and the
+    silent corpus must fail it with the required-control diagnostic rather
+    than pass by refusing."""
+    assert tk.main(["--check", "--require-corpus",
+                    "--refs", str(_silent_refs(tmp_path))]) == 1
+    out = capsys.readouterr().out.splitlines()
+    for d in tk.CORPUS_DEFECTS:
+        assert any(ln.startswith(d) and "NO VERDICT" in ln and "REFUSED" in ln
+                   for ln in out), (d, out)
+    assert "Traceback" not in "\n".join(out)
+
+
+# ---------------------------------------------------------------------------
+# the exit status must match the label (#1786): a refusal is 2, a measured
+# failure is 1. `check()` folds both into one bool; its caller must not.
+# ---------------------------------------------------------------------------
+CONTROLS_REFUSED = "REFUSED: this instrument's own controls do not pass"
+CONTROLS_FAIL = "FAIL: this instrument's own controls do not pass"
+
+
+def _planted_properties(monkeypatch, *, refuse=(), noop=()):
+    """Wrap `tk.properties` so each named defect either raises the module's
+    own `Refused` (its control row goes NO VERDICT) or evaluates CLEAN (its
+    control turns nothing red). Both are planted at the `properties` boundary
+    because neither is reachable from a file input; the `check()` code that
+    classifies them is the real one."""
+    real = tk.properties
+
+    def planted(*, refs=None, meas=None, defect=None):
+        if defect in refuse:
+            raise tk.Refused(f"planted refusal for {defect}")
+        return real(refs=refs, meas=meas, defect=None if defect in noop else defect)
+
+    monkeypatch.setattr(tk, "properties", planted)
+
+
+def _controls_verdict(capsys) -> str:
+    """The one line `main` prints when the controls do not pass, else ''."""
+    return next((ln.strip() for ln in capsys.readouterr().out.splitlines()
+                 if "controls do not pass" in ln), "")
+
+
+def test_a_refusal_only_run_exits_2_not_1_without_check(tmp_path, capsys):
+    """Red-first at origin/main 1c56aaf6: `--require-corpus` with no corpus,
+    WITHOUT `--check`, printed a REFUSED label and exited 1 -- the status
+    `tools/exit_contract.py` reserves for a measurement that disagreed, so
+    `run_all.py` rendered no evidence as a RESULT. Known answer: 2, because
+    only the two corpus-gated rows are undecided and every property decidable
+    without the WAVs still passes -- nothing was measured, nothing failed.
+    The `--check` twin of this run stays at 1 by recorded decision
+    (`test_require_corpus_is_reachable_from_the_command_line`)."""
+    argv = ["--require-corpus", "--refs", str(tmp_path / "no-corpus-here")]
+    assert tk.main(argv) == 2
+    out = capsys.readouterr().out.splitlines()
+    assert CONTROLS_REFUSED in [ln.strip() for ln in out], out[-3:]
+    assert CONTROLS_FAIL not in out
+    for d in tk.CORPUS_DEFECTS:
+        assert any(ln.startswith(d) and "NO VERDICT" in ln and "REFUSED" in ln
+                   for ln in out), (d, out)
+    assert not [ln for ln in out if ln.rstrip().endswith("FAIL")], out
+
+
+def test_an_injected_refusal_on_one_defect_exits_2_without_check(tmp_path, capsys, monkeypatch):
+    """The other refusal site in `check()`: `properties(defect=...)` raising
+    `Refused` prints NO VERDICT for that row and folded into the same bool.
+    Red-first at origin/main 1c56aaf6: exit 1 under the REFUSED label."""
+    d = tk.DEFECTS[0]
+    _planted_properties(monkeypatch, refuse=(d,))
+    assert tk.main(["--refs", str(tmp_path / "no-corpus-here")]) == 2
+    out = capsys.readouterr().out.splitlines()
+    assert CONTROLS_REFUSED in [ln.strip() for ln in out], out[-3:]
+    assert any(ln.startswith(d) and "NO VERDICT" in ln for ln in out), out
+
+
+def test_a_control_that_cannot_fail_exits_1_under_a_FAIL_label(tmp_path, capsys, monkeypatch):
+    """A defect that turns nothing red IS a measurement that disagreed: a
+    control that cannot fail. It keeps exit 1 and must not borrow the REFUSED
+    label -- red-first at origin/main 1c56aaf6 on the label, which read
+    REFUSED on a run that had measured something."""
+    d = tk.DEFECTS[0]
+    _planted_properties(monkeypatch, noop=(d,))
+    assert tk.main(["--refs", str(tmp_path / "no-corpus-here")]) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert CONTROLS_FAIL in [ln.strip() for ln in out], out[-3:]
+    assert CONTROLS_REFUSED not in out
+    assert any(ln.startswith(d) and "NOTHING -- this control cannot fail" in ln
+               for ln in out), out
+
+
+def test_a_measured_failure_wins_over_a_refusal(tmp_path, capsys, monkeypatch):
+    """Both in one run: exit 1 and the FAIL label. A refusal alongside a
+    measured failure must not let the run be dismissed as no evidence."""
+    d_refuse, d_noop = tk.DEFECTS[0], tk.DEFECTS[1]
+    _planted_properties(monkeypatch, refuse=(d_refuse,), noop=(d_noop,))
+    assert tk.main(["--refs", str(tmp_path / "no-corpus-here")]) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert CONTROLS_FAIL in [ln.strip() for ln in out], out[-3:]
+    assert CONTROLS_REFUSED not in out
+    assert any(ln.startswith(d_refuse) and "NO VERDICT" in ln for ln in out), out
+    assert any(ln.startswith(d_noop) and "NOTHING -- this control cannot fail" in ln
+               for ln in out), out
+
+
+# ---------------------------------------------------------------------------
 # (c) refusals -- a precondition that fails must not produce a number
 # ---------------------------------------------------------------------------
 def test_from_artifact_refuses_a_file_that_is_missing_a_setting(tmp_path):
@@ -304,6 +705,28 @@ def test_from_artifact_refuses_a_setting_whose_measurement_refused(tmp_path):
 def test_from_artifact_refuses_an_absent_file(tmp_path):
     with pytest.raises(tk.Refused, match="absent"):
         tk.from_artifact(tmp_path / "nope.json")
+
+
+def test_check_refuses_a_nonfinite_artifact_measurement(tmp_path, monkeypatch, capsys):
+    blob = json.loads(tk.FISCHER_JSON.read_text())
+    blob["CY1010"]["H_minus_L_db"] = math.nan
+    artifact = tmp_path / "fischer.json"
+    artifact.write_text(json.dumps(blob))
+    monkeypatch.setattr(tk, "FISCHER_JSON", artifact)
+
+    status = tk.main(["--check", "--refs", str(tmp_path)])
+    report = capsys.readouterr()
+    for name in ("orientation-decisive", "tone-load-bearing", "low-band-rail"):
+        assert name not in report.out
+    assert status == 2
+    assert "REFUSED:" in report.err and "CY1010" in report.err and "non-finite" in report.err
+
+
+@pytest.mark.parametrize("evaluate", [tk.fit_balance, tk.balance_region])
+def test_one_finite_balance_cannot_hide_a_nonfinite_residual(evaluate):
+    meas = _synthetic("linear", (0.0, 0.0))
+    with pytest.raises(tk.Refused, match="non-finite.*residual"):
+        evaluate(tk.gain_table(), meas, grid=[0.0, math.nan])
 
 
 def test_fit_balance_refuses_rather_than_dropping_a_refused_setting():
@@ -375,7 +798,7 @@ def test_the_linear_law_fits_and_the_three_alternatives_do_not():
     for name in ("inverted", "no-tone-network", "low-on-top-rail"):
         assert alts[name]["worst_db"] > 4.0, (name, alts[name]["worst_db"])
     # and the one that is NOT excluded, stated rather than omitted
-    assert alts["ht2-ht3-swapped"]["worst_db"] < tk.BOUND_DB
+    assert alts["ht2-ht3-swapped"]["n_inside_bound"] > 0
 
 
 def test_the_linear_mapping_is_the_best_of_the_candidates_swept():
@@ -442,7 +865,7 @@ def test_the_law_holds_in_the_two_windows_the_artifact_does_not_carry(measured):
     g = tk.gain_table(mapping="linear")
     for w in ("strike", "tail"):
         f = tk.fit_balance(g, measured["hml"][w])
-        assert f["worst_db"] <= tk.BOUND_DB, (w, f["worst_db"])
+        assert f["n_inside_bound"] > 0, (w, f)
 
 
 def test_the_corpus_gated_controls_fire(measured):
@@ -463,3 +886,29 @@ def test_the_required_corpus_gate_is_satisfiable_where_the_wavs_are():
     no gate, so this is the test that would have caught one."""
     refs = _refs_or_skip()
     assert tk.main(["--check", "--require-corpus", "--refs", str(refs)]) == 0
+
+
+@pytest.mark.parametrize("silent_band", ["H", "L"])
+def test_a_non_silent_record_with_a_silent_window_refuses_that_window(
+        tmp_path, monkeypatch, silent_band):
+    """A late click has a valid strike, a silent H tail and a too-short 1s window.
+    Exchange the passbands to exercise a silent L tail independently."""
+    refs = tmp_path / "refs"
+    (refs / "cy8").mkdir(parents=True)
+    x = np.zeros(4 * SR_SILENT, dtype="<i2")
+    x[int(3.5 * SR_SILENT)] = 20000
+    wavfile.write(str(refs / "cy8" / "CY0000.WAV"), SR_SILENT, x)
+    monkeypatch.setattr(tk, "CODES", ("00",))
+    if silent_band == "L":
+        monkeypatch.setattr(tk, "analysis_bands", lambda cfg: {"H": cb.BANDS["L"],
+                                                               "L": cb.BANDS["H"]})
+
+    meas = tk.measure_windows(refs)
+    strike = meas["hml"]["strike"]["00"]["00"]
+    assert strike == pytest.approx(4.3041 if silent_band == "H" else -4.3041, abs=0.01)
+    assert meas["hml"]["tail"]["00"]["00"] is None
+    refused = {m["window"]: m["refused"] for m in meas["floor_margins"]
+               if m["setting"] == "CY0000" and m["margin_db"] is None}
+    assert refused["tail"] == f"band(s) {silent_band} carry no energy in window tail"
+    assert "does not fit" in refused["1s"]
+    assert meas["n_refused"] == 2

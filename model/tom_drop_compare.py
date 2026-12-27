@@ -37,6 +37,11 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "audition"))
 import tom_pitch_probe as P
+_REFUSAL_TOOLS = str(pathlib.Path(__file__).resolve().parents[1] / "tools")
+if _REFUSAL_TOOLS not in sys.path:
+    sys.path.append(_REFUSAL_TOOLS)
+import refusal  # noqa: E402
+import refaudio_local as rl  # noqa: E402
 
 REPO = HERE.parent
 CACHE = REPO / "refaudio" / "cache" / "808-from-mars"
@@ -54,17 +59,43 @@ CENTRE_TUNING = 6          # 01..11 across the pot, so 06 is its centre
 POT_ENDS = (1, 6, 11)
 
 
-class Refused(Exception):
+class Refused(refusal.Refused, Exception):
     """A precondition is not met; nothing was attempted."""
 
 
 # --------------------------------------------------------- preconditions ----
 
 def indexed_sizes() -> dict:
-    if not INDEX.exists():
+    """`rl.read_indexed_sizes(INDEX)`, with an index that is missing or cannot
+    be read REFUSED rather than raised, as `model/tom_drop_measure.py` reads
+    it (#1551): a file that does not vouch for the audio is exit 2, never a
+    traceback, and never a size for the empty path."""
+    try:
+        sizes = rl.read_indexed_sizes(INDEX)
+    except (OSError, UnicodeError, KeyError, ValueError, csv.Error) as why:
+        raise Refused(f"{INDEX} cannot be read ({type(why).__name__}: {why}): nothing "
+                      "vouches for the audio") from why
+    if sizes is None:
         raise Refused(f"{INDEX} is missing: nothing vouches for the audio")
-    with INDEX.open(encoding="utf-8", newline="") as fh:
-        return {r["path"]: int(r["bytes"]) for r in csv.DictReader(fh, delimiter="\t")}
+    return sizes
+
+
+def check_json_destination(name: str) -> None:
+    """Make `--json`'s parent directory, or REFUSE the path.
+
+    Called before anything is compared, so a path that names a directory, or
+    whose parent cannot be made, is refused in seconds. It used to raise at the
+    write instead, after the whole comparison: exit 1 and a traceback, with
+    every row lost (#2097). A parent that is there but not writable passes
+    here -- `mkdir(exist_ok=True)` cannot see permission -- and is REFUSED at
+    the write."""
+    p = pathlib.Path(name)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as why:
+        raise Refused(f"--json {name}: its parent cannot be made ({why})") from why
+    if p.is_dir():
+        raise Refused(f"--json {name} is a directory, not a file to write")
 
 
 def member(voice: str, accent: str, tuning: int) -> str:
@@ -230,7 +261,8 @@ def provenance() -> dict:
     h = hashlib.sha256((REPO / "model" / "drums_fx.py").read_bytes()).hexdigest()[:16]
     return {"commit": sh("git", "rev-parse", "HEAD"),
             "branch": sh("git", "rev-parse", "--abbrev-ref", "HEAD"),
-            "dirty": bool(sh("git", "status", "--porcelain")),
+            # git unanswered (empty stdout, nonzero rc) cannot be called clean (#615)
+            "dirty": bool(sh("git", "status", "--porcelain")) or not sh("git", "rev-parse", "HEAD"),
             "drums_fx_sha256": h,
             "index_sha256": hashlib.sha256(INDEX.read_bytes()).hexdigest(),
             "python": sys.version.split()[0]}
@@ -272,6 +304,8 @@ def main(argv=None) -> int:
     ap.add_argument("--json", default=None)
     a = ap.parse_args(argv)
     try:
+        if a.json:
+            check_json_destination(a.json)                 # before anything is compared
         r = run(a.stage)
     except Refused as e:
         print(f"REFUSED: {e}", file=sys.stderr)
@@ -299,7 +333,12 @@ def main(argv=None) -> int:
         print(f"\nagainst the machine, over {s['n']} rows: bias {s['bias']:+.4f}, "
               f"rms {s['rms']:.4f}, worst {s['max_abs']:.4f} ({s['worst_row'].split('/')[-1]})")
     if a.json:
-        pathlib.Path(a.json).write_text(json.dumps(r, indent=1), encoding="utf-8")
+        try:
+            pathlib.Path(a.json).write_text(json.dumps(r, indent=1), encoding="utf-8")
+        except OSError as why:
+            print(f"REFUSED: the report above was compared, but --json {a.json} could not be "
+                  f"written ({why})", file=sys.stderr)
+            return 2
         print(f"wrote {a.json}")
     return 0
 

@@ -13,7 +13,10 @@ summarised away.
 
 A metric that changed VALIDITY is called out separately from one whose number
 moved: a metric that stopped being measurable and a metric that got worse need
-opposite responses, exactly as `run_case.py`'s own outcome codes do."""
+opposite responses, exactly as `run_case.py`'s own outcome codes do.
+
+REFUSED (exit 2) means nothing was compared: the case table cannot be read by
+id, because it holds one id more than once."""
 from __future__ import annotations
 
 import argparse
@@ -25,12 +28,30 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 
 import scorecard as sb                                              # noqa: E402
+import refusal                                                      # noqa: E402
+
+
+class Refused(refusal.Refused, Exception):
+    """A stated missing precondition: the case table cannot be read by id, so
+    nothing is compared (REFUSED, exit 2)."""
 
 
 def _cases() -> dict:
+    """cases.csv by case_id. A case id the table holds more than once REFUSES
+    (#2222): the delta reads a case's row by id, so of two rows only the later
+    would be evaluated against both directories and the earlier never seen.
+    The refusal names the id and its count."""
     import csv
     with open(ROOT / "docs" / "scorecard" / "cases.csv") as fh:
-        return {r["case_id"]: r for r in csv.DictReader(fh)}
+        rows = list(csv.DictReader(fh))
+    by_id = {}
+    for r in rows:
+        if r["case_id"] in by_id:
+            n = sum(1 for other in rows if other["case_id"] == r["case_id"])
+            raise Refused(f"cases.csv holds case {r['case_id']!r} {n} times, and the delta reads "
+                          "a case's row by id: of two rows only the later would be evaluated")
+        by_id[r["case_id"]] = r
+    return by_id
 
 
 def _load(d: pathlib.Path) -> dict:
@@ -50,7 +71,11 @@ def main() -> int:
     ap.add_argument("--markdown", action="store_true")
     a = ap.parse_args()
 
-    rows = _cases()
+    try:
+        rows = _cases()
+    except Refused as e:
+        print(f"REFUSED: {e}")
+        return 2
     before, after = _load(pathlib.Path(a.before)), _load(pathlib.Path(a.after))
     ids = [c for c in rows if c in before or c in after]
 

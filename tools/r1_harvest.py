@@ -12,8 +12,20 @@ expected vs observed coverage, verdict, evidence level and controls. The
 receipts and their artifacts go into receipts.tgz; every RTL run identity is
 copied out beside it so fpga/release/r1_candidate.py can bind it to the
 candidate's sources. The domain tests are run here too and recorded by exit
-status. Nothing is typed by hand: a missing receipt is a missing row, which
-the scorecard reports as NO VERDICT.
+status. Nothing is typed by hand.
+
+A receipt that lists one child or control id twice is carried receipt_valid
+false with empty tables and the problem beside it (#2237): the summary keys
+them by id, so of two only the later would be summarised.
+
+A missing receipt is never silently absent (#609). Every expected (trial, mode)
+in ROWS that has no baseline receipt gets an explicit row with verdict
+NO VERDICT, receipt_valid false and missing true, and the harvester exits
+non-zero. The scorecard then cannot read that row's gate as PASS: gate_verdict
+needs every row PASS, and trust_rows turns receipt_valid false into NO VERDICT.
+This matters because a gate with SOME rows present would otherwise read PASS on
+less evidence. For example, T-LIVE-MIDI rtl present with sim absent used to give
+playability PASS.
 """
 from __future__ import annotations
 
@@ -68,6 +80,27 @@ def _git(*a) -> str:
     return subprocess.run(["git", *a], cwd=ROOT, capture_output=True, text=True).stdout.strip()
 
 
+def _keyed(entries: list, what: str) -> tuple[dict, list[str]]:
+    """(the receipt's children -- or controls -- keyed by id, problems).
+
+    An id listed twice is a problem naming it and its count (#2237): the
+    summary reads a control by id, so of two carrying one id only the later
+    would be summarised -- and a forged receipt lists the caught one last.
+    `check-receipt` compares the list's multiplicity with the recorded registry
+    (#283), so through this tree's checker such a receipt is already carried
+    invalid; the guard here does not depend on that answer."""
+    by, problems = {}, []
+    for c in entries:
+        if c["id"] in by:
+            n = sum(1 for other in entries if other["id"] == c["id"])
+            problems.append(f"{what} {c['id']!r} is listed {n} times among the receipt's {what}s, "
+                            f"and the harvest keys the {what}s by id: only the later would be "
+                            f"summarised")
+            continue
+        by[c["id"]] = c
+    return by, problems
+
+
 def coverage_text(child: dict) -> str:
     cov = child.get("coverage") or {}
     m = child.get("metrics") or {}
@@ -103,6 +136,17 @@ def coverage_text(child: dict) -> str:
     return "; ".join(bits)
 
 
+def missing_row(t: str, mode: str) -> dict:
+    """The row for an expected run with no baseline receipt: counted invalid,
+    never PASS, so neither the exit code nor the scorecard can pass it."""
+    gate, workload, level, ident = ROWS[(t, mode)]
+    return {"name": f"{t} {mode}", "gate": gate, "workload": workload, "level": level,
+            "identity": f"no receipt; {ident}", "verdict": "NO VERDICT",
+            "verdict_reasons": ["MISSING: no baseline receipt for this expected run"],
+            "receipt": None, "receipt_valid": False, "missing": True, "execution": None,
+            "coverage": "no receipt", "children": {}, "controls": {}, "control_reasons": {}}
+
+
 def harvest(runs: Path, to: Path) -> dict:
     receipts = sorted((runs / "trials").rglob("receipt.json"))
     rows = []
@@ -116,18 +160,29 @@ def harvest(runs: Path, to: Path) -> dict:
             continue
         gate, workload, level, ident = ROWS.get((t, mode), ("trust", "?", "?", "?"))
         heads.add(rec["identities"]["source"]["head"])
-        rows.append({
+        kids, kid_problems = _keyed(rec["children"], "child")
+        ctls, ctl_problems = _keyed(rec["controls"], "control")
+        problems = kid_problems + ctl_problems
+        row = {
             "name": f"{t} {mode}", "gate": gate, "workload": workload, "level": level,
             "identity": f"`{rec['identities']['source']['head'][:8]}`; {ident}",
             "verdict": rec["verdict"], "verdict_reasons": rec["verdict_reasons"][:4],
             "receipt": str(rp.relative_to(runs)), "receipt_valid": chk.returncode == 0,
             "execution": rec["execution"]["status"],
             "coverage": " / ".join(f"{c['id']}: {coverage_text(c)}" for c in rec["children"]),
-            "children": {c["id"]: {"verdict": c["verdict"], "metrics": c.get("metrics"),
-                                   "coverage": c.get("coverage")} for c in rec["children"]},
-            "controls": {c["id"]: bool(c.get("caught")) for c in rec["controls"]},
-            "control_reasons": {c["id"]: c.get("reasons", [])[:2] for c in rec["controls"]},
-        })
+            "children": {i: {"verdict": c["verdict"], "metrics": c.get("metrics"),
+                             "coverage": c.get("coverage")} for i, c in kids.items()},
+            "controls": {i: bool(c.get("caught")) for i, c in ctls.items()},
+            "control_reasons": {i: c.get("reasons", [])[:2] for i, c in ctls.items()},
+        }
+        if problems:
+            # a table that cannot be read by id summarises nothing; the row is
+            # carried invalid, never dropped, as a receipt the checker rejects is
+            row["receipt_valid"], row["problems"] = False, problems
+            row["children"] = row["controls"] = row["control_reasons"] = {}
+        rows.append(row)
+    seen = {r["name"] for r in rows}
+    rows += [missing_row(t, mode) for (t, mode) in ROWS if f"{t} {mode}" not in seen]
     dom = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                           "fpga/release/test_release_domain.py", "fpga/release/test_r1_candidate.py",
                           # the record/view binding tests depend on THIS summary; the
@@ -172,6 +227,8 @@ def main(argv=None) -> int:
     for r in s["runs"]:
         print(f"{r['name']:<42} {r['verdict']:<11} receipt_valid={r['receipt_valid']} "
               f"controls={r['controls']}")
+        for p in r.get("problems", ()):
+            print(f"    REFUSED: {r['receipt']}: {p}")
     bad = [r for r in s["runs"] if r["receipt_valid"] is False]
     return 1 if bad else 0
 

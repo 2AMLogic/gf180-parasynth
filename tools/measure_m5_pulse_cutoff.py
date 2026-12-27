@@ -44,6 +44,8 @@ sys.path[:0] = [str(ROOT / "model"), str(ROOT / "tools")]
 import mono_m5a_score as score  # noqa: E402
 import mono_artifact_probe as mp  # noqa: E402
 import measure_m5_operating_level as ol  # noqa: E402
+import refusal  # noqa: E402
+from exit_contract import REFUSED  # noqa: E402
 
 BASE_CUT = 14073
 CANDIDATES = (17000, 20000)
@@ -88,7 +90,8 @@ def probe(cut):
     for nt in PROBE_NOTES:
         with ol.engine_ctx("pulse2x"):
             r = mp.measure_point("pulse2x", nt, mp.held_patch(waves=("pulse29",) * 3, cutoff=(cut, cut)))
-        o = r["stages"]["output"]
+        o = mp.require_measured(r, "output", ("unwanted_rel_db", "upper_wanted_rel_db"),
+                                f"measure_m5_pulse_cutoff.probe: cutoff {cut}, note {nt}")
         out[str(nt)] = {"unwanted_rel_db": o["unwanted_rel_db"], "upper_wanted_rel_db": o["upper_wanted_rel_db"],
                         "output_rail": r["clip"]["output_rail_samples"]}
     return out
@@ -117,7 +120,7 @@ def verdict(b, c, case):
     return why
 
 
-def main(argv=None):
+def _run(argv) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", type=pathlib.Path, required=True)
     a = ap.parse_args(argv)
@@ -163,6 +166,14 @@ def main(argv=None):
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.write_text(json.dumps(res, indent=1) + "\n")
     return 0
+
+
+def main(argv=None) -> int:
+    try:
+        return _run(argv)
+    except refusal.Refused as exc:
+        print(f"REFUSED: {exc}")
+        return REFUSED
 
 
 if __name__ == "__main__":

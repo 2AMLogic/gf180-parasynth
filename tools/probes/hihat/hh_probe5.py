@@ -91,6 +91,15 @@ proposes and the exact rule accepts; that is necessary and it is not sufficient,
 because the rule accepts a COMPARISON and the surrogate was picking both sides
 of it. Whatever proposes candidates must not be the only thing that proposes the
 baseline.
+
+EXIT CONTRACT (tools/exit_contract.py; decided in the `__main__` block, #1611)
+----------------------------------------------------------------
+    0   the probe ran to its decision
+    2   REFUSED: a precondition was not met, so nothing was measured. Printed
+        as `REFUSED  <reason>` on stdout, for this module's own refusals AND
+        for any other module's -- a reference `run_case.prepare` cannot
+        prepare refuses the whole probe, it does not traceback
+    1   an execution error, as a traceback
 """
 from __future__ import annotations
 
@@ -114,6 +123,11 @@ import audio_measure as am              # noqa: E402
 import drums_fx as dx                   # noqa: E402
 from dsp import SR                      # noqa: E402
 from modal_fixed import RAW, BP, HP     # noqa: E402
+_REFUSAL_TOOLS = str(pathlib.Path(__file__).resolve().parents[3] / "tools")
+if _REFUSAL_TOOLS not in sys.path:
+    sys.path.append(_REFUSAL_TOOLS)
+import exit_contract  # noqa: E402
+import refusal  # noqa: E402
 
 # The five-band split every earlier probe in this directory reports, kept so
 # this one is readable beside them. A SURROGATE here, never a verdict.
@@ -180,7 +194,7 @@ def say(*a):
     print(*a, flush=True)
 
 
-class Refused(SystemExit):
+class Refused(refusal.Refused):
     """A precondition of the apparatus failed. REFUSED is a first-class outcome
     here, distinct from pass and from fail (CLAUDE.md, run_case.py)."""
 
@@ -470,6 +484,47 @@ def band_energy_abs(x, edges=CY_BANDS) -> np.ndarray:
                      for lo, hi in edges])
 
 
+def _control_arm_db(er, ec) -> list:
+    """Per-band energy of the control render `ec` re the 2-pole render `er`, in
+    dB -- the `control` arm's whole question, which is whether 0.0 is EARNED.
+
+    REFUSES when the 2-pole render holds no energy in a band, or either side is
+    non-finite: there is then nothing for the control to be within 0.5 dB of.
+    Until #1743 this was an inline ratio with a 1e-30 floor on BOTH the control
+    and the 2-pole energy, the same epsilon on each side, so two SILENT renders
+    read 0.0 dB in every band and the arm passed -- "the cascade is
+    transparent", on no signal. A control that removes a band the 2-pole
+    renders is exactly 0 of it, -inf dB, which the 0.5 dB gate refuses as a
+    non-transparent stage as it always did."""
+    er = np.asarray(er, dtype=np.float64)
+    ec = np.asarray(ec, dtype=np.float64)
+    if not (np.isfinite(er).all() and np.isfinite(ec).all()):
+        raise Refused("the control arm's per-band energies are non-finite")
+    if not (er > 0.0).all():
+        raise Refused(f"the control arm cannot be scored: the 2-pole render holds no energy in "
+                      f"{int((er <= 0.0).sum())} of {len(er)} bands (silent render)")
+    return [float(d) for d in
+            np.where(ec > 0.0, 10 * np.log10(np.where(ec > 0.0, ec, 1.0) / er), -np.inf)]
+
+
+def _control_total_db(xr, xc) -> float:
+    """Total energy of the control render `xc` re the 2-pole render `xr`, in dB.
+
+    `er`/`ec` and these sums are ENERGIES (sums of squared samples), so the dB
+    ratio is 10*log10, not 20*log10: half the energy is -3.0103 dB. REFUSES a
+    2-pole render with no (or non-finite) total energy, where the ratio is 0/0;
+    a control that is exactly silent against a live reference is -inf dB, which
+    the 0.5 dB gate then refuses as non-transparent (it used to raise
+    `ValueError: math domain error` from `math.log10(0)` before the gate)."""
+    tr = float((np.asarray(xr, dtype=np.float64) ** 2).sum())
+    tc = float((np.asarray(xc, dtype=np.float64) ** 2).sum())
+    if not (math.isfinite(tr) and math.isfinite(tc)):
+        raise Refused("the control arm's total energies are non-finite")
+    if not tr > 0.0:
+        raise Refused("the control arm cannot be scored: the 2-pole render holds no energy (silent render)")
+    return 10 * math.log10(tc / tr) if tc > 0.0 else float("-inf")
+
+
 def decay_band_only(kit: list) -> list:
     """The same image with the cymbal's SHORT and LOW band VCAs silenced.
 
@@ -514,7 +569,11 @@ def scorecard_record(x: np.ndarray, ref_rel: str, setting: str, case: str,
     path = refdir / ref_rel
     if not path.exists():
         raise Refused(f"reference recording missing: {path}")
-    sr_ref, ref_x = wavfile.read(str(path))
+    try:
+        sr_ref, ref_x = wavfile.read(str(path))
+    except (OSError, ValueError) as exc:
+        raise Refused(f"reference recording {path}: unreadable WAV ({exc})") from exc
+    rc.require_int16_pcm(ref_x, path, Refused)
     ref_x = np.asarray(ref_x, float)
     if ref_x.ndim > 1:
         ref_x = ref_x.mean(axis=1)
@@ -628,9 +687,10 @@ def props_line(ev: dict) -> str:
 
 # ---------------------------------------------------------------------- main
 def main(argv=None) -> int:
+    import run_case as rc
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--refs", default=os.environ.get("GF180_TR808_REFS", "/tmp/tr808-ref"))
+    ap.add_argument("--refs", default=str(rc.configured_refs()))
     ap.add_argument("--out", default="/tmp/hh5")
     ap.add_argument("--quick", action="store_true",
                     help="skip the Q/gain grid; score the shipped values only")
@@ -651,7 +711,7 @@ def main(argv=None) -> int:
     say(json.dumps(prov, indent=2))
     if not refdir.exists():
         raise Refused(f"reference corpus not at {refdir} -- clone "
-                      f"tidalcycles/sounds-tr808-fischer or set GF180_TR808_REFS")
+                      f"tidalcycles/sounds-tr808-fischer or point GF180_TR808_REFS at it")
 
     # ---- preconditions --------------------------------------------------
     say("\n== PRECONDITIONS ==")
@@ -684,9 +744,8 @@ def main(argv=None) -> int:
     xr_, _ = render(decay_band_only(dx.kit_with_sounds("CY")), 2.0, "2pole")
     xc_, infoc_ = render(decay_band_only(kit_c), 2.0, "control")
     er, ec = band_energy_abs(xr_), band_energy_abs(xc_)
-    db = [20 * math.log10(max(c, 1e-30) / max(r, 1e-30)) for r, c in zip(er, ec)]
-    tot_db = 20 * math.log10(float((xc_ ** 2).sum()) ** .5
-                             / max(float((xr_ ** 2).sum()) ** .5, 1e-30))
+    db = _control_arm_db(er, ec)
+    tot_db = _control_total_db(xr_, xc_)
     say("  decay band alone, per-band energy of control re 2-pole, dB:")
     say("    " + "  ".join(f"{lo/1000:g}-{hi/1000:g}k {d:+6.2f}"
                            for (lo, hi), d in zip(CY_BANDS, db)))
@@ -931,5 +990,32 @@ def main(argv=None) -> int:
     return 0
 
 
+def _refused_exit(e: refusal.Refused) -> int:
+    """Print a refusal's reason once and return `exit_contract.REFUSED`.
+
+    This module's own class prefixes its message (`test_hh_probe5_refused.py`
+    pins that); every other module's does not."""
+    reason = str(e)
+    if reason.startswith("REFUSED: "):
+        reason = reason[len("REFUSED: "):]
+    say(f"REFUSED  {reason}")
+    return exit_contract.REFUSED
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    # The BASE class, not the local sibling (#1611), and in this block rather
+    # than a wrapper: tools/refusal_sibling_scan.py credits a guard only when
+    # its try sits in main() or in this dispatch, so a handler anywhere else
+    # leaves the site classed `candidate-escape` after it is fixed.
+    # `scorecard_record` reaches run_case.prepare, whose refusal is
+    # preparation_contract.Refused -- a sibling of the local class -- so a
+    # recording cut into the strike escaped as an exit-1 traceback after the
+    # whole surrogate sweep had run. The local class was no better uncaught:
+    # it also subclasses SystemExit, but Exception.__init__ is what its MRO
+    # runs, so `code` stayed None and the interpreter exited 0, printing
+    # nothing. An execution error is still a traceback and exit 1: never
+    # `except Exception` here.
+    try:
+        sys.exit(main())
+    except refusal.Refused as e:
+        sys.exit(_refused_exit(e))

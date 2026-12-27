@@ -6,6 +6,7 @@ explicit hypotheses, never inferred from the Mini V3 normalized knob numbers.
 """
 from __future__ import annotations
 import hashlib
+import io
 import json
 import math
 from pathlib import Path
@@ -16,36 +17,64 @@ import measure_mono_m1a_reference as reference
 import attack_fit_v3
 
 ROOT, SR = lead.ROOT, lead.SR
+ATTACK_TOLERANCE_MS = 5.0
 MANIFEST = ROOT / "docs/scorecard/mono-m1a-miniv3/manifest.json"
+#: Where a clean run's model WAV goes when its record lands on the board, and
+#: so the file `results/M1A.json` names in `provenance.artefacts.ours`: beside
+#: the frozen reference it was measured against.
+PUBLISHED_MODEL_WAV = MANIFEST.parent / "m1a-model.wav"
 Refused = lead.Refused
 
 
+def _sha_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
 def sha(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    return _sha_bytes(Path(path).read_bytes())
 
 
-def load_reference(path=MANIFEST):
+def _read_reference(path):
+    """Return the qualified manifest, reference PCM and digest of the parsed manifest bytes."""
     try:
-        manifest = json.loads(path.read_text())
+        manifest_bytes = path.read_bytes()
+        manifest = json.loads(manifest_bytes)
+        import reference_suites
+        try:
+            reference_suites.require_suite(manifest, reference_suites.SUITE_V3_FROZEN)
+        except reference_suites.Refused as exc:
+            raise Refused(str(exc)) from exc
         if manifest.get("case_id") != "M1A" or not manifest.get("valid"):
             raise Refused("M1A reference manifest is not qualified")
         if manifest["events"] != list(reference.EVENTS):
             raise Refused("M1A reference timeline differs")
-        for item in [*manifest["renders"], *manifest["controls"].values()]:
-            if sha(path.parent / item["file"]) != item["sha256"]:
+        digests = {}
+        for index, item in enumerate([*manifest["renders"], *manifest["controls"].values()]):
+            audio_path = path.parent / item["file"]
+            if index == 0:
+                first_render = audio_path.read_bytes()
+                digests[audio_path] = _sha_bytes(first_render)
+            elif audio_path not in digests:
+                digests[audio_path] = sha(audio_path)
+            if digests[audio_path] != item["sha256"]:
                 raise Refused("M1A reference audio hash mismatch")
         if len(manifest["renders"]) != 3 or len({r["sha256"] for r in manifest["renders"]}) != 1:
             raise Refused("M1A reference lacks three identical repeats")
-        sr, pcm = wavfile.read(path.parent / manifest["renders"][0]["file"])
+        sr, pcm = wavfile.read(io.BytesIO(first_render))
         if sr != SR or pcm.dtype != np.float32 or pcm.ndim != 1:
             raise Refused("M1A reference format differs")
         if len(pcm) != round(reference.SECONDS * SR) - manifest["renders"][0]["apparatus"]["latency_removed"]:
             raise Refused("M1A reference length differs")
         if not np.isfinite(pcm).all() or np.max(np.abs(pcm)) <= 1e-5:
             raise Refused("M1A reference silent or non-finite")
-        return manifest, pcm.astype(np.float64)
+        return manifest, pcm.astype(np.float64), _sha_bytes(manifest_bytes)
     except (OSError, KeyError, ValueError) as exc:
         raise Refused(f"M1A reference unavailable: {exc}") from exc
+
+
+def load_reference(path=MANIFEST):
+    manifest, pcm, _ = _read_reference(path)
+    return manifest, pcm
 
 
 # The M1A patch is a NAMED, VERSIONED identity, applied in the instrument
@@ -112,9 +141,8 @@ QUALIFICATION = ROOT / "docs/scorecard/mono-m1a-miniv3/attack-qualification"
 ANALYSIS_VERSION = "m1a-envelope-score-v3"
 
 
-def qualified_attack_domain():
-    """The v3 qualified domain; REFUSES if the suite that produced it was not
-    run on the estimator and signal sources now in the tree."""
+def _qualified_attack_report():
+    """qualification.json, after the checks qualified_attack_domain() names."""
     try:
         suite = json.loads((QUALIFICATION / "suite-v3.json").read_text())
         report = json.loads((QUALIFICATION / "qualification.json").read_text())
@@ -126,7 +154,13 @@ def qualified_attack_domain():
     domain = report["v3"]["domain"]
     if not domain or any(r["max_abs_error_ms"] > report["bound_ms"] for r in domain):
         raise Refused("attack qualification has no row within its error bound")
-    return domain
+    return report
+
+
+def qualified_attack_domain():
+    """The v3 qualified domain; REFUSES if the suite that produced it was not
+    run on the estimator and signal sources now in the tree."""
+    return _qualified_attack_report()["v3"]["domain"]
 
 
 def attack_fit_qualified(fit, domain=None):
@@ -142,8 +176,70 @@ def attack_fit_qualified(fit, domain=None):
     return None
 
 
+def qualify_envelope_basis():
+    """What this analysis rests on: the release basis compare_audio() measures
+    with, and attack_fit_v3's known-answer qualification as committed.
+
+    reference.qualify_envelope_basis() cannot supply this. Its `attack` entry
+    runs and stamps the RETIRED v2 fit, and the module cannot be edited because
+    suite-v3.json pins its digest. So its release half -- a release with a
+    closed-form T20, read by the 40 ms RMS window, with the 5 ms lead window as
+    the control that must fail -- is carried here, and the attack entry
+    summarises qualification.json, whose sources qualified_attack_domain()
+    checks. The suite is not re-run."""
+    t = np.arange(round(reference.SECONDS * SR)) / SR
+    audio = np.zeros_like(t)
+    for event in reference.EVENTS:
+        dt = t - event["on_s"]
+        envelope = np.clip(dt / .03, 0, 1)
+        off = dt >= event["gate_s"]
+        envelope[off] = np.exp(-(dt[off] - event["gate_s"]) / .1)
+        hz = 440 * 2 ** ((event["note"] - 69) / 12)
+        audio += .1 * envelope * np.sin(2 * np.pi * hz * t)
+    expected = 100 * math.log(10)
+    rows = {}
+    for label, window in (("lead_window", 5.), ("bass_window", reference.ENVELOPE_WINDOW_MS)):
+        measured = lead.am.rms_envelope(audio, ms=window, sr=SR)
+        values = [reference.ref.envelope_timing(measured, SR, e["on_s"], e["on_s"] + e["gate_s"])["release_t20_ms"]
+                  for e in reference.EVENTS]
+        rows[label] = {"window_ms": window, "release_ms": values,
+                       "max_error_ms": max(abs(v - expected) for v in values)}
+    if rows["bass_window"]["max_error_ms"] >= 10 or rows["lead_window"]["max_error_ms"] <= 10:
+        raise Refused("bass envelope qualification or wrong-window control failed")
+    report = _qualified_attack_report()
+    v3 = report["v3"]
+    return {"known_release_ms": expected, **rows, "spectral_window_s": .25,
+            "scope": "40 ms RMS window qualified for release ONLY; attack is "
+                     "measured by the waveform-domain fit, not by any RMS window",
+            "attack": {"estimator": "attack_fit_v3",
+                       "schema": report["schema"],
+                       "bound_ms": report["bound_ms"],
+                       "cases": v3["cases"],
+                       "search_boundary_hits": v3["search_boundary_hits"],
+                       "domain": v3["domain"],
+                       "qualification_path": str((QUALIFICATION / "qualification.json").relative_to(ROOT)),
+                       "scope": "attack_fit_v3's committed known-answer qualification: "
+                                "`cases` synthesized attacks, `search_boundary_hits` of them "
+                                "fitted on the ramp search limit and never a measurement; each "
+                                "`domain` row is a region of 10-90 ms x explained ratio whose "
+                                "worst known error is within `bound_ms`. The attack property is "
+                                "graded only inside it. Not re-run here: refuses if any source "
+                                "the suite ran on has changed"},
+            "initial_failures": "100 ms spectral window refused below 12 periods; 5 ms envelope "
+                                "window failed known release; early h4 window could not resolve "
+                                "the short filter transient"}
+
+
 def invalid(reason, units="ms"):
     return {"valid": False, "state": "no verdict", "why": reason, "units": units}
+
+
+def _envelope_metric(name, value, ref, units, tolerance, basis):
+    """Keep the signed attack error and normalized envelope distance at fit precision."""
+    if not (math.isfinite(value) and math.isfinite(ref)):
+        raise Refused(f"{name} is not finite")
+    return {"value": value, "reference": ref, "error": value - ref, "units": units,
+            "tolerance": tolerance, "valid": True, "tolerance_basis": basis}
 
 
 def compare_audio(ours, ref, *, attack_domain_rule=True):
@@ -187,6 +283,7 @@ def compare_audio(ours, ref, *, attack_domain_rule=True):
         attacks = [attack_fit_v3.attack_fit_v3(x, SR, p.value, on, off)
                    for x, p in zip((ours, ref), pitches)]
         values["Envelope attack"].append(tuple(a["attack_10_90_ms"] for a in attacks))
+        attack_error = attacks[0]["attack_10_90_ms"] - attacks[1]["attack_10_90_ms"]
         attack_domain = {side: attack_fit_qualified(a, domain) for side, a in zip(("model", "reference"), attacks)}
         rows.append({**event, "pitch_error_cents": pitch_error,
                      "harmonics_db": dict(zip(("model", "reference"), spectra)),
@@ -201,8 +298,7 @@ def compare_audio(ours, ref, *, attack_domain_rule=True):
                                     for side, a in zip(("model", "reference"), attacks)},
                      "attack_out_of_domain": attack_domain,
                      "attack_state": ("unqualified" if any(attack_domain.values()) else
-                                      "pass" if abs(attacks[0]["attack_10_90_ms"]
-                                                    - attacks[1]["attack_10_90_ms"]) <= 5.0
+                                      "pass" if abs(attack_error) <= ATTACK_TOLERANCE_MS
                                       else "fail")})
     properties = {}
     for name, pairs in values.items():
@@ -217,12 +313,15 @@ def compare_audio(ours, ref, *, attack_domain_rule=True):
         if name == "Envelope release":
             tolerance, basis = 20., "ms; fixed bass screening limit, above known-signal release error (<10 ms)"
         if name == "Envelope attack":
-            tolerance, basis = 5.0, ("ms, applied to the 10-90% attack time (not the fit's "
-                                     "total ramp); the M5A screening limit for the same "
-                                     "measurement. Graded only inside attack_fit_v3's "
-                                     "qualified domain, whose known-answer error bound is "
-                                     "under 1 ms (docs/scorecard/mono-m1a-miniv3/attack-qualification)")
-        properties[name] = lead._metric(name, ours_value, reference_value, units, tolerance, basis)
+            tolerance = ATTACK_TOLERANCE_MS
+            basis = ("ms, applied to the 10-90% attack time (not the fit's "
+                     "total ramp); the M5A screening limit for the same "
+                     "measurement. Graded only inside attack_fit_v3's "
+                     "qualified domain, whose known-answer error bound is "
+                     "under 1 ms (docs/scorecard/mono-m1a-miniv3/attack-qualification)")
+            properties[name] = _envelope_metric(name, ours_value, reference_value, units, tolerance, basis)
+        else:
+            properties[name] = lead._metric(name, ours_value, reference_value, units, tolerance, basis)
     unqualified = [f"MIDI {r['note']} @{r['on_s']:g}s {side}: {why}" for r in rows
                    for side, why in r["attack_out_of_domain"].items() if why]
     if attack_domain_rule and unqualified:
@@ -256,7 +355,7 @@ def required_metrics(measured):
                            "tolerance": 1.}
     else:
         envelope = max(abs(props[n]["error"]) / props[n]["tolerance"] for n in parts)
-        envelope_metric = lead._metric("envelope", envelope, 0., "normalized maximum", 1.,
+        envelope_metric = _envelope_metric("envelope", envelope, 0., "normalized maximum", 1.,
             "maximum of envelope attack / 5 ms (10-90%, attack_fit_v3, qualified) and "
             "envelope release / 20 ms (40 ms RMS window); no averaging")
     return {"Fundamental/harmonics": lead._metric("Fundamental/harmonics", distance, 0., "normalized maximum", 1.,
@@ -265,7 +364,7 @@ def required_metrics(measured):
             "bass level": props["Gain"]}
 
 
-def load_model_cache(record, patch, engine):
+def load_model_cache(record, patch, engine, manifest_sha256):
     """Reanalyse a hash-bound model render only while its DSP tree is unchanged."""
     import subprocess
     pcm_path = ROOT / record["audio"]
@@ -274,9 +373,10 @@ def load_model_cache(record, patch, engine):
         raise Refused("cached model patch or engine differs")
     if config.get("inject") or record["engine"] != "fixed-model":
         raise Refused("only clean model audio may be reused")
-    if sha(pcm_path) != record["diagnostics"]["model_audio_sha256"]:
+    pcm_bytes = pcm_path.read_bytes()
+    if _sha_bytes(pcm_bytes) != record["diagnostics"]["model_audio_sha256"]:
         raise Refused("cached model audio hash mismatch")
-    if record["provenance"]["inputs"]["frozen:M1A:manifest"] != "sha256:" + sha(MANIFEST):
+    if record["provenance"]["inputs"]["frozen:M1A:manifest"] != "sha256:" + manifest_sha256:
         raise Refused("cached model reference differs")
     # Older records have shortened model hashes. Check every recorded DSP input
     # as well as the committed tree; retain their original dirty-tree identity.
@@ -288,13 +388,25 @@ def load_model_cache(record, patch, engine):
                              cwd=ROOT, capture_output=True, text=True)
     if changed.returncode != 0:
         raise Refused("cached model DSP sources differ or cannot be checked")
-    sr, pcm = wavfile.read(pcm_path)
+    sr, pcm = wavfile.read(io.BytesIO(pcm_bytes))
     if sr != SR or pcm.dtype != np.int16 or pcm.ndim != 1:
         raise Refused("cached model audio format differs")
     return pcm
 
 
-def run(case, inject="", keep_audio=True, cached_record=None):
+def run(case, inject="", keep_audio=True, cached_record=None, wav_dest=None):
+    """One M1A measurement, with its model WAV written to `wav_dest`.
+
+    A caller that states no destination gets the established path: the
+    published WAV (`PUBLISHED_MODEL_WAV`) for a clean run, and under
+    `build/scorecard`, tagged with the injection, for a control. `run_case`
+    states one for every run it routes here, so that a clean run's WAV follows
+    its record as every other family's does (`run_case.model_wav_destination`);
+    until #1422 it was told nothing and wrote the published WAV whatever
+    `--results` said.
+
+    Wherever the WAV goes, the record states it as `run_case.stated_path`
+    does: relative to the checkout while inside it, absolute once outside."""
     import run_case
     source_commit = run_case.source_commit()
     source_tree = run_case.worktree_state()
@@ -302,8 +414,8 @@ def run(case, inject="", keep_audio=True, cached_record=None):
         load_reference(MANIFEST.parent / "missing-manifest.json")
     if inject not in ("", "MONO_PITCH_UP_25_CENTS"):
         raise Refused(f"unsupported M1A mutation: {inject}")
-    manifest, reference_pcm = load_reference()
-    qualification = reference.qualify_envelope_basis()
+    manifest, reference_pcm, manifest_sha256 = _read_reference(MANIFEST)
+    qualification = qualify_envelope_basis()
     patch = patch_for_reference(manifest)
     engine = lead.engine_configuration("selected")
     sequence = [(e["on_s"], e["note"] + (.25 if inject else 0), e["gate_s"],
@@ -311,18 +423,22 @@ def run(case, inject="", keep_audio=True, cached_record=None):
     if cached_record is not None:
         if inject:
             raise Refused("model mutations cannot reuse cached audio")
-        pcm = load_model_cache(cached_record, patch, engine)
+        pcm = load_model_cache(cached_record, patch, engine, manifest_sha256)
     else:
         voice = lead._voice_for_engine(engine)
         pcm = lead.vf.render_mono_fx(sequence, reference.SECONDS, voice)[:len(reference_pcm)]
     measured = compare_audio(pcm.astype(np.float64) / 32768., reference_pcm)
-    output = (ROOT / f"build/scorecard/M1A-{inject}-model.wav" if inject else
-              MANIFEST.parent / "m1a-model.wav")
+    if wav_dest is not None:
+        output = Path(wav_dest)
+    elif inject:
+        output = ROOT / f"build/scorecard/M1A-{inject}-model.wav"
+    else:
+        output = PUBLISHED_MODEL_WAV
     artifacts = {}
     if keep_audio:
         output.parent.mkdir(parents=True, exist_ok=True)
         wavfile.write(output, SR, pcm.astype('<i2'))
-        artifacts["ours"] = str(output.relative_to(ROOT))
+        artifacts["ours"] = run_case.stated_path(output)
     config = {"engine": engine, "patch_id": SELECTED_PATCH, "patch": patch, "inject": inject or None,
               "mapping_qualification": {
                   "output_volume": f"{PATCH_VERSIONS[SELECTED_PATCH]['output_volume_db']:+g} dB fixed "
@@ -335,7 +451,7 @@ def run(case, inject="", keep_audio=True, cached_record=None):
                   "filter_envelope": "fixed provisional 4 ms / 50 ms / zero sustain, 2x cutoff peak",
                   "resonance": "fixed low setting 0.05; not calibrated from plugin normalized value"}}
     inputs = run_case.model_input_hashes({
-        "frozen:M1A:manifest": "sha256:" + sha(MANIFEST),
+        "frozen:M1A:manifest": "sha256:" + manifest_sha256,
         "frozen:M1A:audio": "sha256:" + manifest["renders"][0]["sha256"],
         "tools/mono_m1a_score.py": "sha256:" + sha(Path(__file__)),
         "model/filter_rate_chain.py": "sha256:" + sha(ROOT / "model/filter_rate_chain.py"),

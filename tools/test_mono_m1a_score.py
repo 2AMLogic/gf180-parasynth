@@ -1,24 +1,55 @@
+import hashlib
 import json
+from pathlib import Path
 import numpy as np
 import pytest
 from scipy.io import wavfile
+import check_m1a_selection as selection
 import mono_m1a_score as bass
 import run_case
+import scorecard
 
 
-def signal(cents=0):
+def signal(cents=0, *, low_note_ramp=240, low_note_power=1):
     t = np.arange(round(bass.reference.SECONDS * bass.SR)) / bass.SR
     audio = np.zeros_like(t)
     for event in bass.reference.EVENTS:
         dt = t - event["on_s"]
-        env = np.clip(dt / .005, 0, 1)   # 10-90 = 4 ms, inside the v3 domain
+        # The middle note keeps its 4 ms 10-90 attack as a pass control.
+        span, power = (low_note_ramp, low_note_power) if event["note"] == 36 else (240, 1)
+        env = np.clip(dt * bass.SR / span, 0, 1) ** power
         off = dt >= event["gate_s"]
         env[off] = np.exp(-(dt[off] - event["gate_s"]) / .05)
         hz = 440 * 2 ** ((event["note"] - 69 + cents / 100) / 12)
-        audio += .1 * env * (np.sin(2 * np.pi * hz * t)
-                             + .2 * np.sin(4 * np.pi * hz * t)
-                             + .1 * np.sin(6 * np.pi * hz * t))
+        phase = 2 * np.pi * hz * t
+        audio += .1 * env * (np.sin(phase) + .2 * np.sin(2 * phase) + .1 * np.sin(3 * phase))
     return audio
+
+
+@pytest.mark.parametrize(("span", "expected"), [(347, "fail"), (348, "fail"), (346, "pass")])
+def test_qualified_attack_grade_survives_score_serialization(span, expected, capsys):
+    measured = bass.compare_audio(signal(low_note_ramp=span),
+                                  signal(low_note_ramp=75, low_note_power=3))
+    metrics = bass.required_metrics(measured)
+    measured, metrics = json.loads(json.dumps([measured, metrics]))
+    attack = measured["properties"]["Envelope attack"]
+    release = measured["properties"]["Envelope release"]
+    assert attack["valid"] and release["valid"] and metrics["envelope"]["valid"]
+    assert abs(release["error"]) <= release["tolerance"]
+    assert [e["attack_state"] for e in measured["events"]] == [expected, "pass", expected]
+    timings = [e["attack_10_90_ms"] for e in measured["events"]]
+    worst = max((t["model"] - t["reference"] for t in timings), key=abs)
+    if span == 347:  # The five-decimal store used to turn this miss into a pass.
+        assert worst > 5 and round(worst, 5) == 5
+    passed = expected == "pass"
+    assert ("Envelope attack" in selection._passes(measured)) == passed
+    distance = scorecard.metric_distance(metrics["envelope"])
+    assert (distance <= 1) == passed
+    assert attack["error"] == worst
+    assert distance == max(abs(worst) / 5, abs(release["error"]) / release["tolerance"])
+    selection.print_properties(measured)
+    line = next(s for s in capsys.readouterr().out.splitlines() if s.strip().startswith("Envelope attack "))
+    assert line.split()[-1] == expected
 
 
 def test_known_bass_and_pitch_mutation():
@@ -58,6 +89,110 @@ def test_missing_or_corrupt_reference_refuses(tmp_path):
                   np.zeros(100, dtype=np.float32))
     with pytest.raises(bass.Refused, match="reference"):
         bass.load_reference(path)
+
+
+def _replace_on_first_open(monkeypatch, target, replacement, *, requested=None):
+    """An open handle keeps A while the next reader of the same path gets B."""
+    real_open = Path.open
+    requested = target if requested is None else requested
+
+    def open_then_replace(path, *args, **kwargs):
+        if path != requested:
+            return real_open(path, *args, **kwargs)
+        handle = real_open(target, *args, **kwargs)
+        if replacement.exists():
+            replacement.replace(target)
+        return handle
+
+    monkeypatch.setattr(Path, "open", open_then_replace)
+
+
+@pytest.fixture
+def reference_copy(tmp_path):
+    path = tmp_path / "manifest.json"
+    path.write_bytes(bass.MANIFEST.read_bytes())
+    for wav in bass.MANIFEST.parent.glob("*.wav"):
+        (tmp_path / wav.name).symlink_to(wav)
+    return path
+
+
+def test_reference_accepts_utf8_bom(reference_copy):
+    raw = reference_copy.read_bytes()
+    reference_copy.write_bytes(b"\xef\xbb\xbf" + raw)
+    manifest, _ = bass.load_reference(reference_copy)
+    assert manifest == json.loads(raw)
+
+
+@pytest.mark.parametrize("shared_file", [False, True], ids=["distinct", "shared"])
+def test_reference_render_digest_and_samples_survive_replacement(reference_copy, monkeypatch, shared_file):
+    manifest = json.loads(reference_copy.read_bytes())
+    first = manifest["renders"][0]
+    if shared_file:
+        # Two entries can name the same validated WAV.
+        manifest["renders"][1]["file"] = first["file"]
+        reference_copy.write_text(json.dumps(manifest))
+    target = reference_copy.parent / first["file"]
+    expected_digest = hashlib.sha256(target.read_bytes()).hexdigest()
+    sr, original = wavfile.read(target)
+    replacement = target.with_name("replacement.wav")
+    wavfile.write(replacement, sr, -original)
+    _replace_on_first_open(monkeypatch, target, replacement)
+
+    manifest, pcm = bass.load_reference(reference_copy)
+    assert not replacement.exists()
+    assert manifest["renders"][0]["sha256"] == expected_digest
+    np.testing.assert_array_equal(pcm, original)
+
+
+@pytest.fixture
+def model_record(tmp_path, monkeypatch):
+    pcm = np.asarray(signal() * 32768, dtype=np.int16)
+    monkeypatch.setattr(bass.lead.vf, "render_mono_fx", lambda *args: pcm)
+    case = next(c for c in run_case.load_cases() if c["case_id"] == "M1A")
+    return case, bass.run(case, wav_dest=tmp_path / "model.wav")
+
+
+@pytest.mark.parametrize("use_replacement_cache", [False, True], ids=["report", "cache"])
+def test_scorecard_binds_parsed_manifest_after_replacement(
+        tmp_path, monkeypatch, model_record, use_replacement_cache):
+    case, cached = model_record
+    raw = bass.MANIFEST.read_bytes()
+    original = json.loads(raw)
+    target = tmp_path / "manifest.json"
+    target.write_bytes(raw)
+    replacement = tmp_path / "replacement.json"
+    other = json.dumps({**original, "filter_rest_ring_hz": [2000]}).encode()
+    replacement.write_bytes(other)
+    # Redirect only the frozen manifest. The WAVs still come from its real directory.
+    _replace_on_first_open(monkeypatch, target, replacement, requested=bass.MANIFEST)
+
+    key = "frozen:M1A:manifest"
+    if use_replacement_cache:
+        cached["provenance"]["inputs"][key] = "sha256:" + hashlib.sha256(other).hexdigest()
+        with pytest.raises(bass.Refused, match="cached model reference differs"):
+            bass.run(case, cached_record=cached, keep_audio=False)
+    else:
+        record = bass.run(case, keep_audio=False)
+        assert not replacement.exists()
+        assert record["diagnostics"]["configuration"]["patch"] == bass.patch_for_reference(original)
+        assert record["provenance"]["inputs"][key] == "sha256:" + hashlib.sha256(raw).hexdigest()
+    assert target.read_bytes() == other
+
+
+def test_cached_render_digest_and_samples_survive_replacement(tmp_path, monkeypatch, model_record):
+    case, cached = model_record
+    target = bass.ROOT / cached["audio"]
+    expected_digest = hashlib.sha256(target.read_bytes()).hexdigest()
+    sr, original = wavfile.read(target)
+    replacement = tmp_path / "replacement.wav"
+    wavfile.write(replacement, sr, -original)
+    _replace_on_first_open(monkeypatch, target, replacement)
+
+    output = tmp_path / "reused.wav"
+    record = bass.run(case, cached_record=cached, wav_dest=output)
+    assert not replacement.exists()
+    assert record["diagnostics"]["model_audio_sha256"] == expected_digest
+    np.testing.assert_array_equal(wavfile.read(output)[1], original)
 
 
 def test_silent_and_truncated_candidates_refuse():
@@ -100,7 +235,7 @@ def test_changed_cached_audio_refuses(tmp_path):
               "diagnostics": {"configuration": {"patch": {}, "engine": {}, "inject": None},
                               "model_audio_sha256": "original"}}
     with pytest.raises(bass.Refused, match="hash mismatch"):
-        bass.load_model_cache(record, {}, {})
+        bass.load_model_cache(record, {}, {}, manifest_sha256="0" * 64)
 
 
 # --- attack qualification on BOTH sides ---------------------------------------
@@ -155,3 +290,112 @@ def test_in_domain_fits_still_grade():
     ok = {"attack_10_90_ms": 4.0, "explained_ratio": 0.99, "search_boundary": None}
     assert bass.attack_fit_qualified(ok) is None
     assert bass.attack_fit_qualified({**ok, "attack_10_90_ms": 8.0})
+
+
+def test_exact_negative_five_ms_attack_still_passes(monkeypatch):
+    _patched_fits(monkeypatch, "model", attack_10_90_ms=.75)
+    _patched_fits(monkeypatch, "reference", attack_10_90_ms=5.75)
+    measured = bass.compare_audio(signal(), signal())
+    assert [e["attack_state"] for e in measured["events"]] == ["pass"] * 3
+    assert measured["properties"]["Envelope attack"]["error"] == -5.0
+    assert "Envelope attack" in selection._passes(measured)
+    assert scorecard.metric_distance(bass.required_metrics(measured)["envelope"]) == 1.0
+
+
+# --- the qualification the v3 record embeds -----------------------------------
+# The attack is graded inside attack_fit_v3's known-answer domain, yet run()
+# also called reference.qualify_envelope_basis(), whose `attack` entry runs
+# the RETIRED v2 fit 56 times and stamps its "<1 ms known-signal error" into a
+# record whose diagnostics.wrong_then_right.attack_v3 refutes that claim (#1423).
+
+#: Everything but `attack` in reference.qualify_envelope_basis(), as the frozen
+#: module published it in docs/scorecard/results/M1A.json at 283b3a43. The
+#: scorer carries a port of that release half (its digest-pinned module cannot
+#: supply it without the v2 fit) and is held to these rows exactly.
+FROZEN_RELEASE = {
+    "known_release_ms": 230.25850929940458,
+    "spectral_window_s": .25,
+    "lead_window": {"window_ms": 5.0,
+                    "release_ms": [201.8125, 229.02083333333334, 207.16666666666666],
+                    "max_error_ms": 28.44600929940458},
+    "bass_window": {"window_ms": 40.0,
+                    "release_ms": [233.5625, 231.1875, 232.25],
+                    "max_error_ms": 3.3039907005954205},
+    "scope": "40 ms RMS window qualified for release ONLY; attack is measured by "
+             "the waveform-domain fit, not by any RMS window",
+    "initial_failures": "100 ms spectral window refused below 12 periods; 5 ms envelope "
+                        "window failed known release; early h4 window could not resolve "
+                        "the short filter transient",
+}
+
+
+def _forbid_retired_v2(monkeypatch):
+    def retired(*args, **kwargs):
+        raise AssertionError("the v3 scorer ran the retired v2 attack qualification")
+    monkeypatch.setattr(bass.reference, "qualify_attack_basis", retired)
+    monkeypatch.setattr(bass.reference, "attack_fit", retired)
+
+
+def _assert_v3_attack_summary(attack):
+    report = json.loads((bass.QUALIFICATION / "qualification.json").read_text())
+    suite = json.loads((bass.QUALIFICATION / "suite-v3.json").read_text())
+    assert attack["estimator"] == "attack_fit_v3"
+    assert attack["schema"] == report["schema"]
+    assert attack["bound_ms"] == report["bound_ms"]
+    assert attack["cases"] == len(suite["rows"]) == 1898
+    assert attack["search_boundary_hits"] == report["v3"]["search_boundary_hits"]
+    assert attack["domain"] == bass.qualified_attack_domain() == report["v3"]["domain"]
+    assert "observations" not in attack
+    assert attack["qualification_path"] == ("docs/scorecard/mono-m1a-miniv3/"
+                                            "attack-qualification/qualification.json")
+
+
+def test_qualification_is_the_release_basis_and_the_v3_attack_domain(monkeypatch):
+    _forbid_retired_v2(monkeypatch)
+    qualification = bass.qualify_envelope_basis()
+    for key, frozen in FROZEN_RELEASE.items():
+        assert qualification[key] == frozen, key
+    # the 40 ms window measures the known release; the 5 ms lead window cannot
+    assert qualification["bass_window"]["max_error_ms"] < 10
+    assert qualification["lead_window"]["max_error_ms"] > 10
+    _assert_v3_attack_summary(qualification["attack"])
+
+
+def test_run_records_the_v3_qualification_without_running_the_retired_v2_fit(monkeypatch):
+    _forbid_retired_v2(monkeypatch)
+    pcm = np.asarray(signal() * 32768, dtype=np.int16)
+    monkeypatch.setattr(bass.lead.vf, "render_mono_fx", lambda *args: pcm)
+    case = next(c for c in run_case.load_cases() if c["case_id"] == "M1A")
+    record = bass.run(case, keep_audio=False)
+    assert record["analysis_version"] == "m1a-envelope-score-v3"
+    qualification = record["diagnostics"]["qualification"]
+    assert qualification == bass.qualify_envelope_basis()
+    _assert_v3_attack_summary(qualification["attack"])
+
+
+@pytest.mark.parametrize("lying_window",
+                         [bass.reference.ENVELOPE_WINDOW_MS, 5.0], ids=["bass", "lead"])
+def test_control_release_qualification_refuses_a_window_that_lies(monkeypatch, lying_window):
+    """Each half of the gate, shown able to go red. A 40 ms window that reads
+    what the 5 ms one does cannot measure release; a 5 ms window that reads
+    what the 40 ms one does is a control that no longer fails. The other
+    window is left honest, so the refusal can only come from the lying one."""
+    real = bass.lead.am.rms_envelope
+    other = 5.0 if lying_window == bass.reference.ENVELOPE_WINDOW_MS else bass.reference.ENVELOPE_WINDOW_MS
+    asked = []
+
+    def lying(audio, ms, sr):
+        asked.append(ms)
+        return real(audio, ms=other if ms == lying_window else ms, sr=sr)
+
+    monkeypatch.setattr(bass.lead.am, "rms_envelope", lying)
+    with pytest.raises(bass.Refused, match="qualification or wrong-window control failed"):
+        bass.qualify_envelope_basis()
+    assert asked == [5.0, bass.reference.ENVELOPE_WINDOW_MS]
+
+
+def test_qualification_refuses_a_stale_attack_suite(monkeypatch):
+    real = bass.sha
+    monkeypatch.setattr(bass, "sha", lambda p: "0" * 64 if str(p).endswith("attack_fit_v3.py") else real(p))
+    with pytest.raises(bass.Refused, match="stale"):
+        bass.qualify_envelope_basis()

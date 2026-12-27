@@ -48,6 +48,12 @@
 
 set -euo pipefail
 
+# spawn-claude passes these only for a supported print-mode capture.
+_reply_id="${LOOM_CLAUDE_REPLY_ID:-}"
+_capture_bin="${LOOM_CLAUDE_CAPTURE_BIN:-}"
+unset LOOM_CLAUDE_REPLY_ID LOOM_CLAUDE_CAPTURE_BIN
+[[ -n "$_capture_bin" ]] || _reply_id=""
+
 # Self-reap the wrapper's own process GROUP at exit (Issue #6192): this is the
 # primary daemon-dispatch path (dispatch.rs appends `--use-wrapper` by
 # default), and unlike `spawn-claude.sh`'s plain `exec claude`, this script
@@ -138,7 +144,9 @@ _WRAPPER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # defaults/scripts source. If absent (older install), every classifier below
 # takes its DEGRADED path — the same hand-rolled fallback regexes, which since
 # #8037 live in `loom-daemon retry-classify` alongside the library path rather
-# than inline here.
+# than inline here. Since #11208 the library itself delegates to
+# `loom-daemon classify-error` when a binary resolves, so these predicates
+# consume native classifications without any change to this file.
 if [[ -f "${_WRAPPER_DIR}/lib/classify-error.sh" ]]; then
     # shellcheck source=lib/classify-error.sh
     # shellcheck disable=SC1091
@@ -174,25 +182,25 @@ _FLUSH_PRE_LOG_LINES=0     # Log file line count before CLI started
 
 # Retry state file for external observability (see issue #2296).
 # When TERMINAL_ID is set, the wrapper writes its retry/backoff state to this
-# file so agent-wait-bg.sh and the shepherd can distinguish "wrapper retrying"
-# from "claude actively working".
+# file so "wrapper retrying" can be told apart from "claude actively working".
+# Nothing in-tree reads it today (docs/design/persistence-inventory.md, E11).
 RETRY_STATE_DIR="${WORKSPACE}/.loom/retry-state"
 RETRY_STATE_FILE=""
 if [[ -n "${TERMINAL_ID}" ]]; then
     RETRY_STATE_FILE="${RETRY_STATE_DIR}/${TERMINAL_ID}.json"
 fi
 
-# Sidecar exit code file for shepherd visibility (issue #2737).
+# Sidecar exit code file (issue #2737).
 # When agent-wait returns 0 (shell idle, no claude process), the wrapper's
-# actual exit code is lost.  This file preserves it so run_worker_phase()
-# can detect failures that agent-wait missed.
+# actual exit code is lost.  This file preserves it.
+# Nothing in-tree reads it today (docs/design/persistence-inventory.md, E12).
 _EXIT_CODE_SIDECAR=""
 if [[ -n "${TERMINAL_ID}" ]]; then
     _EXIT_CODE_SIDECAR="${WORKSPACE}/.loom/exit-codes/${TERMINAL_ID}.exit"
 fi
 
 # Write the wrapper's exit code to the sidecar file.  Called on every exit
-# path (normal, pre-flight failure, signal kill) so the shepherd always has
+# path (normal, pre-flight failure, signal kill) so the sidecar always holds
 # the real exit code regardless of how the tmux session ended.
 _write_exit_sidecar() {
     local code="${1:-1}"
@@ -201,6 +209,11 @@ _write_exit_sidecar() {
         echo "${code}" > "${_EXIT_CODE_SIDECAR}" 2>/dev/null || true
     fi
 }
+
+# #10830: keep the pinned session id as a shell variable for the retry check in
+# run_with_retry, but stop exporting it, so the claude CLI (and every Bash call
+# it makes) never inherits it.
+export -n LOOM_CLAUDE_SESSION_ID
 
 # Logging helpers
 log_info() {
@@ -289,14 +302,14 @@ _flush_output_on_signal() {
     rm -f "$_FLUSH_TEMP_OUTPUT" 2>/dev/null || true
     _FLUSH_TEMP_OUTPUT=""
 
-    # Write sidecar exit code (1 = killed by signal) so the shepherd
-    # detects this wasn't a clean exit.  See issue #2737.
+    # Write sidecar exit code (1 = killed by signal) to record that
+    # this wasn't a clean exit.  See issue #2737.
     _write_exit_sidecar 1
 }
 
 # Write retry state to a JSON file for external observability (issue #2296).
-# Called when entering backoff or starting a new attempt so the shepherd
-# and agent-wait-bg.sh can see what the wrapper is doing.
+# Called when entering backoff or starting a new attempt so the file shows
+# what the wrapper is doing.
 write_retry_state() {
     if [[ -z "${RETRY_STATE_FILE}" ]]; then
         return
@@ -429,7 +442,7 @@ mcp_candidate_workspaces() {
     local common_dir repo_root
     if common_dir=$(git -C "${WORKSPACE}" rev-parse --git-common-dir 2>/dev/null); then
         # common_dir is the .git dir; parent is the repo root
-        repo_root=$(cd "${common_dir}/.." 2>/dev/null && pwd)
+        repo_root=$(CDPATH='' cd -- "${common_dir}/.." 2>/dev/null && pwd)
         if [[ -n "${repo_root}" ]] && [[ -f "${repo_root}/.mcp.json" ]]; then
             local already_listed="" c
             for c in ${candidates[@]+"${candidates[@]}"}; do
@@ -479,8 +492,15 @@ resolve_mcp_workspace() {
 #
 # Args: $1 = path to the MCP server entry point (e.g. dist/index.js)
 #       $2 = node binary to invoke it with
+# Reads MCP_SERVER_ENV (set by _check_mcp_candidate): the server's declared
+# `.mcp.json` `env` as K=V words, merged over the inherited env via `env` the
+# way Claude Code launches it (#10870). Values are never logged.
+# The handshake bound is LOOM_MCP_PREFLIGHT_TIMEOUT seconds (default 15; a
+# non-numeric or non-positive value falls back to the default) — a healthy
+# server can take ~4 s on a loaded host, so a 5 s cap failed it spuriously.
 # Sets (for the caller to log on failure): MCP_SMOKE_TEST_STDOUT,
-# MCP_SMOKE_TEST_STDERR.
+# MCP_SMOKE_TEST_STDERR, MCP_SMOKE_TEST_TIMED_OUT (1 if `timeout` fired, else 0),
+# MCP_SMOKE_TEST_TIMEOUT_SECS (the bound that was applied).
 # Returns: 0 if a valid JSON-RPC initialize response was observed, 1 otherwise.
 _mcp_smoke_test() {
     local mcp_entry="$1"
@@ -488,12 +508,25 @@ _mcp_smoke_test() {
 
     local init_request='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"loom-mcp-preflight","version":"1.0.0"}}}'
 
+    local smoke_timeout="${LOOM_MCP_PREFLIGHT_TIMEOUT:-15}"
+    if ! [[ "${smoke_timeout}" =~ ^[0-9]+$ ]] || [[ "${smoke_timeout}" -le 0 ]]; then
+        smoke_timeout=15
+    fi
+    MCP_SMOKE_TEST_TIMEOUT_SECS="${smoke_timeout}"
+    MCP_SMOKE_TEST_TIMED_OUT=0
+
     local tmp_stdout tmp_stderr
     tmp_stdout=$(mktemp)
     tmp_stderr=$(mktemp)
 
-    printf '%s\n' "${init_request}" | timeout 5 "${node_bin}" "${mcp_entry}" \
-        >"${tmp_stdout}" 2>"${tmp_stderr}" || true
+    # PIPESTATUS[1] is `timeout`'s exit status (124 = the bound fired). Capture
+    # it instead of discarding it with `|| true`.
+    local smoke_rc=0
+    printf '%s\n' "${init_request}" | timeout "${smoke_timeout}" env ${MCP_SERVER_ENV[@]+"${MCP_SERVER_ENV[@]}"} \
+        "${node_bin}" "${mcp_entry}" >"${tmp_stdout}" 2>"${tmp_stderr}" || smoke_rc=${PIPESTATUS[1]}
+    if [[ "${smoke_rc}" -eq 124 ]]; then
+        MCP_SMOKE_TEST_TIMED_OUT=1
+    fi
 
     MCP_SMOKE_TEST_STDOUT=$(cat "${tmp_stdout}")
     MCP_SMOKE_TEST_STDERR=$(cat "${tmp_stderr}")
@@ -537,25 +570,27 @@ _check_mcp_candidate() {
     local mcp_workspace="$1"
     local mcp_config="${mcp_workspace}/.mcp.json"
 
-    # Extract the MCP server entry point from .mcp.json
+    # Extract the server name, entry point, and declared `env` (#10870) from
+    # .mcp.json as NUL-delimited fields: name, args[-1], then K=V per env key.
+    # NUL framing keeps values with spaces/quotes/newlines intact — no eval.
     # Use timeout to prevent hanging on resource-contended systems (see issue #2472).
-    local mcp_entry
-    mcp_entry=$(timeout 10 python3 -c "
+    local field mcp_entry mcp_name mcp_fields=()
+    while IFS= read -r -d '' field; do mcp_fields+=("${field}"); done < <(timeout 10 python3 -c "
 import json, sys
-with open('${mcp_config}') as f:
-    cfg = json.load(f)
-servers = cfg.get('mcpServers', {})
-for name, srv in servers.items():
-    args = srv.get('args', [])
-    if args:
-        print(args[-1])
-        sys.exit(0)
-" 2>/dev/null || echo "")
+for name, srv in json.load(open(sys.argv[1])).get('mcpServers', {}).items():
+    if srv.get('args'):
+        env = [k + '=' + (v if isinstance(v, str) else json.dumps(v)) for k, v in (srv.get('env') or {}).items() if k.isidentifier()]
+        sys.stdout.write('\0'.join([name, str(srv['args'][-1])] + env) + '\0')
+        break
+" "${mcp_config}" 2>/dev/null || true)
+    mcp_name="${mcp_fields[0]:-}" mcp_entry="${mcp_fields[1]:-}"
 
     if [[ -z "${mcp_entry}" ]]; then
         log_warn "Could not extract MCP entry point from ${mcp_config} - not a usable pre-flight candidate"
         return 2
     fi
+    MCP_SERVER_ENV=("${mcp_fields[@]:2}")
+    log_info "MCP pre-flight: smoke-testing server '${mcp_name}' (${mcp_entry}) from ${mcp_config}"
 
     # Check if the entry point file exists
     if [[ ! -f "${mcp_entry}" ]]; then
@@ -617,6 +652,14 @@ for name, srv in servers.items():
     fi
     if [[ -n "${MCP_SMOKE_TEST_STDOUT}" ]]; then
         log_warn "MCP stdout: ${MCP_SMOKE_TEST_STDOUT}"
+    fi
+
+    # A pure handshake timeout on an entry point that exists and is not stale
+    # is a slow start, not a broken bundle: a rebuild cannot fix it, and its
+    # "cannot rebuild" error would hide the real cause.
+    if [[ "${MCP_SMOKE_TEST_TIMED_OUT}" -eq 1 ]]; then
+        log_error "MCP smoke test timed out after ${MCP_SMOKE_TEST_TIMEOUT_SECS}s (${mcp_config}) - skipping rebuild; raise LOOM_MCP_PREFLIGHT_TIMEOUT if the host is loaded"
+        return 1
     fi
 
     # Attempt rebuild and retry
@@ -1420,7 +1463,7 @@ check_auth_status() {
         fi
 
         # Unset CLAUDECODE to avoid nested-session guard when running inside
-        # a Claude Code session (e.g., during testing or shepherd-spawned builds).
+        # a Claude Code session (e.g., during testing or from its Bash tool).
         # Use timeout to prevent hanging after a long first attempt leaves
         # auth in a bad state (see issue #2472).
         auth_output=$(timeout 15 bash -c 'CLAUDECODE="" claude auth status --json 2>&1') || auth_exit_code=$?
@@ -1521,13 +1564,16 @@ check_api_reachable() {
 # defaults/scripts/tests/test-claude-wrapper-retry.sh (#8032), whose assertions
 # were written against the pre-port shell and run unchanged against the port.
 #
-# What deliberately did NOT move: `classify_error` and
+# What deliberately did NOT move INTO THIS FILE'S LOGIC: `classify_error` and
 # `classification_is_transient`. Those belong to lib/classify-error.sh, which
 # every runtime adapter sources and which is, per #4501, the fleet's single
 # source of truth for whether a category is retryable. A second copy of that
-# deny-list in Rust would recreate the exact defect #4501 fixed — two
+# deny-list here would recreate the exact defect #4501 fixed — two
 # independent verdict systems printing contradictory conclusions about one
-# failure. So the shell still answers WHAT this failure is; the port owns WHAT
+# failure. So the classifier still answers WHAT this failure is (and, since
+# #11208, does so natively via `loom-daemon classify-error` whenever a daemon
+# binary resolves — the library delegates and falls back to its in-file
+# tables; from this file's point of view nothing changed); the port owns WHAT
 # THE WRAPPER DOES about it.
 #
 # #8138 moved a seventh across the same boundary, for the same reason: the
@@ -1782,8 +1828,8 @@ _auth_dead_phrase() {
     # JSON-enveloped 401 of #6614 yields a clean phrase for the `.bad_tokens`
     # reason string instead of falling through to the generic default — grep
     # returns the LEFTMOST match, so the quoted `"type":"` wrapper is never
-    # captured with it.
-    m="$(echo "${output}" | grep -ioE "401[^a-z]*authentication_error|(OAuth )?(access )?token (has been|was) revoked|authentication_error|invalid bearer token|OAuth token has expired|token has expired" | head -1)"
+    # captured with it. #11205's Claude Code phrasings name themselves too.
+    m="$(echo "${output}" | grep -ioE "401[^a-z]*authentication_error|(OAuth )?(access )?token (has been |was )?revoked|authentication_error|invalid bearer token|OAuth token has expired|token has expired|OAuth access token is invalid|OAuth session expired|401 Invalid API key" | head -1)"
     echo "${m:-401/invalid credential}"
 }
 
@@ -1820,7 +1866,7 @@ reselect_account_no_mark() {
 
 # Run Loom token selection (which skips bad-marked accounts) and export the
 # pick into CLAUDE_CODE_OAUTH_TOKEN / LOOM_TOKEN_NAME / ACTIVE_TOKEN_NAME. The
-# shared tail of all three rotation helpers (one call site, so the #8146
+# shared tail of all three rotation helpers (one call site, so the
 # `env -u LOOM_ROLE` invariant has exactly one place to hold). Returns 1 when
 # selection yields nothing.
 #
@@ -1835,15 +1881,14 @@ reselect_account_no_mark() {
 # appends the flag), and on the rare path where they disagree a mismatch costs
 # at most one extra rotation -- never a wrong mark, since marking is gated
 # separately by `retry-classify model-class`.
-# #8146: `env -u LOOM_ROLE` is load-bearing here, not hygiene. `tokens select
-# --role` reads LOOM_ROLE straight from the environment (clap `env =`), and the
-# role runner exports it into every spawn, so leaving it set would hand this
-# call the prompt-cache affinity key -- which names the very account we are
-# rotating AWAY from. reselect_account_no_mark does not bad-mark, so that
-# account is still a candidate; affinity would re-pick it every time and burn
-# the retry budget on the same limit. The two bad-marking paths already exclude
-# the failed account, but unsetting keeps the invariant true end-to-end and
-# stops a rotation re-recording the affinity key.
+# `env -u LOOM_ROLE` is hygiene, kept for the day a role-scoped selection rule
+# returns: `tokens select --role` reads LOOM_ROLE straight from the environment
+# (clap `env =`), and the role runner exports it into every spawn, so a
+# rotation -- which moves AWAY from an account -- must never be steered by the
+# role it was running. The prompt-cache account affinity that once made this
+# load-bearing (#8146: it named the very account being rotated away from, and
+# reselect_account_no_mark does not bad-mark) was removed by #17518;
+# test-token-cache-affinity.sh still guards the unset.
 _select_rotation_account() {
     local ws="$1" daemon_bin="$2" sel_output _sel_rc
     set +e
@@ -1889,7 +1934,7 @@ _proxy_rotate() {
 # exhausted (used as the .bad_tokens reason string).
 _exhaustion_phrase() {
     local output="$1"
-    if echo "${output}" | grep -q "RATE_LIMIT_ABORT"; then
+    if grep -q "RATE_LIMIT_ABORT" <<< "${output}"; then
         echo "usage/plan limit modal (RATE_LIMIT_ABORT)"
         return
     fi
@@ -1913,7 +1958,7 @@ _resolve_token_workspace() {
     fi
     local gcd
     if gcd="$(git rev-parse --git-common-dir 2>/dev/null)"; then
-        [[ "${gcd}" = /* ]] || gcd="$(cd "${gcd}" && pwd 2>/dev/null || echo "${gcd}")"
+        [[ "${gcd}" = /* ]] || gcd="$(CDPATH='' cd -- "${gcd}" && pwd 2>/dev/null || echo "${gcd}")"
         printf '%s\n' "$(dirname "${gcd}")"
         return
     fi
@@ -2043,6 +2088,33 @@ rotate_auth_dead_account() {
     return 0
 }
 
+# Persistent-seat dispatch (#14371): the host selected this account and owns
+# the pool. Mark a dead/exhausted account bad so the next host selection picks
+# a healthy one. On the host this calls `tokens mark-bad` directly; inside a
+# seat the pool is unreachable, so leave a one-line record in the seat's
+# mounted home for the host adapter to apply after the step exits.
+record_host_account_failure() {
+    local kind="$1" phrase="${2//[$'\n\r\t']/ }"
+    [[ "${kind}" == "session-limit" ]] && return 0
+    if [[ -n "${LOOM_CLAUDE_SEAT_ACTIVE:-}" ]]; then
+        # The seat's mounted home is its Claude config dir ($CLAUDE_CONFIG_DIR),
+        # not $HOME (the image user's home, outside the mount).
+        printf '%s\t%s\n' "${kind}" "${phrase}" > "${CLAUDE_CONFIG_DIR:-${HOME:-/nonexistent}/.claude}/.loom-account-failure" 2>/dev/null || true
+        return 0
+    fi
+    local ws daemon_bin name="${ACTIVE_TOKEN_NAME:-${LOOM_TOKEN_NAME:-}}"
+    ws="$(_resolve_token_workspace)"
+    daemon_bin="$(declare -F loom_locate_daemon_bin >/dev/null 2>&1 && loom_locate_daemon_bin "${ws}" || true)"
+    if [[ -z "${name}" || -z "${daemon_bin}" ]]; then
+        log_warn "Cannot record ${kind} failure: account or loom-daemon unknown"
+        return 0
+    fi
+    "${daemon_bin}" tokens mark-bad "${name}" --reason "${kind}: ${phrase}" --workspace "${ws}" >/dev/null 2>&1 \
+        && log_info "Marked account '${name}' ${kind} in .bad_tokens (${phrase})" \
+        || log_warn "Could not record '${name}' in .bad_tokens"
+    return 0
+}
+
 # Check if error output specifically indicates an MCP/plugin failure.
 # Used to map exhausted-retry exits to exit code 7 so the Python retry
 # layer can recognize MCP failures even when the wrapper's own retries
@@ -2091,7 +2163,7 @@ start_output_monitor() {
                 # the distinctive prompt text.
                 local normalized
                 normalized=$(echo "${tail_content}" | LC_ALL=C tr -cd '[:alnum:]')
-                if echo "${normalized}" | grep -qi "Stopandwaitforlimittoreset" 2>/dev/null; then
+                if grep -qi "Stopandwaitforlimittoreset" <<< "${normalized}" 2>/dev/null; then
                     log_warn "Output monitor: CLI usage/plan limit prompt detected — killing claude"
                     echo "# RATE_LIMIT_ABORT" >&2
                     pkill -INT -P $$ -f "claude" 2>/dev/null || true
@@ -2103,9 +2175,9 @@ start_output_monitor() {
                 # to "Youveused100ofyourweeklylimit...".  Unlike the plan-limit
                 # prompt, this does NOT show an interactive modal — the CLI just
                 # keeps spinning indefinitely.  Kill immediately and write the
-                # RATE_LIMIT_ABORT sentinel so the shepherd classifies this as
-                # non-retryable (same as the plan-limit case).
-                if echo "${normalized}" | grep -qi "Youveused100ofyourweeklylimit" 2>/dev/null; then
+                # RATE_LIMIT_ABORT sentinel, which `loom-daemon retry-classify`
+                # treats as non-retryable (same as the plan-limit case).
+                if grep -qi "Youveused100ofyourweeklylimit" <<< "${normalized}" 2>/dev/null; then
                     log_warn "Output monitor: Claude weekly usage limit exhausted (100%) — killing claude"
                     echo "# RATE_LIMIT_ABORT" >&2
                     pkill -INT -P $$ -f "claude" 2>/dev/null || true
@@ -2117,7 +2189,7 @@ start_output_monitor() {
                     "overloaded" "temporarily unavailable" "503 Service" \
                     "502 Bad Gateway" "No messages returned" \
                     "PreToolUse.*hook error"; do
-                    if echo "${tail_content}" | grep -qi "${pattern}" 2>/dev/null; then
+                    if grep -qi "${pattern}" <<< "${tail_content}" 2>/dev/null; then
                         found_error=true
                         break
                     fi
@@ -2208,14 +2280,14 @@ start_startup_monitor() {
             # The limit prompt often appears within seconds of startup.
             local head_normalized
             head_normalized=$(echo "${head_content}" | LC_ALL=C tr -cd '[:alnum:]')
-            if echo "${head_normalized}" | grep -qi "Stopandwaitforlimittoreset" 2>/dev/null; then
+            if grep -qi "Stopandwaitforlimittoreset" <<< "${head_normalized}" 2>/dev/null; then
                 log_warn "Startup monitor: CLI usage/plan limit prompt detected — killing claude"
                 echo "# RATE_LIMIT_ABORT" >&2
                 pkill -INT -P $$ -f "claude" 2>/dev/null || true
                 break
             fi
             # Check for 100% weekly usage limit in early output (see issue #2859).
-            if echo "${head_normalized}" | grep -qi "Youveused100ofyourweeklylimit" 2>/dev/null; then
+            if grep -qi "Youveused100ofyourweeklylimit" <<< "${head_normalized}" 2>/dev/null; then
                 log_warn "Startup monitor: Claude weekly usage limit exhausted (100%) — killing claude"
                 echo "# RATE_LIMIT_ABORT" >&2
                 pkill -INT -P $$ -f "claude" 2>/dev/null || true
@@ -2228,7 +2300,7 @@ start_startup_monitor() {
                 "MCP server failed" \
                 "MCP servers failed" \
                 "plugins failed"; do
-                if echo "${head_content}" | grep -qi "${pattern}" 2>/dev/null; then
+                if grep -qi "${pattern}" <<< "${head_content}" 2>/dev/null; then
                     found_failure=true
                     matched_pattern="${pattern}"
                     break
@@ -2476,9 +2548,9 @@ format_duration() {
 # calling-convention selection directly, without needing a real TTY on
 # stdin to reach it through run_with_retry's `[ -t 0 ]` branch.
 _run_via_script() {
-    local temp_output="$1"
+    local temp_output="$1" script_version
     shift
-    if script --version 2>/dev/null | grep -q util-linux; then
+    if script_version="$(script --version 2>/dev/null)" && grep -q util-linux <<< "${script_version}"; then
         # util-linux `script -c` exits 0 regardless of the child's exit
         # status unless `-e`/`--return` is passed, and the retry/error-
         # classification ladder in run_with_retry keys off `exit_code` --
@@ -2499,8 +2571,7 @@ _run_via_script() {
 
 # Main retry loop with exponential backoff
 run_with_retry() {
-    local attempt=1
-    local exit_code=0
+    local attempt=1 exit_code=0
     local output=""
     # Account-rotation bookkeeping (#3738). Rotations do NOT consume a
     # MAX_RETRIES attempt; this independent cap is a loop guard for the
@@ -2539,6 +2610,11 @@ run_with_retry() {
         fi
 
         log_info "Attempt ${attempt}/${MAX_RETRIES}: Starting Claude CLI"
+        # #10830: spawn-claude.sh pins `--session-id` (LOOM_CLAUDE_SESSION_ID), and
+        # Claude refuses a second launch with an id whose transcript exists
+        # ("Session ID ... is already in use"). Once it does, every retry resumes
+        # the same session instead, which also keeps the id the daemon recorded.
+        compgen -G "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/*/${LOOM_CLAUDE_SESSION_ID:-none}.jsonl" >/dev/null && set -- "${@/#--session-id/--resume}"
         write_retry_state "running" "${attempt}"
 
         # Run Claude CLI, capturing both stdout and stderr
@@ -2574,11 +2650,17 @@ run_with_retry() {
         #    Run claude directly with tee for error detection.
         start_output_monitor "${temp_output}" "${monitor_pid_file}"
         start_startup_monitor "${temp_output}" "${startup_monitor_pid_file}"
-        # Write sentinel marker so _is_low_output_session() in the shepherd can
-        # distinguish wrapper pre-flight output from actual Claude CLI output.
+        # Write sentinel marker so loom-daemon (sweep_registry::crash_signals)
+        # can tell a death in wrapper pre-flight from one after the CLI started.
         # The "# " prefix means it is also filtered as a header line.
         echo "# CLAUDE_CLI_START" >&2
-        echo "# LOOM_CLI_START runtime=claude" >&2
+        if [[ -z "$_reply_id" ]]; then
+            case "${LOOM_CLAUDE_OUTPUT_FORMAT:-}" in
+                text|json|stream-json|unknown)
+                    echo "# LOOM_CLI_START runtime=claude output_format=$LOOM_CLAUDE_OUTPUT_FORMAT" >&2 ;;
+                *) echo "# LOOM_CLI_START runtime=claude" >&2 ;;
+            esac
+        fi
         set +e  # Temporarily disable errexit to capture exit code
         unset CLAUDECODE  # Prevent nested session guard from blocking subprocess
         # Export per-agent config dir if set (for session isolation)
@@ -2589,7 +2671,7 @@ run_with_retry() {
             export TMPDIR
         fi
         # Detect slash command prompt in arguments (e.g., "/loom:judge 2434").
-        # On-demand workers spawned by the shepherd receive a slash command
+        # Workers spawned by `loom-daemon` receive a slash command
         # as a positional prompt argument.  This flag is used for log-capture
         # heuristics (fallback append when pipe-pane misses output).
         # Note: we do NOT switch to --print mode for slash commands because
@@ -2627,7 +2709,10 @@ run_with_retry() {
         _FLUSH_PRE_LOG_LINES="${_pre_log_lines}"
         trap _flush_output_on_signal SIGHUP SIGTERM
 
-        if [ -t 0 ]; then
+        if [[ -n "$_reply_id" ]]; then
+            "$_capture_bin" session-exec capture-claude --id "$_reply_id" --monitor "$temp_output" -- "$@"
+            exit_code=$?
+        elif [ -t 0 ]; then
             # No prompt, TTY available - use script to preserve interactive mode
             _run_via_script "${temp_output}" claude "$@"
             exit_code=$?
@@ -2700,6 +2785,27 @@ run_with_retry() {
         fi
 
         log_warn "Claude CLI exited with code ${exit_code}"
+
+        # A persistent seat owns one login. Let the dispatcher classify the
+        # original failure and choose the next seat; its pool is host-only.
+        # The host still must record the failure (bad-account mark) so its
+        # next selection skips this account; a session-limit is capacity, not
+        # account health, so it is not marked.
+        if [[ -n "${LOOM_CLAUDE_HOST_SELECTS_ACCOUNT:-}" ]]; then
+            local _host_kind="" _host_phrase=""
+            if is_account_session_limit "${output}" "${exit_code}"; then
+                _host_kind=session-limit
+            elif is_account_exhaustion "${output}" "${exit_code}"; then
+                _host_kind=exhausted _host_phrase="$(_exhaustion_phrase "${output}")"
+            elif is_account_auth_dead "${output}" "${exit_code}"; then
+                _host_kind=auth-dead _host_phrase="$(_auth_dead_phrase "${output}")"
+            fi
+            if [[ -n "${_host_kind}" ]]; then
+                record_host_account_failure "${_host_kind}" "${_host_phrase}"
+                clear_retry_state
+                return "${exit_code}"
+            fi
+        fi
 
         # Concurrent-session-limit fault (#3947) → the active account is healthy
         # but cannot start another simultaneous session. Re-select a DIFFERENT
@@ -2792,7 +2898,7 @@ run_with_retry() {
             log_error "Re-authenticate the affected account(s), then run 'loom-daemon tokens unblock <name>'."
             echo "# ACCOUNT_POOL_EXHAUSTED" >&2
             clear_retry_state
-            return 1
+            return 78  # EX_CONFIG: no alternate account (#10294)
         fi
 
         # Check if this is a transient error worth retrying
@@ -2881,8 +2987,8 @@ run_preflight_checks() {
             log_warn "Authentication pre-flight check failed (non-fatal in --dangerously-skip-permissions mode)"
         else
             log_error "Authentication pre-flight check failed"
-            # Write sentinel so the shepherd can distinguish auth failures from
-            # generic low-output sessions and avoid futile retries.  See issue #2508.
+            # Write sentinel so loom-daemon's role_runner can classify this as an
+            # auth pre-flight failure and avoid futile retries.  See issue #2508.
             echo "# AUTH_PREFLIGHT_FAILED" >&2
             return 1
         fi
@@ -2891,8 +2997,8 @@ run_preflight_checks() {
     log_info "Running MCP server pre-flight check..."
     if ! check_mcp_server; then
         log_error "MCP server pre-flight check failed"
-        # Write sentinel so the shepherd can distinguish MCP pre-flight failures
-        # from generic low-output sessions.  Mirrors AUTH_PREFLIGHT_FAILED.
+        # Write sentinel so loom-daemon's role_runner and sweep_registry classify
+        # this as an MCP pre-flight failure.  Mirrors AUTH_PREFLIGHT_FAILED.
         # See issue #2706.
         echo "# MCP_PREFLIGHT_FAILED" >&2
         return 1
@@ -2940,6 +3046,12 @@ export_headless_session_marker() {
         case "$arg" in
             -p | --print | --print=*)
                 export LOOM_HEADLESS_SESSION=1
+                # Default headless print-mode sessions to 5m prompt-cache TTL
+                # (1.25x vs 2.0x 1h; issue #17085), preserving explicit caller
+                # overrides. Mirrors spawn-claude.sh for direct wrapper launches.
+                : "${CLAUDE_CODE_PROMPT_CACHE_TTL:=5m}"
+                : "${CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL:=5m}"
+                export CLAUDE_CODE_PROMPT_CACHE_TTL CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL
                 log_info "Session mode: headless print mode -- LOOM_HEADLESS_SESSION=1 (#6645)"
                 return 0
                 ;;

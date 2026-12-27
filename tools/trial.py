@@ -48,12 +48,17 @@ execution did not complete.
 
 What that does NOT prove: `receipt_sha256` is an unkeyed self-hash, so it
 detects accidental edits, not a forger. A forger who also edits a child's
-recorded exit status or interpreter spec, or deletes a child's entry together
-with its directory, is caught only by re-running the trial or comparing its
-children to docs/trials.json at the recorded registry hash.
+recorded exit status is caught only by re-running the trial. Since #283 the
+child LIST is bound too: check-receipt compares the children, controls, roles,
+checkers and interpreter specs with the mode definition in the registry whose
+sha256 the receipt recorded (found by hash: file, then git history), so
+deleting a child with its directory is rejected as a `population` problem;
+when that registry cannot be retrieved the result is `UNVERIFIABLE`, never
+VALID. The registry hash is the receipt's own claim: a forger who also supplies
+a registry file with a matching hash is a re-run / provenance matter.
 
-Exit: 0 PASS, 1 FAIL, 2 NO VERDICT (the repository's verifier convention; the
-receipt, not this number, is the record).
+Exit: 0 PASS, 1 FAIL, 2 NO VERDICT (including usage and registry errors).
+For an executed trial, the receipt records the verdict and its evidence.
 """
 from __future__ import annotations
 
@@ -66,10 +71,12 @@ import os
 import pathlib
 import shlex
 import signal
+import subprocess
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import capture_commands                                        # noqa: E402
 import provenance                                              # noqa: E402
 import run_all                                                 # noqa: E402
 import trial_env                                               # noqa: E402
@@ -82,8 +89,8 @@ OUT_BASE = ROOT / "build" / "trials"
 # re-derived from evidence rather than read back from the receipt. /1 receipts
 # cannot be re-derived and are refused.
 RECEIPT_SCHEMA = "trial-receipt/2"
-# The keys of a child's spec that its interpreter reads; recorded in the receipt.
-INTERPRETER_KEYS = ("interpret", "token_prefix", "fixtures", "rtl_reuse")
+# Interpreter-specific fields in the receipt. The child ID is recorded separately.
+INTERPRETER_KEYS = ("interpret", "token_prefix", "fixtures", "rtl_reuse", "image_id")
 REUSE_FLAG = "--reuse-rtl-if-identical"
 
 
@@ -99,10 +106,8 @@ def rtl_reuse_report(spec: dict, rtl: dict, names) -> tuple:
     for name in names:
         rr = (rtl or {}).get(name)
         if rr is None:
-            # absent: the rolling interpreter gaps a missing fixture ("no RTL
-            # replay recorded for ..."); the live-MIDI one passes only the
-            # replays the record holds, and live_midi_record gaps a missing
-            # fixture the same way
+            # absent: _interpret_rtl_replays gaps a missing fixture ("no RTL
+            # replay recorded for ...") in both readers, so nothing to report here
             continue
         r = rr.get("rtl_run")
         if not isinstance(r, dict) or not isinstance(r.get("reused"), bool):
@@ -135,16 +140,41 @@ def _walk_keys(obj, where=""):
             yield from _walk_keys(v, f"{where}[{i}]")
 
 
+def _valid_replay_fixtures(fixtures) -> bool:
+    return (isinstance(fixtures, list)
+            and bool(fixtures)
+            and all(isinstance(fx, str) and bool(fx.strip()) for fx in fixtures))
+
+
+def _live_midi_fixture_problem(tid, mode_name, mode) -> str | None:
+    if (tid, mode_name) != ("T-LIVE-MIDI", "rtl"):
+        return None
+    sessions = [c for c in mode.get("required", []) if c.get("id") == "session-rtl"]
+    if not sessions:
+        return f"{tid}/{mode_name}: missing required child 'session-rtl' for RTL replay coverage"
+    if any(not _valid_replay_fixtures(c.get("fixtures")) for c in sessions):
+        return (f"{tid}/{mode_name}/session-rtl: must declare non-empty 'fixtures' "
+                "for RTL replay coverage")
+    return None
+
+
 def load_registry(path: pathlib.Path = REGISTRY, dag_path: pathlib.Path = DAG) -> dict:
     """Parse and check the registry against docs/dag.json. Structural errors are
     raised: a malformed registry is a defect in the repository, not a verdict."""
-    reg = json.loads(pathlib.Path(path).read_text())
+    try:
+        reg = json.loads(pathlib.Path(path).read_text())
+    except json.JSONDecodeError as exc:
+        raise RegistryError(f"{path}: invalid JSON: {exc}") from exc
+    try:
+        trials = reg["trials"]
+    except KeyError as exc:
+        raise RegistryError(f"{path}: missing 'trials' key") from exc
     dag = json.loads(pathlib.Path(dag_path).read_text())["nodes"]
-    for where, key in _walk_keys(reg.get("trials", {})):
+    for where, key in _walk_keys(trials):
         if key in FORBIDDEN_KEYS:
             raise RegistryError(f"{path}: {where} -- trials.json references checkers and DAG "
                                 f"nodes; it must not carry {key!r}")
-    for tid, t in reg["trials"].items():
+    for tid, t in trials.items():
         for key in ("question", "criterion_version", "scope", "dag_nodes", "modes"):
             if key not in t:
                 raise RegistryError(f"{tid}: missing {key!r}")
@@ -161,15 +191,27 @@ def load_registry(path: pathlib.Path = REGISTRY, dag_path: pathlib.Path = DAG) -
                     if c["interpret"] not in INTERPRETERS:
                         raise RegistryError(f"{tid}/{mname}/{c['id']}: unknown interpreter "
                                             f"{c['interpret']!r}")
+                    if (role == "required" and c["interpret"] == "rolling_record"
+                            and not _valid_replay_fixtures(c.get("fixtures"))):
+                        raise RegistryError(
+                            f"{tid}/{mname}/{c['id']}: required rolling_record child must declare "
+                            f"non-empty 'fixtures' for RTL replay coverage")
                     if c["id"] in ids:
                         raise RegistryError(f"{tid}/{mname}: duplicate child id {c['id']!r}")
                     ids.add(c["id"])
             if not mode.get("required"):
                 raise RegistryError(f"{tid}/{mname}: no required children -- nothing to answer")
+            if problem := _live_midi_fixture_problem(tid, mname, mode):
+                raise RegistryError(problem)
     return reg
 
 
 # ---- interpreters: each reads ONE checker's own evidence --------------------
+def _format_reasons(reasons):
+    """Checker diagnostics can contain structured JSON. Convert only for display."""
+    return "; ".join(map(str, reasons))
+
+
 def _result(verdict, reasons, *, expected=None, observed=None, metrics=None, caught=None):
     r = {"verdict": verdict, "reasons": list(reasons),
          "coverage": {"expected": expected, "observed": observed},
@@ -186,6 +228,13 @@ def _load_json(path: pathlib.Path):
         return None, f"the checker wrote no record ({path.name})"
     except (OSError, ValueError) as exc:
         return None, f"the checker's record {path.name} is unreadable: {exc}"
+
+
+def _pos_int(v) -> bool:
+    """A count that can be complete: an int > 0. `isinstance(True, int)` holds and
+    `True == 1`, and -5 is truthy, so a bare int test or a bare truthiness test
+    admits both (#2206)."""
+    return isinstance(v, int) and not isinstance(v, bool) and v > 0
 
 
 def interpret_deadline_record(spec, run, out, role):
@@ -211,19 +260,19 @@ def interpret_deadline_record(spec, run, out, role):
         return _result(NO_VERDICT, [f"record status {status!r} is not PASS/FAIL/REFUSED"],
                        metrics=metrics, **cov)
     if status == "REFUSED":
-        return _result(NO_VERDICT, ["checker REFUSED: " + "; ".join(rec.get("reasons") or [])],
+        return _result(NO_VERDICT, ["checker REFUSED: " + _format_reasons(rec.get("reasons") or [])],
                        metrics=metrics, **cov, caught=False if role == "control" else None)
     gaps = []
-    if not required:
+    if not _pos_int(required):
         gaps.append(f"no I2S period was required ({required!r}): nothing was compared")
-    elif periods != required:
+    elif not _pos_int(periods) or periods != required:
         gaps.append(f"I2S coverage {periods} of {required} required periods")
-    if required and (facts.get("periods_decoded") or 0) < required:
+    if _pos_int(required) and (facts.get("periods_decoded") or 0) < required:
         gaps.append(f"only {facts.get('periods_decoded')} I2S periods decoded of {required}")
     if not sched.get("frames"):
         gaps.append("the schedule trace holds no frames")
     if rec.get("evidence_problems"):
-        gaps.append("evidence problems: " + "; ".join(rec["evidence_problems"][:3]))
+        gaps.append("evidence problems: " + _format_reasons(rec["evidence_problems"][:3]))
     if gaps:
         return _result(NO_VERDICT, ["coverage incomplete -- " + g for g in gaps],
                        metrics=metrics, **cov, caught=False if role == "control" else None)
@@ -276,6 +325,72 @@ def interpret_bound_text(spec, run, out, role):
     return _result(verdict, detail, metrics={"tokens": tokens}, **cov)
 
 
+# fpga/verify_uart_bridge.py analyze(): `clean` requires each of these to be zero.
+# Restated because tools/trial.py stays stdlib + tools/-only (no fpga/ import).
+_RTL_BAD_KEYS = ("writes_bad", "frame_pred_bad", "frame_no_pred", "x_bad", "wire_mismatch",
+                 "swap", "width", "core_bad", "collisions", "busy_at_tick", "overrun",
+                 "overflow", "frames_no_sample", "ack_missing", "status_bad")
+_RTL_REPLAY_METRICS = ("periods", "periods_required", "writes_sent", "writes_seen",
+                       "worst_strobe_cycle") + _RTL_BAD_KEYS
+
+
+def _interpret_rtl_replays(rtl, fixtures, metrics, gaps, missed, fails, *, require_due_control):
+    """The one consumer of the `replay_and_analyze` records
+    (fpga/verify_rolling_playback.py) that verify_rolling_playback.py and
+    verify_live_midi.py both write under `rtl`. Each named replay must have
+    compared exactly the periods the stimulus requires, sent and seen the same
+    positive number of writes, and reported no error counter; a replay that
+    says FAIL itself is a fail, one that says anything but PASS or FAIL is a
+    gap. Appends to `gaps` (NO VERDICT), `missed` (a control the replay did not
+    catch) and `fails`, and records `metrics[fixture]`, which trial.compare
+    diffs across runs. Returns ({fixture: periods compared}, {fixture: periods
+    required}) for the coverage block. `require_due_control`: the rolling
+    producer runs a due+1 control per replay (`rr["control"]`); live MIDI runs
+    separate `control-*` replays instead. An absent error counter is not an
+    error: analyze() sets all fifteen before its only clean return, and its
+    early returns are never clean, so such a replay says FAIL or NO VERDICT."""
+    periods, required = {}, {}
+    for fx in fixtures:
+        rr = (rtl or {}).get(fx)
+        if rr is None:
+            gaps.append(f"no RTL replay recorded for {fx}")
+            continue
+        comp = rr.get("comparison") or {}
+        periods[fx], required[fx] = comp.get("periods"), comp.get("periods_required")
+        # #300 review: the required count is derived from the stimulus by the
+        # comparison itself; anything but exactly that many is incomplete
+        if not _pos_int(comp.get("periods_required")):
+            gaps.append(f"RTL replay {fx} states no stimulus-derived required period count")
+        elif comp.get("periods") != comp["periods_required"]:
+            gaps.append(f"RTL replay {fx} I2S coverage {comp.get('periods')} of "
+                        f"{comp['periods_required']} required periods")
+        if comp.get("i2s_incomplete"):
+            gaps.append(f"RTL replay {fx} I2S coverage marked incomplete")
+        if not (rr.get("truncation_control") or {}).get("caught"):
+            missed.append(f"RTL truncation control for {fx} not caught")
+        metrics[fx] = {k: comp.get(k) for k in _RTL_REPLAY_METRICS}
+        state = rr.get("state")
+        if state not in (PASS, FAIL):
+            gaps.append(f"RTL replay {fx} {state}: {rr.get('reason')}")
+            continue
+        if not _pos_int(comp.get("periods")):
+            gaps.append(f"RTL replay {fx} compared {comp.get('periods')!r} I2S periods")
+            continue
+        if not _pos_int(comp.get("writes_sent")):
+            gaps.append(f"RTL replay {fx} sent no writes")
+            continue
+        bad = {k: comp[k] for k in _RTL_BAD_KEYS if comp.get(k)}
+        if comp.get("writes_seen") != comp.get("writes_sent"):
+            bad["writes_seen/sent"] = f"{comp.get('writes_seen')}/{comp.get('writes_sent')}"
+        if bad:
+            fails.append(f"RTL replay {fx}: {bad}")
+        elif state == FAIL:
+            fails.append(f"RTL replay {fx}: {rr.get('detail')}")
+        if require_due_control and not (rr.get("control") or {}).get("caught"):
+            missed.append(f"RTL control due+1 for {fx} not caught")
+    return periods, required
+
+
 def interpret_rolling_record(spec, run, out, role):
     """fpga/verify_rolling_playback.py writes <outdir>/verification.json. Its own
     `state` folds a missed CONTROL into FAIL; this separates a failing candidate
@@ -311,53 +426,23 @@ def interpret_rolling_record(spec, run, out, role):
     for name, c in (rec.get("controls") or {}).items():
         if not c.get("caught"):
             missed.append(f"host control {name} not caught")
+    fixtures = spec.get("fixtures")
+    has_fixtures = _valid_replay_fixtures(fixtures)
+    fixture_list = fixtures if has_fixtures else []
     metrics = {}
-    periods, required_p = {}, {}
-    for fx in spec.get("fixtures", []):
-        rr = (rec.get("rtl") or {}).get(fx)
-        if rr is None:
-            gaps.append(f"no RTL replay recorded for {fx}")
-            continue
-        comp = rr.get("comparison") or {}
-        periods[fx] = comp.get("periods")
-        required_p[fx] = comp.get("periods_required")
-        # #300 review: the required count is derived from the stimulus by the
-        # comparison itself; anything but exactly that many is incomplete
-        if not isinstance(comp.get("periods_required"), int) or not comp["periods_required"]:
-            gaps.append(f"RTL replay {fx} states no stimulus-derived required period count")
-        elif comp.get("periods") != comp["periods_required"]:
-            gaps.append(f"RTL replay {fx} I2S coverage {comp.get('periods')} of "
-                        f"{comp['periods_required']} required periods")
-        if not (rr.get("truncation_control") or {}).get("caught"):
-            missed.append(f"RTL truncation control for {fx} not caught")
-        metrics[fx] = {k: comp.get(k) for k in ("periods", "periods_required", "writes_sent", "writes_seen",
-                                                "frame_pred_bad", "wire_mismatch", "overrun",
-                                                "worst_strobe_cycle")}
-        if rr.get("state") == "REFUSED":
-            gaps.append(f"RTL replay {fx} REFUSED: {rr.get('reason')}")
-            continue
-        if not comp.get("periods"):
-            gaps.append(f"RTL replay {fx} compared {comp.get('periods')!r} I2S periods")
-            continue
-        if not comp.get("writes_sent"):
-            gaps.append(f"RTL replay {fx} sent no writes")
-            continue
-        bad = {k: comp.get(k) for k in ("wire_mismatch", "frame_pred_bad", "writes_bad")
-               if comp.get(k)}
-        if comp.get("writes_seen") != comp.get("writes_sent"):
-            bad["writes_seen/sent"] = f"{comp.get('writes_seen')}/{comp.get('writes_sent')}"
-        if bad:
-            fails.append(f"RTL replay {fx}: {bad}")
-        if not (rr.get("control") or {}).get("caught"):
-            missed.append(f"RTL control due+1 for {fx} not caught")
-    reuse, rgaps = rtl_reuse_report(spec, rec.get("rtl"), spec.get("fixtures", []))
+    periods, required_p = _interpret_rtl_replays(rec.get("rtl"), fixture_list, metrics,
+                                                 gaps, missed, fails, require_due_control=True)
+    reuse, rgaps = rtl_reuse_report(spec, rec.get("rtl"), fixture_list)
     gaps += rgaps
     if reuse:
         metrics["rtl_reuse"] = reuse
-    cov = dict(expected={"rtl_fixtures": spec.get("fixtures", []), "i2s_periods": required_p},
+    cov = dict(expected={"rtl_fixtures": fixtures if isinstance(fixtures, list) else [],
+                         "i2s_periods": required_p},
                observed={"i2s_periods": periods, "clean_host_cases": len(clean)})
     if fails and not gaps:
         return _result(FAIL, fails + missed, metrics=metrics, **cov)
+    if not has_fixtures:
+        gaps.append("no RTL replay fixtures declared: zero RTL replays required")
     if gaps or missed:
         return _result(NO_VERDICT, gaps + missed + fails, metrics=metrics, **cov)
     if state != "PASS":
@@ -412,7 +497,7 @@ def interpret_held_note_record(spec, run, out, role):
     cov = dict(expected={"i2s_periods": req}, observed={"i2s_periods": rec.get("periods"),
                                                         "decoded_i2s_samples": samples})
     metrics.update(periods=rec.get("periods"), periods_required=req)
-    if not isinstance(req, int) or not req or rec.get("periods") != req:
+    if not _pos_int(req) or not _pos_int(rec.get("periods")) or rec.get("periods") != req:
         return _result(NO_VERDICT, [f"I2S coverage {rec.get('periods')} of {req!r} required "
                                     "periods: incomplete evidence"], metrics=metrics,
                        caught=nv_caught, **cov)
@@ -422,7 +507,7 @@ def interpret_held_note_record(spec, run, out, role):
                        metrics=metrics, caught=nv_caught, **cov)
     reasons = []
     if rec.get("init_problems"):
-        reasons.append("init bytes are not the frozen target: " + "; ".join(rec["init_problems"]))
+        reasons.append("init bytes are not the frozen target: " + _format_reasons(rec["init_problems"]))
     if rec["replay_status"] == 1:
         reasons.append("the UART replay is not bit-exact against the model")
     if peak < floor:
@@ -462,6 +547,14 @@ def interpret_live_midi_record(spec, run, out, role):
                        [f"{c.get('control')}: must move {c.get('must_move')}; "
                         f"{'caught' if caught else 'NOT caught'} (exit {run['rc']})"],
                        metrics={"matrix": matrix}, caught=caught)
+    child_id = spec.get("id")
+    if child_id not in ("session-sim", "session-rtl"):
+        # _children names controls run as required children "candidate:<control>".
+        prefix, _, control = str(child_id).partition(":")
+        if prefix != "candidate" or not control.strip():
+            return _result(NO_VERDICT, [f"missing or unknown live MIDI session ID: {child_id!r}"])
+    if child_id == "session-rtl" and not _valid_replay_fixtures(spec.get("fixtures")):
+        return _result(NO_VERDICT, ["session-rtl must declare non-empty RTL replay fixtures"])
     verdict = rec.get("verdict")
     if run["rc"] != {"PASS": 0, "FAIL": 1}.get(verdict, 2):
         return _result(NO_VERDICT, [f"exit status {run['rc']} disagrees with the record's "
@@ -488,26 +581,9 @@ def interpret_live_midi_record(spec, run, out, role):
         missed.append("the record holds no controls")
     metrics = {"latency_sustained": {k: lat.get(k) for k in ("n", "p50_ms", "p95_ms",
                                                             "p99_ms", "max_ms")}}
-    periods, required_p = {}, {}
-    for sc in spec.get("fixtures", []):
-        rr = (rec.get("rtl") or {}).get(sc)
-        if rr is None:
-            gaps.append(f"no RTL replay recorded for {sc}")
-            continue
-        comp = rr.get("comparison") or {}
-        periods[sc] = comp.get("periods")
-        required_p[sc] = comp.get("periods_required")
-        if comp.get("periods") and comp.get("periods") != comp.get("periods_required"):
-            gaps.append(f"RTL replay {sc} I2S coverage {comp.get('periods')} of "
-                        f"{comp.get('periods_required')!r} required periods")
-        if not (rr.get("truncation_control") or {}).get("caught"):
-            missed.append(f"RTL truncation control for {sc} not caught")
-        if not comp.get("periods"):
-            gaps.append(f"RTL replay {sc} compared {comp.get('periods')!r} I2S periods")
-        elif rr.get("state") == "FAIL":
-            fails.append(f"RTL replay {sc}: {rr.get('detail')}")
-        elif rr.get("state") != "PASS":
-            gaps.append(f"RTL replay {sc}: {rr.get('state')} {rr.get('reason')}")
+    periods, required_p = _interpret_rtl_replays(rec.get("rtl"), spec.get("fixtures", []),
+                                                 metrics, gaps, missed, fails,
+                                                 require_due_control=False)
     for name, rr in (rec.get("rtl") or {}).items():
         if name.startswith("control-") and not rr.get("caught_by_i2s"):
             missed.append(f"RTL {name} not caught by the I2S comparison")
@@ -525,25 +601,54 @@ def interpret_live_midi_record(spec, run, out, role):
     return _result(PASS, [], metrics=metrics, **cov)
 
 
+def _physical_fixture_problem(fixtures) -> str | None:
+    """Required physical capture children must declare all five diagnostic
+    commands (order-independent) before a PASS can be granted (#1540)."""
+    if not isinstance(fixtures, list):
+        return (
+            "fixture declaration missing: required diagnostic commands "
+            + ", ".join(capture_commands.REQUIRED_COMMANDS)
+        )
+    declared = {c for c in fixtures if isinstance(c, str)}
+    missing = [c for c in capture_commands.REQUIRED_COMMANDS if c not in declared]
+    if missing:
+        return (
+            "fixture declaration incomplete: missing required diagnostic commands "
+            + ", ".join(missing)
+        )
+    return None
+
+
 def interpret_physical_capture_record(spec, run, out, role):
     """tools/r0_capture.py analyse writes <out>/analysis.json: verdict PASS /
     FAIL / REFUSED, exit 0 / 1 / 2. REFUSED is NO VERDICT -- including the
     operator-blocked state when no capture session exists, which is a
     workflow state and never a result (docs/trials.md rule 4). A PASS also
-    needs the declared diagnostic set on disk: each required command has a
-    take, and some command was taken twice."""
+    needs the declared diagnostic set on disk: a required child must declare
+    all five diagnostic commands, each declared command has a take, and some
+    sounding playback command from the selected image's release was taken twice."""
     rec, err = _load_json(out / "analysis.json")
     nv_caught = False if role == "control" else None
     if rec is None:
         return _result(NO_VERDICT, [err], caught=nv_caught)
     verdict = rec.get("verdict")
     takes = rec.get("takes") or []
+    want_img = spec.get("image_id")
+    if want_img and rec.get("image_id") != want_img:
+        # a record of the OTHER image (or of none) answers a different
+        # question: never this mode's PASS, FAIL or anything else (#324)
+        return _result(NO_VERDICT, [f"the record is for image {rec.get('image_id')!r}, this mode "
+                                    f"asks about {want_img!r}"], caught=nv_caught,
+                       metrics={"image_id": rec.get("image_id")})
     have = {}
     for t in takes:
-        have[t.get("command_id")] = have.get(t.get("command_id"), 0) + 1
-    need = list(spec.get("fixtures", []))
+        cid = t.get("command_id")
+        if isinstance(cid, str) and cid:
+            have[cid] = have.get(cid, 0) + 1
+    raw_fixtures = spec.get("fixtures")
+    need = list(raw_fixtures) if isinstance(raw_fixtures, list) else []
     cov = dict(expected={"commands": need, "repeat_take": True},
-               observed={"commands": sorted(k for k in have if k), "takes": len(takes)})
+               observed={"commands": sorted(have), "takes": len(takes)})
     metrics = {"properties": rec.get("properties"), "calibration": rec.get("calibration"),
                "noise_floor_dbfs": rec.get("noise_floor_dbfs"),
                "identity": rec.get("identity"), "operator_blocked": bool(rec.get("operator_blocked"))}
@@ -558,13 +663,28 @@ def interpret_physical_capture_record(spec, run, out, role):
     if verdict == "REFUSED":
         return _result(NO_VERDICT, list(rec.get("reasons") or ["REFUSED"]), metrics=metrics,
                        caught=nv_caught, **cov)
-    gaps = [f"no take of {c}" for c in need if not have.get(c)]
-    if not any(v >= 2 for k, v in have.items() if k != "silence"):
-        gaps.append("no repeat take")
-    if verdict == "PASS" and gaps:
+    if verdict == "FAIL":
+        return _result(FAIL, list(rec.get("reasons") or []), metrics=metrics, caught=nv_caught, **cov)
+    if role == "required":
+        if decl_problem := _physical_fixture_problem(raw_fixtures):
+            return _result(NO_VERDICT, [decl_problem], metrics=metrics, caught=nv_caught, **cov)
+    # Before the image field was introduced, physical captures were R0.
+    image_id = rec.get("image_id", "r0")
+    if not isinstance(image_id, str) or image_id not in capture_commands.MANIFESTS:
+        return _result(NO_VERDICT, [f"no release manifest for image {image_id!r}"],
+                       metrics=metrics, caught=nv_caught, **cov)
+    try:
+        manifest = capture_commands.load_manifest(capture_commands.MANIFESTS[image_id],
+                                                  expected_image=image_id)
+    except ValueError as exc:
+        return _result(NO_VERDICT, [str(exc)], metrics=metrics, caught=nv_caught, **cov)
+    gaps = [f"no take of {c}" for c in need if not isinstance(c, str) or not have.get(c)]
+    if not any(have.get(c, 0) >= 2 for c in manifest["commands"] if c != "silence"):
+        gaps.append(f"no repeat take of a released sounding command for {image_id}")
+    if gaps:
         return _result(NO_VERDICT, ["coverage incomplete -- " + g for g in gaps],
                        metrics=metrics, caught=nv_caught, **cov)
-    return _result(PASS if verdict == "PASS" else FAIL, list(rec.get("reasons") or []),
+    return _result(PASS, list(rec.get("reasons") or []),
                    metrics=metrics, caught=nv_caught, **cov)
 
 
@@ -597,6 +717,34 @@ def interpret_capture_controls_record(spec, run, out, role):
     return _result(FAIL if caught else NO_VERDICT, reasons, metrics=metrics, caught=caught, **cov)
 
 
+def interpret_cross_image_record(spec, run, out, role):
+    """tools/r0_capture.py cross-image-controls writes <out>/cross-image.json:
+    material of the OTHER image presented to this image's capture procedure,
+    each case REFUSED for its declared cause (labels alone do not pass). Caught
+    only with every case that ran as declared, at least one refusal case, the
+    record naming this mode's image, and exit 0. What could not run is carried
+    in the metrics (`not_run`), never counted as caught."""
+    rec, err = _load_json(out / "cross-image.json")
+    if rec is None:
+        return _result(NO_VERDICT, [err], caught=False if role == "control" else None)
+    cases = rec.get("cases") or {}
+    metrics = {"image": rec.get("image"), "not_run": rec.get("not_run"),
+               "cases": {k: v.get("outcome") for k, v in cases.items()}}
+    cov = dict(expected={"image": spec.get("image_id"), "cases": ">0 refusals"},
+               observed={"image": rec.get("image"), "cases": len(cases)})
+    caught = (bool(rec.get("all_caught")) and run["rc"] == 0 and bool(cases)
+              and rec.get("image") == spec.get("image_id")
+              and any(c.get("expect") == "REFUSED" for c in cases.values()))
+    missed = [f"{k}: {v.get('outcome')}" for k, v in cases.items() if not v.get("caught")]
+    reasons = ([f"every cross-image case REFUSED for its declared cause "
+                f"({len(cases)} ran; not run: {sorted(rec.get('not_run') or {})})"] if caught else
+               [f"NOT caught (exit {run['rc']}, image {rec.get('image')!r})"] + missed)
+    if role != "control":
+        return _result(NO_VERDICT, ["a controls record is not a product verdict"] + reasons,
+                       metrics=metrics, **cov)
+    return _result(FAIL if caught else NO_VERDICT, reasons, metrics=metrics, caught=caught, **cov)
+
+
 INTERPRETERS = {
     "live_midi_record": interpret_live_midi_record,
     "deadline_record": interpret_deadline_record,
@@ -605,6 +753,7 @@ INTERPRETERS = {
     "held_note_record": interpret_held_note_record,
     "physical_capture_record": interpret_physical_capture_record,
     "capture_controls_record": interpret_capture_controls_record,
+    "cross_image_record": interpret_cross_image_record,
 }
 
 
@@ -636,13 +785,18 @@ def judge_child(spec: dict, run: dict, out: pathlib.Path, role: str, *,
 
 
 def composite(required: list[dict], controls: list[dict]) -> tuple[str, list[str]]:
-    """docs/trials.md rule 4."""
+    """docs/trials.md rule 4. Rule 0 (#283): a population that is empty answered
+    nothing -- all([]) is True, so without this guard deleting every required
+    child turns a failed product question into a PASS."""
+    if not required:
+        return NO_VERDICT, ["no required child answered the product question: an empty "
+                            "required population is not a PASS (#283)"]
     fails = [c for c in required if c["verdict"] == FAIL]
     if fails:
-        return FAIL, [f"{c['id']}: FAIL -- " + "; ".join(c["reasons"][:3]) for c in fails]
+        return FAIL, [f"{c['id']}: FAIL -- " + _format_reasons(c["reasons"][:3]) for c in fails]
     open_ = [c for c in required if c["verdict"] != PASS]
     if open_:
-        return NO_VERDICT, [f"{c['id']}: {c['verdict']} -- " + "; ".join(c["reasons"][:3])
+        return NO_VERDICT, [f"{c['id']}: {c['verdict']} -- " + _format_reasons(c["reasons"][:3])
                             for c in open_]
     if not controls:
         return NO_VERDICT, ["no control declared: the apparatus was not shown able to fail "
@@ -650,7 +804,7 @@ def composite(required: list[dict], controls: list[dict]) -> tuple[str, list[str
     missed = [c for c in controls if not c.get("caught")]
     if missed:
         return NO_VERDICT, [f"control {c['id']} not caught -- the apparatus was not shown able "
-                            "to fail: " + "; ".join(c["reasons"][:3]) for c in missed]
+                            "to fail: " + _format_reasons(c["reasons"][:3]) for c in missed]
     return PASS, []
 
 
@@ -955,7 +1109,7 @@ def _rederive(entry: dict, run_dir: pathlib.Path, cancelled: bool) -> tuple[dict
     spec = entry.get("interpreter")
     if not isinstance(spec, dict) or spec.get("interpret") not in INTERPRETERS:
         return None, "no known interpreter recorded, so its verdict cannot be re-derived"
-    spec = dict(spec)
+    spec = dict(spec, id=entry.get("id"))
     if asked_for_reuse(entry):
         spec["rtl_reuse"] = "report"
     ex = entry.get("execution") or {}
@@ -987,7 +1141,112 @@ def rtl_reuse_summary(receipt: dict) -> dict:
             or asked_for_reuse(c)}
 
 
-def check_receipt(path: pathlib.Path) -> tuple[bool, list[str], dict | None]:
+def _member(c: dict, role: str) -> str:
+    """The identity of one child that affects what it answers and how it is
+    re-derived: id, role, checker, and the interpreter spec."""
+    if "interpreter" in c:                              # a receipt entry: as recorded
+        interp = c["interpreter"]
+    else:                                               # a registry definition
+        interp = {k: c[k] for k in INTERPRETER_KEYS if k in c}
+        if REUSE_FLAG in (c.get("args") or []):
+            interp["rtl_reuse"] = "report"              # run_trial's rule
+    return json.dumps({"id": c.get("id"), "role": role, "checker": c.get("checker"),
+                       "interpreter": interp}, sort_keys=True)
+
+
+def _recorded_registry(rec: dict, root: pathlib.Path) -> tuple[dict | None, str]:
+    """The registry whose sha256 the receipt recorded, found by hash: the file at
+    the recorded path, the working tree's, then any commit in git history.
+    (parsed registry or None, how it was found / why not)."""
+    ident = (rec.get("identities") or {}).get("registry") or {}
+    want = ident.get("sha256")
+    if not isinstance(want, str) or not want:
+        return None, "the receipt records no registry sha256"
+    paths = []
+    if isinstance(ident.get("path"), str):
+        paths.append(pathlib.Path(ident["path"]))
+    paths.append(root / "docs" / "trials.json")
+    for p in paths:
+        try:
+            if p.is_file() and sha256_file(p) == want:
+                return json.loads(p.read_text()), f"file {p}"
+        except (OSError, ValueError):
+            continue
+    try:
+        commits = subprocess.run(
+            ["git", "-C", str(root), "log", "--all", "--format=%H", "--", "docs/trials.json"],
+            capture_output=True, text=True, check=True).stdout.split()
+    except (OSError, subprocess.CalledProcessError):
+        commits = []
+    for c in commits:
+        try:
+            blob = subprocess.run(["git", "-C", str(root), "show", f"{c}:docs/trials.json"],
+                                  capture_output=True, check=True).stdout
+        except (OSError, subprocess.CalledProcessError):
+            continue
+        if hashlib.sha256(blob).hexdigest() == want:
+            try:
+                return json.loads(blob), f"git {c[:12]}"
+            except ValueError:
+                return None, f"git {c[:12]} matches the hash but is not JSON"
+    return None, f"no file or git commit under {root} has sha256 {want[:12]}"
+
+
+def membership_problems(rec: dict, root: pathlib.Path = ROOT) -> list[str]:
+    """#283: the receipt's child list is a claim about what was run. Compare it
+    with the mode definition in the registry the receipt itself is bound to.
+    Problems starting 'UNVERIFIABLE' mean the registry could not be
+    authenticated (not a forgery finding); 'population' means a real difference."""
+    status = (rec.get("execution") or {}).get("status")
+    if status in ("in-progress", "preflight-refused"):
+        if rec.get("children") or rec.get("controls"):
+            return [f"population: execution {status!r} cannot list children"]
+        return []
+    reg, how = _recorded_registry(rec, root)
+    t = rec.get("trial") or {}
+    if reg is None:
+        return [f"UNVERIFIABLE: the child set cannot be checked, the recorded registry "
+                f"is not retrievable ({how})"]
+    try:
+        mode = reg["trials"][t["id"]]["modes"][t["mode"]]
+        cand = t.get("candidate") or "baseline"
+        as_cand = cand.split(":", 1)[1] if cand.startswith("control:") else None
+        req, ctl = _children(mode, as_cand)
+    except (KeyError, TypeError, AttributeError, RegistryError) as exc:
+        return [f"population: the recorded registry has no such mode ({exc!r})"]
+    # A pre-fix receipt and its authenticated registry can agree on zero replays.
+    if problem := _live_midi_fixture_problem(t["id"], t["mode"], mode):
+        return [problem]
+    out = []
+    for label, got, want in (
+            ("required", [_member(c, "required") for c in rec.get("children", [])
+                          if isinstance(c, dict)],
+             [_member(c, "required") for c in req]),
+            ("control", [_member(c, "control") for c in rec.get("controls", [])
+                         if isinstance(c, dict)],
+             [_member(c, "control") for c in ctl])):
+        if sorted(got) == sorted(want):
+            continue
+        g = {json.loads(x)["id"]: x for x in got}
+        w = {json.loads(x)["id"]: x for x in want}
+        for i in sorted(set(w) - set(g)):
+            out.append(f"population: {label} child {i!r} is in the recorded registry ({how}) "
+                       "but not in the receipt")
+        for i in sorted(set(g) - set(w)):
+            out.append(f"population: {label} child {i!r} is in the receipt but not in "
+                       f"the recorded registry ({how})")
+        for i in sorted(set(g) & set(w)):
+            if g[i] != w[i]:
+                out.append(f"population: {label} child {i!r} interpreter/role/checker "
+                           f"differs from the recorded registry ({how})")
+        if not out:
+            out.append(f"population: {label} children differ in multiplicity from the "
+                       f"recorded registry ({how})")
+    return out
+
+
+def check_receipt(path: pathlib.Path, root: pathlib.Path = ROOT
+                  ) -> tuple[bool, list[str], dict | None]:
     """(valid, problems, receipt). Valid means: the receipt is intact, every
     artifact it names is present with its recorded sha256 and nothing else is
     in the run directory, every child's verdict (and control's `caught`) is what
@@ -1008,6 +1267,7 @@ def check_receipt(path: pathlib.Path) -> tuple[bool, list[str], dict | None]:
     if rec.get("verdict") not in VERDICTS:
         problems.append(f"verdict {rec.get('verdict')!r} is not one of {VERDICTS}")
     run_dir = path.parent
+    problems += membership_problems(rec, root)
     listed = {"receipt.json"}
     for c in rec.get("children", []) + rec.get("controls", []):
         for a in c.get("artifacts", []):
@@ -1034,7 +1294,7 @@ def check_receipt(path: pathlib.Path) -> tuple[bool, list[str], dict | None]:
                             "children record")
     for key, want_control in (("children", False), ("controls", True)):
         for c in rec.get(key, []):
-            if (c.get("role") == "control") != want_control:
+            if c.get("role") != ("control" if want_control else "required"):
                 problems.append(f"{c.get('id')}: role {c.get('role')!r} is listed under {key}")
                 continue
             got, why = _rederive(c, run_dir, cancelled=status == "cancelled")
@@ -1042,10 +1302,11 @@ def check_receipt(path: pathlib.Path) -> tuple[bool, list[str], dict | None]:
                 problems.append(f"{c.get('id')}: {why}")
                 continue
             if got["verdict"] != c.get("verdict") or got.get("caught") != c.get("caught"):
+                why_got = _format_reasons(got.get("reasons") or [])
                 problems.append(
                     f"{c.get('id')}: the receipt says verdict {c.get('verdict')} caught "
                     f"{c.get('caught')}, but its evidence re-derives to {got['verdict']} caught "
-                    f"{got.get('caught')}")
+                    f"{got.get('caught')}" + (f" ({why_got})" if why_got else ""))
             # #313: the reuse status the receipt states is the one its evidence shows
             want_reuse = (got.get("metrics") or {}).get("rtl_reuse")
             if want_reuse != (c.get("metrics") or {}).get("rtl_reuse"):
@@ -1080,9 +1341,33 @@ def fingerprint_drift(rec: dict, root: pathlib.Path = ROOT) -> list[str]:
     return drift
 
 
+class ReceiptError(ValueError):
+    """A receipt `compare()` cannot read as given: a structural defect in the
+    receipt, not a verdict on what it records -- `RegistryError`'s shape, for
+    the receipt (#2222). The CLI prints it as REJECTED and exits 2."""
+
+
+def _repeated_ids(rec: dict) -> list[str]:
+    """'population:' problems for every id listed more than once among a
+    receipt's children and controls (#2222). `compare()` reads a child by id,
+    so of two entries carrying one id only the later would be compared and the
+    other never mentioned; each problem names the id and its count."""
+    ids = [c.get("id") for c in rec.get("children", []) + rec.get("controls", [])]
+    return [f"population: child {i!r} is listed {ids.count(i)} times among the receipt's "
+            "children and controls, and compare() reads a child by id: only the later "
+            "would be compared"
+            for i in sorted({i for i in ids if ids.count(i) > 1}, key=str)]
+
+
 def compare(a: dict, b: dict) -> list[str]:
     """Same controlled inputs -> same verdicts and same numbers. Machine, time
-    and elapsed seconds are allowed to differ; nothing else is."""
+    and elapsed seconds are allowed to differ; nothing else is.
+
+    Raises ReceiptError when either receipt lists a child or control id more
+    than once: there is then no one entry to compare against."""
+    repeated = _repeated_ids(a) + _repeated_ids(b)
+    if repeated:
+        raise ReceiptError("; ".join(repeated))
     diffs = []
     for k in ("id", "criterion_version", "mode", "candidate"):
         if a["trial"][k] != b["trial"][k]:
@@ -1147,19 +1432,30 @@ def main(argv=None) -> int:
     k.add_argument("b", type=pathlib.Path)
     a = ap.parse_args(argv)
 
-    if a.cmd == "list":
-        reg = load_registry()
-        for tid, t in reg["trials"].items():
-            print(f"{tid:<16} modes {sorted(t['modes'])}  {t['question']}")
-        return 0
-    if a.cmd == "run":
-        cancel = _Cancel()
-        signal.signal(signal.SIGTERM, cancel.handler)
-        signal.signal(signal.SIGINT, cancel.handler)
-        run_dir, rec = run_trial(a.trial, mode=a.mode, as_candidate=a.as_candidate,
-                                 timeout=a.timeout, out_base=a.out, cancel=cancel, jobs=a.jobs)
-        _print_receipt(run_dir, rec)
-        return {PASS: 0, FAIL: 1}.get(rec["verdict"], 2)
+    try:
+        if a.cmd == "list":
+            reg = load_registry()
+            for tid, t in reg["trials"].items():
+                print(f"{tid:<16} modes {sorted(t['modes'])}  {t['question']}")
+            return 0
+        if a.cmd == "run":
+            cancel = _Cancel()
+            signal.signal(signal.SIGTERM, cancel.handler)
+            signal.signal(signal.SIGINT, cancel.handler)
+            run_dir, rec = run_trial(
+                a.trial,
+                mode=a.mode,
+                as_candidate=a.as_candidate,
+                timeout=a.timeout,
+                out_base=a.out,
+                cancel=cancel,
+                jobs=a.jobs,
+            )
+            _print_receipt(run_dir, rec)
+            return {PASS: 0, FAIL: 1}.get(rec["verdict"], 2)
+    except RegistryError as exc:
+        print(f"REFUSED: {exc}")
+        return 2
     if a.cmd == "check-receipt":
         ok, problems, rec = check_receipt(a.receipt)
         for p in problems:
@@ -1191,7 +1487,13 @@ def main(argv=None) -> int:
         for p in pa + pb:
             print(f"REJECTED: {p}")
         return 2
-    diffs = compare(ra, rb)
+    try:
+        diffs = compare(ra, rb)
+    except ReceiptError as exc:
+        # reached only when the recorded registry itself repeats an id, so
+        # `membership_problems` could not see the repeat in the receipt
+        print(f"REJECTED: {exc}")
+        return 2
     for d in diffs:
         print(f"DIFFER: {d}")
     print("AGREE" if not diffs else f"DISAGREE ({len(diffs)})")

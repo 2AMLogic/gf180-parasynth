@@ -14,6 +14,7 @@ import numpy as np
 from scipy.io import wavfile
 
 import compare_mono_attack_context as producer
+import refusal
 
 
 # audio_measure.py is hash-pinned as analysis basis, but this verifier reaches
@@ -26,13 +27,14 @@ import compare_mono_attack_context as producer
 # test_rms_envelope_dependencies_are_pinned asserts the set stays closed.
 AUDIO_MEASURE = "model/audio_measure.py"
 AUDIO_MEASURE_BASIS = ("rms_envelope", "_as_float", "require_finite", "NonFiniteAudio", "InsufficientEvidence", "nonfinite_report", "SR_DEFAULT")
+DEF_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
 
 def audio_measure_basis(source: str) -> dict:
     """AST dump of each definition in AUDIO_MEASURE_BASIS; absent -> None."""
     found = dict.fromkeys(AUDIO_MEASURE_BASIS)
     for node in ast.parse(source).body:
-        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+        if isinstance(node, DEF_NODES):
             names = [node.name]
         elif isinstance(node, ast.Assign):
             names = [t.id for t in node.targets if isinstance(t, ast.Name)]
@@ -44,8 +46,45 @@ def audio_measure_basis(source: str) -> dict:
     return found
 
 
-class Refused(AssertionError):
+def unpinned_basis_dependencies(source: str) -> dict:
+    """Pinned basis name -> module-level names it reaches outside AUDIO_MEASURE_BASIS.
+
+    A definition outside the set is invisible to the pin, so editing it changes
+    rms_envelope without refusing. An async def binds a name exactly as a def does.
+    """
+    tree = ast.parse(source)
+    defs = {n.name: n for n in tree.body if isinstance(n, DEF_NODES)}
+    module_names = set(defs) | {t.id for n in tree.body if isinstance(n, ast.Assign)
+                                for t in n.targets if isinstance(t, ast.Name)}
+    outside = {}
+    for name in AUDIO_MEASURE_BASIS:
+        if name in defs:
+            used = {n.id for n in ast.walk(defs[name]) if isinstance(n, ast.Name)} & module_names
+            unpinned = used - set(AUDIO_MEASURE_BASIS) - {name}
+            if unpinned:
+                outside[name] = unpinned
+    return outside
+
+
+class Refused(refusal.Refused, AssertionError):
     """The evidence cannot be checked in this state; distinct from a measured mismatch."""
+
+
+ABSENT, MALFORMED = 1, 128
+
+
+def object_status(commit: str, root: Path) -> tuple[int, str]:
+    """`git cat-file -e -- <commit>`: its exit status and git's own stderr line.
+
+    Three answers, not two (#2084). 0, the object is here. ABSENT, a full
+    object name this clone does not hold. MALFORMED, a name git will not
+    resolve. The `^{commit}` peel this replaces exited MALFORMED for the last
+    two alike, so a malformed `source_commit` was reported as rebased away.
+    `--` keeps a leading-dash name an object name: read as an option it is a
+    usage error, a status with no diagnosis.
+    """
+    probe = subprocess.run(["git", "cat-file", "-e", "--", commit], cwd=root, capture_output=True)
+    return probe.returncode, probe.stderr.decode(errors="replace").strip()
 
 
 def require_reachable(commit: str, root: Path) -> None:
@@ -57,14 +96,26 @@ def require_reachable(commit: str, root: Path) -> None:
     commit still holds it as a dangling object, so the check passes there and
     fails in a fresh CI checkout. Reachable-from-HEAD is what a fresh checkout
     of this branch will have.
+
+    Absent and malformed are refused apart (#2084), as git's own status tells
+    them and the peel's did not. Commit-ness is no longer asserted at the
+    existence probe: a tree or a blob is present, and is refused below as
+    present but not an ancestor.
     """
     fix = "regenerate the report with tools/compare_mono_attack_context.py on the rebased branch"
     if not isinstance(commit, str) or not commit:
         raise Refused(f"source_commit is missing from the report; {fix}")
-    exists = subprocess.run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], cwd=root, capture_output=True)
-    if exists.returncode != 0:
+    status, reason = object_status(commit, root)
+    if status == ABSENT:
         raise Refused(f"source_commit {commit} not reachable: no such commit in this checkout "
                       f"(rebased away, or a shallow clone); {fix}")
+    said = reason or "git said nothing"
+    if status == MALFORMED:
+        raise Refused(f"source_commit {commit!r} is not a name git resolves to an object (git cat-file -e "
+                      f"exited {status}: {said}); the record is malformed: check what wrote source_commit")
+    if status != 0:
+        raise Refused(f"source_commit {commit!r}: git cat-file -e exited {status}, which is neither 0 (object "
+                      f"present), 1 (object absent) nor 128 (name unparseable): {said}. Cause not established")
     anc = subprocess.run(["git", "merge-base", "--is-ancestor", commit, "HEAD"], cwd=root, capture_output=True)
     if anc.returncode != 0:
         raise Refused(f"source_commit {commit} not reachable: it exists here but is not an ancestor of HEAD "

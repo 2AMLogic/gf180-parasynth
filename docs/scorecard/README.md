@@ -73,7 +73,8 @@ claim than `M5A`'s: it covers the filter path, not the pin-to-pin chip.
 both modules, so the claim cannot outlive the RTL it was made about.
 
 **The RTL reading and its `fixed-model` twin come from the same scorer.**
-`run_case.run_filter_case` takes the filter path as an argument, so both engines
+`run_case.run_filter_case` takes the filter path as an argument, and the record's
+engine label is that path's own `engine` (there is no separate label argument, #1492), so both engines
 meet the same estimators, the same frozen Surge clips and the same tolerance
 policy; a second scoring path would have left a difference between engines
 indistinguishable from a difference between scorers. Both readings stay on the
@@ -95,8 +96,7 @@ nonlinear corners.
 
 A ladder loses bass as its resonance rises — `H(0) = 1/(1 + k)` in the
 small-signal model, which `model/test_moog_acceptance.py` now asserts against
-our filter directly.
-<!-- claim: test=model/test_moog_acceptance.py::test_the_ladders_low_frequency_gain_is_one_over_one_plus_k -->
+our filter directly. <!-- claim: test=model/test_moog_acceptance.py::test_the_ladders_low_frequency_gain_is_one_over_one_plus_k -->
 DR 0005's `ogain` gives part of it back (`(1 + 2 res)`), and DR 0006's `k_comp`
 ROM moves the onset. **Both are level policy, and a change to either has two
 effects that must never be added up:**
@@ -250,8 +250,30 @@ tools/run_case.py --inject REF_MISSING  D01A --results build/x --expect 'no verd
 The first moves the reference pitch by 20 %, twice the frequency tolerance: the
 case must come back **fail**. The second points the reference at a file that is
 not there: it must come back **no verdict**, with the reason on the record and
-no `error` key at all. `--inject` refuses to write into `results/` — a
-control's output is not evidence about the instrument.
+no `error` key at all. `--inject` refuses to write into `results/` — and, for
+a filter, drum or ensemble case, into `build/scorecard/`, where the board's
+response curves and rendered WAVs live. A filter control writes its curve
+beside its JSON, and a drum or ensemble control its WAV -- in `model-twin/`
+too when the requested directory already holds an RTL anchor for that case
+(#1412, #1414, #1450). If a drum or ensemble WAV path refers to the
+case's published recording through a symlink or hard link, the control exits
+2 before rendering. A control's output is not evidence about the instrument.
+
+A clean mono run keeps the published WAV path on the board. With an off-board
+`--results`, it writes the WAV beside its model JSON. If the directory already
+holds an integrated-RTL record for that case, both model files go into
+`model-twin/` and the RTL record stays in place. If the selected WAV path
+would overwrite the published WAV, the run exits 2 before measuring (#1422).
+
+The same holds for a clean drum, ensemble or filter run (#1430), in
+`tools/run_case.py` and in `tools/score_f1_rtl.py`: off the board the WAV or
+the curve goes beside its record, and a `--results` whose file *is* the
+published one — `build/scorecard` itself, a symlink to it, a link to the file —
+exits 2 before anything runs, naming the case, the destination and the
+published file. `--no-audio` is asked nothing, because it writes nothing: it
+now covers the mono cases too, whose record then says the model WAV was not
+written. That is what keeps an `--expect` control's clean baseline — measured
+without audio — from writing the published M5 WAV.
 
 Three more cover the frozen profile, and the last is the one that makes
 "frozen" mean anything:
@@ -328,7 +350,8 @@ and many worktrees are live at once. Every result now carries:
 "provenance": {
   "engine": "fixed-model",
   "worktree": {"commit": "0d8a763", "branch": "tools/case-runner",
-               "dirty": true, "uncommitted_sha256": "…", "untracked_files": 3},
+               "dirty": true, "on_origin_main": false,
+               "uncommitted_sha256": "…", "untracked_files": 3},
   "command": "tools/run_case.py --batch First 32",
   "config": {"voice": "BD", "refs": "/tmp/tr808-ref", "bus_gain": 0.45},
   "inputs": {"model/drums_fx.py": "sha256:…", "reference:bd8/BD5050.WAV": "sha256:…"},
@@ -342,6 +365,24 @@ was in the working tree" is worse than no SHA, so the uncommitted diff and
 every untracked file are hashed alongside it. **`tools/scorecard.py` gives no
 verdict to a result without a provenance block** — it counts against coverage,
 never towards it.
+
+**A commit nobody else can check out is not evidence either (#2043).** The
+block records `on_origin_main` — is this commit an ancestor of `origin/main` —
+and `dirty` is true unless the answer is true, so a record written on a local
+branch or an unpushed worktree never reads clean. **`tools/scorecard.py`
+refuses a record whose commit is not on `origin/main`**: `no verdict`, with a
+reason that says `REFUSED` and names the commit, whatever its metrics read.
+The board asks when it *reads* a record, not when one is written, so a record
+is refused on its branch and scored once its merge has landed and the reader
+has fetched. The condition is that the branch merges *as written*: rebased or
+amended after the record is written, it lands under new SHAs and the cited one
+is gone. At `60bb3756` (2026-11-28) 14 of the 26 committed records were in
+that state; 9 of them read pass or fail before this rule and read `REFUSED`
+under it. They were not regenerated — a record is re-derived by re-running it
+at a commit that has landed, never by editing it.
+<!-- claim: test=tools/test_scorecard.py::test_the_refusal_lifts_once_a_merge_commit_puts_the_commit_on_origin_main -->
+<!-- claim: test=tools/test_provenance_git_failure.py::test_a_branch_rebased_after_the_record_is_written_leaves_its_commit_behind -->
+<!-- claim: test=tools/test_scorecard.py::test_a_record_at_a_commit_that_is_only_on_a_branch_is_refused -->
 
 ## What a result file looks like
 
