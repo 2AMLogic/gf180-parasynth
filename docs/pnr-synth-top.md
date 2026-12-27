@@ -34,6 +34,11 @@ design was arithmetic on separately-measured cell areas. Two things came out of 
    setup and hold slack at all three corners (`ss_125C_4v50`: setup **+10.17 ns**, hold **+1.14 ns**).
    Section 4.1.
 
+The voice alone, without the drums, is measured separately in `docs/pnr-voice-only.md`: with the
+defines the Arty image builds with it is 91,386 standard cells (3.32 mm²) and does not fit the
+quarter slot either; with voice_dp's legacy oscillator and filter it is 37,187 (1.13 mm²) and places
+there at 66.95 %.
+
 "It fits in a keychain" was true of the chip with a placeholder where the drums go. It is not true of
 the chip with the drums in it: **that chip needs about twice the silicon that was budgeted.** The gap
 is not subtle and it is not a routing effect — it is 1.05 mm² of extra standard cells, of which
