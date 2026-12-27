@@ -477,6 +477,13 @@ SITE_VERDICTS = {
            ("integer, and the one shape-B site: evq_peak is uart_device_sim's event-queue "
            'high-water mark, initialised to 0 and raised by max() over a count '
            '(uart_device_sim.py:146, L328).')),
+    ('fpga/verify_rolling_playback.py', 'A',
+     'if abs(out["hold_delivered"] - requested) > lim:'):
+        _v(UNREACHABLE,
+           ('integer: hold_delivered is the difference of two device frame indices from '
+           'sim.write_frames (uart_device_sim.py L426); requested is the int literal 1920 '
+           'default at the one call, check() L360, which no fixture overrides; lim is the '
+           'host bound only if isinstance(bound, int), else HOLD_BOUND_MAX_FRAMES (L263).')),
     ('fpga/verify_pads_top.py', 'A', 'elif abs(got_ready - exp["ready"]) > 4:'):
         _v(UNREACHABLE,
            ("integer: got_ready is int(m.group(3)) (L401) and exp['ready'] is "
