@@ -1,6 +1,7 @@
 {
  "what": "#306 after: the production CLI's held-note path on the scripted device",
- "tree": "42fc7f1dcb17f07ca91f1f018f694d7f75c8f0e1",
+ "tree": "d6c3f5aff1182a943ddd54458600c04e11c2e2ce",
+ "dirty_paths": [],
  "commands": {
   "selection": ".venv/bin/python fpga/hold_timing.py table --set selection --json F",
   "untouched": ".venv/bin/python fpga/hold_timing.py table --set untouched --json F",
@@ -25,6 +26,91 @@
    "crash": null,
    "stderr_tail": "",
    "device_errors": [],
+   "host_timeline": [
+    {
+     "what": "status reply read",
+     "frame16": 9,
+     "device_frame": 41
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 0,
+     "frame16": 9,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1184,
+     "device_frame": 1216
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 34,
+     "errs": 0,
+     "device_frame": 1216
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1225,
+     "device_frame": 1258
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 35,
+     "errs": 0,
+     "device_frame": 1258
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 36,
+     "errs": 0,
+     "device_frame": 1308
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1317,
+     "device_frame": 1349
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 1308,
+     "frame16": 1317,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 2319,
+     "device_frame": 2351
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 2309,
+     "frame16": 2319,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 3320,
+     "device_frame": 3353
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 3311,
+     "frame16": 3320,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 3362,
+     "device_frame": 3394
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 3353,
+     "frame16": 3362,
+     "rtt_frames": 41.67
+    }
+   ],
    "host_record": {
     "schema": "hold-timing/1",
     "requested_hold_frames": 1920,
@@ -95,6 +181,91 @@
    "crash": null,
    "stderr_tail": "",
    "device_errors": [],
+   "host_timeline": [
+    {
+     "what": "status reply read",
+     "frame16": 9,
+     "device_frame": 41
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 0,
+     "frame16": 9,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1184,
+     "device_frame": 1216
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 34,
+     "errs": 0,
+     "device_frame": 1216
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1225,
+     "device_frame": 1258
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 35,
+     "errs": 0,
+     "device_frame": 1258
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 36,
+     "errs": 0,
+     "device_frame": 1308
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1317,
+     "device_frame": 1349
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 1308,
+     "frame16": 1317,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 2319,
+     "device_frame": 2351
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 2309,
+     "frame16": 2319,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 3320,
+     "device_frame": 3353
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 3311,
+     "frame16": 3320,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 3362,
+     "device_frame": 3394
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 3353,
+     "frame16": 3362,
+     "rtt_frames": 41.67
+    }
+   ],
    "host_record": {
     "schema": "hold-timing/1",
     "requested_hold_frames": 1920,
@@ -165,6 +336,91 @@
    "crash": null,
    "stderr_tail": "",
    "device_errors": [],
+   "host_timeline": [
+    {
+     "what": "status reply read",
+     "frame16": 9,
+     "device_frame": 41
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 0,
+     "frame16": 9,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1184,
+     "device_frame": 1216
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 34,
+     "errs": 0,
+     "device_frame": 1216
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1225,
+     "device_frame": 1258
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 35,
+     "errs": 0,
+     "device_frame": 1258
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 36,
+     "errs": 0,
+     "device_frame": 1308
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1317,
+     "device_frame": 1349
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 1308,
+     "frame16": 1317,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 2319,
+     "device_frame": 2351
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 2309,
+     "frame16": 2319,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 3320,
+     "device_frame": 3353
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 3311,
+     "frame16": 3320,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 3362,
+     "device_frame": 3394
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 3353,
+     "frame16": 3362,
+     "rtt_frames": 41.67
+    }
+   ],
    "host_record": {
     "schema": "hold-timing/1",
     "requested_hold_frames": 1920,
@@ -235,6 +491,91 @@
    "crash": null,
    "stderr_tail": "",
    "device_errors": [],
+   "host_timeline": [
+    {
+     "what": "status reply read",
+     "frame16": 105,
+     "device_frame": 233
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 0,
+     "frame16": 105,
+     "rtt_frames": 233.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1472,
+     "device_frame": 1600
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 34,
+     "errs": 0,
+     "device_frame": 1600
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1513,
+     "device_frame": 1642
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 35,
+     "errs": 0,
+     "device_frame": 1642
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 36,
+     "errs": 0,
+     "device_frame": 1884
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1989,
+     "device_frame": 2117
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 1884,
+     "frame16": 1989,
+     "rtt_frames": 233.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 3183,
+     "device_frame": 3311
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 3077,
+     "frame16": 3183,
+     "rtt_frames": 233.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 4376,
+     "device_frame": 4505
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 4271,
+     "frame16": 4376,
+     "rtt_frames": 233.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 4610,
+     "device_frame": 4738
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 4505,
+     "frame16": 4610,
+     "rtt_frames": 233.67
+    }
+   ],
    "host_record": {
     "schema": "hold-timing/1",
     "requested_hold_frames": 1920,
@@ -307,6 +648,91 @@
    "crash": null,
    "stderr_tail": "",
    "device_errors": [],
+   "host_timeline": [
+    {
+     "what": "status reply read",
+     "frame16": 9,
+     "device_frame": 281
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 0,
+     "frame16": 9,
+     "rtt_frames": 281.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1424,
+     "device_frame": 1696
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 34,
+     "errs": 0,
+     "device_frame": 1696
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1465,
+     "device_frame": 1738
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 35,
+     "errs": 0,
+     "device_frame": 1738
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 36,
+     "errs": 0,
+     "device_frame": 2028
+    },
+    {
+     "what": "status reply read",
+     "frame16": 2037,
+     "device_frame": 2309
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 2028,
+     "frame16": 2037,
+     "rtt_frames": 281.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 3279,
+     "device_frame": 3551
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 3269,
+     "frame16": 3279,
+     "rtt_frames": 281.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 4520,
+     "device_frame": 4793
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 4511,
+     "frame16": 4520,
+     "rtt_frames": 281.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 4802,
+     "device_frame": 5074
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 4793,
+     "frame16": 4802,
+     "rtt_frames": 281.67
+    }
+   ],
    "host_record": {
     "schema": "hold-timing/1",
     "requested_hold_frames": 1920,
@@ -379,6 +805,80 @@
    "crash": null,
    "stderr_tail": "",
    "device_errors": [],
+   "host_timeline": [
+    {
+     "what": "status reply read",
+     "frame16": 345,
+     "device_frame": 377
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 0,
+     "frame16": 345,
+     "rtt_frames": 377.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1856,
+     "device_frame": 1888
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 34,
+     "errs": 0,
+     "device_frame": 1888
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1897,
+     "device_frame": 1930
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 35,
+     "errs": 0,
+     "device_frame": 1930
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 36,
+     "errs": 0,
+     "device_frame": 2316
+    },
+    {
+     "what": "status reply read",
+     "frame16": 2661,
+     "device_frame": 2693
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 2316,
+     "frame16": 2661,
+     "rtt_frames": 377.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 3999,
+     "device_frame": 4031
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 3653,
+     "frame16": 3999,
+     "rtt_frames": 377.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 4376,
+     "device_frame": 4409
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 4031,
+     "frame16": 4376,
+     "rtt_frames": 377.67
+    }
+   ],
    "host_record": {
     "schema": "hold-timing/1",
     "requested_hold_frames": 1920,
@@ -449,6 +949,80 @@
    "crash": null,
    "stderr_tail": "",
    "device_errors": [],
+   "host_timeline": [
+    {
+     "what": "status reply read",
+     "frame16": 57,
+     "device_frame": 857
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 0,
+     "frame16": 57,
+     "rtt_frames": 857.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 2048,
+     "device_frame": 2848
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 34,
+     "errs": 0,
+     "device_frame": 2848
+    },
+    {
+     "what": "status reply read",
+     "frame16": 2089,
+     "device_frame": 2890
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 35,
+     "errs": 0,
+     "device_frame": 2890
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 36,
+     "errs": 0,
+     "device_frame": 3756
+    },
+    {
+     "what": "status reply read",
+     "frame16": 3813,
+     "device_frame": 4613
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 3756,
+     "frame16": 3813,
+     "rtt_frames": 857.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 5631,
+     "device_frame": 6431
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 5573,
+     "frame16": 5631,
+     "rtt_frames": 857.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 6488,
+     "device_frame": 7289
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 6431,
+     "frame16": 6488,
+     "rtt_frames": 857.67
+    }
+   ],
    "host_record": {
     "schema": "hold-timing/1",
     "requested_hold_frames": 1920,
@@ -519,6 +1093,91 @@
    "crash": null,
    "stderr_tail": "",
    "device_errors": [],
+   "host_timeline": [
+    {
+     "what": "status reply read",
+     "frame16": 64345,
+     "device_frame": 64377
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 64336,
+     "frame16": 64345,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 65520,
+     "device_frame": 65552
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 34,
+     "errs": 0,
+     "device_frame": 65552
+    },
+    {
+     "what": "status reply read",
+     "frame16": 25,
+     "device_frame": 65594
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 35,
+     "errs": 0,
+     "device_frame": 65594
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 36,
+     "errs": 0,
+     "device_frame": 65644
+    },
+    {
+     "what": "status reply read",
+     "frame16": 117,
+     "device_frame": 65685
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 65644,
+     "frame16": 117,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1119,
+     "device_frame": 66687
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 66645,
+     "frame16": 1119,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 2120,
+     "device_frame": 67689
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 67647,
+     "frame16": 2120,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 2162,
+     "device_frame": 67730
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 67689,
+     "frame16": 2162,
+     "rtt_frames": 41.67
+    }
+   ],
    "host_record": {
     "schema": "hold-timing/1",
     "requested_hold_frames": 1920,
@@ -590,6 +1249,91 @@
    "crash": null,
    "stderr_tail": "",
    "device_errors": [],
+   "host_timeline": [
+    {
+     "what": "status reply read",
+     "frame16": 63145,
+     "device_frame": 63177
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 63136,
+     "frame16": 63145,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 64320,
+     "device_frame": 64352
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 34,
+     "errs": 0,
+     "device_frame": 64352
+    },
+    {
+     "what": "status reply read",
+     "frame16": 64361,
+     "device_frame": 64394
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 35,
+     "errs": 0,
+     "device_frame": 64394
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 36,
+     "errs": 0,
+     "device_frame": 64444
+    },
+    {
+     "what": "status reply read",
+     "frame16": 64453,
+     "device_frame": 64485
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 64444,
+     "frame16": 64453,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 65455,
+     "device_frame": 65487
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 65445,
+     "frame16": 65455,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 920,
+     "device_frame": 66489
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 66447,
+     "frame16": 920,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 962,
+     "device_frame": 66530
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 66489,
+     "frame16": 962,
+     "rtt_frames": 41.67
+    }
+   ],
    "host_record": {
     "schema": "hold-timing/1",
     "requested_hold_frames": 1920,
@@ -661,6 +1405,91 @@
    "crash": null,
    "stderr_tail": "",
    "device_errors": [],
+   "host_timeline": [
+    {
+     "what": "status reply read",
+     "frame16": 113,
+     "device_frame": 65825
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 65496,
+     "frame16": 113,
+     "rtt_frames": 329.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1576,
+     "device_frame": 67288
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 34,
+     "errs": 0,
+     "device_frame": 67288
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1617,
+     "device_frame": 67330
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 35,
+     "errs": 0,
+     "device_frame": 67330
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 36,
+     "errs": 0,
+     "device_frame": 67668
+    },
+    {
+     "what": "status reply read",
+     "frame16": 2285,
+     "device_frame": 67997
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 67668,
+     "frame16": 2285,
+     "rtt_frames": 329.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 3575,
+     "device_frame": 69287
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 68957,
+     "frame16": 3575,
+     "rtt_frames": 329.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 4864,
+     "device_frame": 70577
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 70247,
+     "frame16": 4864,
+     "rtt_frames": 329.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 5194,
+     "device_frame": 70906
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 70577,
+     "frame16": 5194,
+     "rtt_frames": 329.67
+    }
+   ],
    "host_record": {
     "schema": "hold-timing/1",
     "requested_hold_frames": 1920,
@@ -732,6 +1561,80 @@
    "crash": null,
    "stderr_tail": "",
    "device_errors": [],
+   "host_timeline": [
+    {
+     "what": "status reply read",
+     "frame16": 9,
+     "device_frame": 41
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 0,
+     "frame16": 9,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1184,
+     "device_frame": 1216
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 34,
+     "errs": 0,
+     "device_frame": 1216
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1225,
+     "device_frame": 1258
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 35,
+     "errs": 0,
+     "device_frame": 1258
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 36,
+     "errs": 0,
+     "device_frame": 1308
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1317,
+     "device_frame": 1349
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 1308,
+     "frame16": 1317,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 2319,
+     "device_frame": 2351
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 2309,
+     "frame16": 2319,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 2360,
+     "device_frame": 2393
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 2351,
+     "frame16": 2360,
+     "rtt_frames": 41.67
+    }
+   ],
    "host_record": {
     "schema": "hold-timing/1",
     "requested_hold_frames": 97,
@@ -803,6 +1706,80 @@
    "crash": null,
    "stderr_tail": "",
    "device_errors": [],
+   "host_timeline": [
+    {
+     "what": "status reply read",
+     "frame16": 64305,
+     "device_frame": 64337
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 64296,
+     "frame16": 64305,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 65480,
+     "device_frame": 65512
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 34,
+     "errs": 0,
+     "device_frame": 65512
+    },
+    {
+     "what": "status reply read",
+     "frame16": 65521,
+     "device_frame": 65554
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 35,
+     "errs": 0,
+     "device_frame": 65554
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 36,
+     "errs": 0,
+     "device_frame": 65604
+    },
+    {
+     "what": "status reply read",
+     "frame16": 77,
+     "device_frame": 65645
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 65604,
+     "frame16": 77,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1079,
+     "device_frame": 66647
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 66605,
+     "frame16": 1079,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1120,
+     "device_frame": 66689
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 66647,
+     "frame16": 1120,
+     "rtt_frames": 41.67
+    }
+   ],
    "host_record": {
     "schema": "hold-timing/1",
     "requested_hold_frames": 98,
@@ -873,6 +1850,333 @@
    "crash": null,
    "stderr_tail": "",
    "device_errors": [],
+   "host_timeline": [
+    {
+     "what": "status reply read",
+     "frame16": 9,
+     "device_frame": 41
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 0,
+     "frame16": 9,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1184,
+     "device_frame": 1216
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 34,
+     "errs": 0,
+     "device_frame": 1216
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1225,
+     "device_frame": 1258
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 35,
+     "errs": 0,
+     "device_frame": 1258
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 36,
+     "errs": 0,
+     "device_frame": 1308
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1317,
+     "device_frame": 1349
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 1308,
+     "frame16": 1317,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 2319,
+     "device_frame": 2351
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 2309,
+     "frame16": 2319,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 3320,
+     "device_frame": 3353
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 3311,
+     "frame16": 3320,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 4322,
+     "device_frame": 4354
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 4313,
+     "frame16": 4322,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 5324,
+     "device_frame": 5356
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 5314,
+     "frame16": 5324,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 6325,
+     "device_frame": 6358
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 6316,
+     "frame16": 6325,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 7327,
+     "device_frame": 7359
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 7318,
+     "frame16": 7327,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 8329,
+     "device_frame": 8361
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 8319,
+     "frame16": 8329,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 9331,
+     "device_frame": 9363
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 9321,
+     "frame16": 9331,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 10332,
+     "device_frame": 10365
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 10323,
+     "frame16": 10332,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 11334,
+     "device_frame": 11366
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 11325,
+     "frame16": 11334,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 12336,
+     "device_frame": 12368
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 12326,
+     "frame16": 12336,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 13337,
+     "device_frame": 13370
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 13328,
+     "frame16": 13337,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 14339,
+     "device_frame": 14371
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 14330,
+     "frame16": 14339,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 15341,
+     "device_frame": 15373
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 15331,
+     "frame16": 15341,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 16342,
+     "device_frame": 16375
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 16333,
+     "frame16": 16342,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 17344,
+     "device_frame": 17376
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 17335,
+     "frame16": 17344,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 18346,
+     "device_frame": 18378
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 18336,
+     "frame16": 18346,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 19347,
+     "device_frame": 19380
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 19338,
+     "frame16": 19347,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 20349,
+     "device_frame": 20381
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 20340,
+     "frame16": 20349,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 21351,
+     "device_frame": 21383
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 21341,
+     "frame16": 21351,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 22352,
+     "device_frame": 22385
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 22343,
+     "frame16": 22352,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 23354,
+     "device_frame": 23386
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 23345,
+     "frame16": 23354,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 24356,
+     "device_frame": 24388
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 24346,
+     "frame16": 24356,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 25357,
+     "device_frame": 25390
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 25348,
+     "frame16": 25357,
+     "rtt_frames": 41.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 25399,
+     "device_frame": 25431
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 25390,
+     "frame16": 25399,
+     "rtt_frames": 41.67
+    }
+   ],
    "host_record": {
     "schema": "hold-timing/1",
     "requested_hold_frames": 24000,
@@ -942,6 +2246,7 @@
    "crash": null,
    "stderr_tail": "uart_host: REFUSED -- hold_frames 96 is shorter than the 97-frame minimum this link can deliver at 115200 baud: the gate-off packet cannot be accepted before its own due (hold_min_frames)",
    "device_errors": [],
+   "host_timeline": [],
    "host_record": null,
    "device": null,
    "ambiguous": "0 voice GATE_ON writes executed, not one",
@@ -972,6 +2277,7 @@
    "crash": null,
    "stderr_tail": "uart_host: REFUSED -- hold_frames 4 is shorter than the 97-frame minimum this link can deliver at 115200 baud: the gate-off packet cannot be accepted before its own due (hold_min_frames)",
    "device_errors": [],
+   "host_timeline": [],
    "host_record": null,
    "device": null,
    "ambiguous": "0 voice GATE_ON writes executed, not one",
@@ -1000,8 +2306,21 @@
    "requested_hold": 40000,
    "rc": 2,
    "crash": null,
-   "stderr_tail": "uart_host: REFUSED -- hold_frames 40000 exceeds 30720: the gate-off due would leave the 16-bit wrap window",
+   "stderr_tail": "uart_host: REFUSED -- hold_frames 40000 cannot be delivered as one scheduled note-off: event 0: due 40459 (+anchor 9) is inside the wrap guard. The device reasons about dues within +-32768 frames; use a shorter hold",
    "device_errors": [],
+   "host_timeline": [
+    {
+     "what": "status reply read",
+     "frame16": 9,
+     "device_frame": 41
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 0,
+     "frame16": 9,
+     "rtt_frames": 41.67
+    }
+   ],
    "host_record": null,
    "device": null,
    "ambiguous": "0 voice GATE_ON writes executed, not one",
@@ -1011,7 +2330,7 @@
     "expect": "REFUSED"
    },
    "verdict": "REFUSED",
-   "reason": "refused before any gate: uart_host: REFUSED -- hold_frames 40000 exceeds 30720: the gate-off due would leave the 16-bit wrap window",
+   "reason": "refused before any gate: uart_host: REFUSED -- hold_frames 40000 cannot be delivered as one scheduled note-off: event 0: due 40459 (+anchor 9) is inside the wrap guard. The device reasons about dues within +-32768 frames; use a shorter hold",
    "expected": "REFUSED",
    "ok": true
   },
@@ -1037,6 +2356,47 @@
      35,
      33
     ]
+   ],
+   "host_timeline": [
+    {
+     "what": "status reply read",
+     "frame16": 201,
+     "device_frame": 425
+    },
+    {
+     "what": "status()",
+     "sent_device_frame": 0,
+     "frame16": 201,
+     "rtt_frames": 425.67
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1760,
+     "device_frame": 1984
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 34,
+     "errs": 0,
+     "device_frame": 1984
+    },
+    {
+     "what": "status reply read",
+     "frame16": 1801,
+     "device_frame": 2026
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 35,
+     "errs": 0,
+     "device_frame": 2026
+    },
+    {
+     "what": "acks/errs read",
+     "acks": 35,
+     "errs": 1,
+     "device_frame": 2468
+    }
    ],
    "host_record": null,
    "device": {
