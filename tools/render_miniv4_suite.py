@@ -18,8 +18,9 @@ Outcomes, per this repository's exit contract (tools/exit_contract.py):
                      and writes only the optional --json run record
     exit 2  REFUSED  a precondition of the apparatus is unmet, so nothing was
                      measured: wrong plugin version, unstated licence, no
-                     plugin host, an unusable run-record path, or a rig that
-                     renders silence or sounds the wrong pitch
+                     plugin host, an unusable or write-protected run-record
+                     path, or a rig that renders silence or sounds the
+                     wrong pitch
 
 REFUSED is first-class and distinct from FAIL on purpose (docs/failure-modes.md):
 a wrong plugin version or an unlicensed bundle is a correct instrument in a
@@ -58,6 +59,7 @@ import json
 import math
 import os
 import pathlib
+import stat
 import sys
 import tempfile
 
@@ -356,8 +358,10 @@ def _list_cases(suite: dict) -> int:
     return OK
 
 
-def _run_record_problem(path: pathlib.Path, out_dir: pathlib.Path, suite: dict) -> str | None:
-    """Why --json cannot take the run record, judged before anything exists."""
+def _check_run_record(path: pathlib.Path, out_dir: pathlib.Path,
+                      suite: dict) -> tuple[pathlib.Path, str | None]:
+    """The resolved --json destination and why it cannot take the run record,
+    judged before the rig opens. The writer publishes to that same path."""
     try:
         destination = path.resolve(strict=True)
         exists = True
@@ -365,18 +369,36 @@ def _run_record_problem(path: pathlib.Path, out_dir: pathlib.Path, suite: dict) 
         destination = path.resolve()
         exists = False
     if exists and not destination.is_file():
-        return "is not a regular file"
+        return destination, "is not a regular file"
     # casefold: reserve these paths on case-insensitive volumes as well.
     out = out_dir.resolve()
     if str(destination).casefold() in {str(d).casefold() for d in (out, *out.parents)}:
-        return "takes a path reserved for the --out directory"
+        return destination, "takes a path reserved for the --out directory"
     names = {p.name.casefold() for p in (path, destination, *destination.parents)}
     for case in suite["cases"]:
         for artifact in _case_paths(out_dir, case["case_id"]):
             # --json can name an earlier render even after --out changes.
             if (artifact.name.casefold() in names or destination == artifact.resolve()
                     or (exists and artifact.exists() and destination.samefile(artifact))):
-                return f"conflicts with the case file {artifact.name}"
+                return destination, f"conflicts with the case file {artifact.name}"
+    return destination, _replacement_problem(destination, exists)
+
+
+def _replacement_problem(destination: pathlib.Path, exists: bool) -> str | None:
+    """Why the writer's stage-and-rename would fail or override a protection."""
+    old = destination.stat() if exists else None
+    # A rename ignores the old file's permissions, so honour them here.
+    if old and (not old.st_mode & 0o222 or not os.access(destination, os.W_OK)):
+        return "is write-protected"
+    anchor = next(d for d in destination.parents if d.exists())
+    # Writing the file in place needs less than replacing it does: try what
+    # the writer will actually do, in the nearest directory that exists.
+    with tempfile.TemporaryDirectory(dir=anchor):
+        pass
+    parent = anchor.stat()
+    if (old and parent.st_mode & stat.S_ISVTX
+            and os.geteuid() not in (0, old.st_uid, parent.st_uid)):
+        return "belongs to another user in a sticky directory"
     return None
 
 
@@ -406,11 +428,12 @@ def main(argv=None) -> int:
         return _list_cases(suite)
 
     out_dir = ROOT / args.out
+    record_path = None
     if args.json:
         try:
-            problem = _run_record_problem(pathlib.Path(args.json), out_dir, suite)
+            record_path, problem = _check_run_record(pathlib.Path(args.json), out_dir, suite)
         except (OSError, RuntimeError) as why:  # pathlib < 3.13 uses RuntimeError for symlink loops
-            print(f"REFUSED  cannot resolve --json {args.json}: {why}")
+            print(f"REFUSED  cannot use --json {args.json}: {why}")
             return REFUSED
         if problem:
             print(f"REFUSED  --json {args.json} {problem}; "
@@ -429,7 +452,7 @@ def main(argv=None) -> int:
         print(f"REFUSED  {why}")
         run["outcome"] = "REFUSED"
         run["refusal"] = str(why)
-        _write_run_record(run, args.json)
+        _write_run_record(run, record_path)
         return REFUSED
 
     n_events = int(cal["demo_artefact_scan"].get("n_events", 0))
@@ -441,7 +464,7 @@ def main(argv=None) -> int:
         print(f"FAIL     {why}")
         run["outcome"] = "FAIL"
         run["failure"] = why
-        _write_run_record(run, args.json)
+        _write_run_record(run, record_path)
         return FAIL
 
     code = OK
@@ -465,21 +488,37 @@ def main(argv=None) -> int:
 
     if code == OK:
         run["outcome"] = "PASS"
-    _write_run_record(run, args.json)
+    _write_run_record(run, record_path)
     return code
 
 
-def _write_run_record(run: dict, json_path: str | None) -> None:
-    if not json_path:
+def _write_run_record(run: dict, path: pathlib.Path | None) -> None:
+    """Publish to the destination `_check_run_record` resolved and accepted."""
+    if path is None:
         return
-    p = pathlib.Path(json_path).resolve()
-    p.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     # Replace the name, never truncate in place: the old file may also be a
     # hard link to an accepted case file in some other directory.
-    with tempfile.TemporaryDirectory(dir=p.parent) as tmp:
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         staged = pathlib.Path(tmp) / "run.json"
         staged.write_text(json.dumps(run, indent=1) + "\n")
-        os.replace(staged, p)
+        _keep_access(staged, path)
+        os.replace(staged, path)
+
+
+def _keep_access(staged: pathlib.Path, existing: pathlib.Path) -> None:
+    """Give the replacement the group and permissions of the record it replaces
+    (it holds the licence statement). A new record keeps the umask default."""
+    try:
+        old = existing.stat()
+    except FileNotFoundError:
+        return
+    mode = stat.S_IMODE(old.st_mode)
+    try:
+        os.chown(staged, -1, old.st_gid)
+    except PermissionError:
+        mode &= ~stat.S_IRWXG  # never grant the old group bits to another group
+    os.chmod(staged, mode)
 
 
 if __name__ == "__main__":

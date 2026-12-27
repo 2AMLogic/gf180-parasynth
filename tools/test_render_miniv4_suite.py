@@ -14,7 +14,9 @@ workers do not render the commercial reference).
 from __future__ import annotations
 
 import json
+import os
 import pathlib
+import stat
 import sys
 import types
 
@@ -395,6 +397,80 @@ def test_unusable_run_record_path_refuses_before_opening_the_rig(
     assert "--json" in capsys.readouterr().out
     assert rigs == []
     assert [p.name for p in tmp_path.iterdir()] == ([record] if make_dir else [])
+
+
+@pytest.mark.parametrize("clicks", [0, 4])
+@pytest.mark.parametrize("mode", [0o600, 0o640, 0o664])
+def test_replacing_a_run_record_keeps_its_permissions(
+        monkeypatch, tmp_path, rigs, mode, clicks):
+    monkeypatch.setattr(FakeRig, "clicks", clicks)
+    record = tmp_path / "run.json"
+    record.write_text("{}\n")
+    record.chmod(mode)
+    previous = os.umask(0o022)
+    try:
+        code = rv.main(["--render", "M1B", "--licence-established", GOOD_LICENCE,
+                        "--out", str(tmp_path / "renders"), "--json", str(record)])
+    finally:
+        os.umask(previous)
+    assert code == (rv.FAIL if clicks else rv.OK)
+    assert json.loads(record.read_text())["outcome"] == ("FAIL" if clicks else "PASS")
+    assert stat.S_IMODE(record.stat().st_mode) == mode
+
+
+@pytest.mark.parametrize("clicks", [0, 4])
+@pytest.mark.parametrize(("file_mode", "dir_mode"), [
+    (0o444, 0o755),                                   # write-protected record
+    pytest.param(0o600, 0o555, marks=pytest.mark.skipif(
+        os.geteuid() == 0, reason="root can create files in a 0555 directory")),
+    pytest.param(None, 0o555, marks=pytest.mark.skipif(
+        os.geteuid() == 0, reason="root can create files in a 0555 directory")),
+])
+def test_a_run_record_that_cannot_be_replaced_refuses_before_opening_the_rig(
+        monkeypatch, capsys, tmp_path, rigs, file_mode, dir_mode, clicks):
+    monkeypatch.setattr(FakeRig, "clicks", clicks)
+    records = tmp_path / "records"
+    records.mkdir()
+    record = records / "run.json"
+    if file_mode is not None:
+        record.write_text("{}\n")
+        record.chmod(file_mode)
+    records.chmod(dir_mode)
+    out = tmp_path / "renders"
+    try:
+        code = rv.main(["--render", "M1B", "--licence-established", GOOD_LICENCE,
+                        "--out", str(out), "--json", str(record)])
+    finally:
+        records.chmod(0o755)
+    assert code == rv.REFUSED
+    assert str(record) in capsys.readouterr().out
+    assert rigs == []
+    assert not out.exists()
+    if file_mode is None:
+        assert not record.exists()
+    else:
+        assert record.read_text() == "{}\n"
+        assert stat.S_IMODE(record.stat().st_mode) == file_mode
+
+
+def test_the_run_record_goes_where_preflight_checked_even_if_the_link_moves(
+        monkeypatch, tmp_path, rig_ready):
+    checked, other = tmp_path / "checked.json", tmp_path / "other.json"
+    link = tmp_path / "run.json"
+    link.symlink_to(checked)
+    other.write_text("{}\n")
+
+    class RepointingRig(FakeRig):
+        def render_note(self, *a, **k):
+            link.unlink(missing_ok=True)
+            link.symlink_to(other)
+            return super().render_note(*a, **k)
+
+    monkeypatch.setattr(rv, "_Rig", RepointingRig)
+    assert rv.main(["--render", "M1B", "--licence-established", GOOD_LICENCE,
+                    "--out", str(tmp_path / "renders"), "--json", str(link)]) == rv.OK
+    assert json.loads(checked.read_text())["outcome"] == "PASS"
+    assert other.read_text() == "{}\n"
 
 
 @pytest.mark.parametrize("filename", ["M1B-miniv4-manifest.json", "m1b-miniv4-manifest.json"])
