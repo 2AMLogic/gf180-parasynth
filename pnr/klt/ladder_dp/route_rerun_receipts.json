@@ -1,0 +1,160 @@
+{
+  "schema_version": 1,
+  "what": "Collected batch receipts for the #1085 ladder_dp route re-runs, oldest first. Each entry is built by bind_rerun_receipt.py from the job's own run.json, status.json, harness.log and collected files; a number here without the binder is a claim.",
+  "receipts": [
+    {
+      "job": "rs-20261227T172216Z-076893d6-s00",
+      "group": "rs-20261227T172216Z-076893d6",
+      "kind": "route",
+      "repo": "2AMLogic/gf180-parasynth",
+      "source_commit": "076893d6793c122f1ec478c388710f95560f7ab9",
+      "script": "pnr/klt/ladder_dp/route_rerun.py",
+      "submitted_by": "loom-crew-4 builder session, launched 2026-12-27T17:24:56Z",
+      "image_profile": "heavy",
+      "image_id": "ami-0acb2e711dd62cf72",
+      "instance": {
+        "id": "i-0d5e23b04509d024b",
+        "type": "m6i.4xlarge",
+        "vcpus": "16",
+        "physical_cores": "8",
+        "lifecycle": "spot"
+      },
+      "started_at": "2026-12-27T17:25:32Z",
+      "finished_at": "2026-12-27T19:12:39Z",
+      "wall_seconds": 6403,
+      "state": "failed",
+      "detail": "job command exited 1",
+      "exit_code": 1,
+      "retry_count": 0,
+      "cpu_busy_fraction": "0.0623",
+      "klt": {
+        "version": "0.10.0",
+        "klt_version": "0.10.0",
+        "klt_git_commit": "9152898a2cde84ba0ec2d95b1053ba3274053108",
+        "klt_reinstall_spec": "klayout-tools==0.10.0",
+        "klayout_version": "0.30.14"
+      },
+      "place_and_route": {
+        "recorded": false,
+        "note": "run.log was not written by this job",
+        "step_cap_seconds": 6300.0,
+        "timed_out": true,
+        "committed_run_log": {
+          "klt_version": "klt 0.9.0",
+          "recorded": true,
+          "exit": "0",
+          "seconds": 4261
+        }
+      },
+      "declared_outputs": {
+        "found": [
+          "pnr/klt/ladder_dp/.klt/place-and-route/pnr_ladder_dp_route.tcl",
+          "pnr/klt/ladder_dp/synth_response.json",
+          "pnr/klt/ladder_dp/par_response.json",
+          "pnr/klt/ladder_dp/run.log",
+          "pnr/klt/ladder_dp/route_def_manifest.json"
+        ],
+        "missing": [
+          "pnr/klt/ladder_dp/.klt/place-and-route/ladder_dp.def",
+          "pnr/klt/ladder_dp/.klt/place-and-route/ladder_dp_route.odb",
+          "pnr/klt/ladder_dp/.klt/place-and-route/ladder_dp.gds",
+          "pnr/klt/ladder_dp/.klt/place-and-route/ladder_dp.v",
+          "pnr/klt/ladder_dp/.klt/place-and-route/ladder_dp_route_drc.rpt",
+          "pnr/klt/ladder_dp/.klt/place-and-route/ladder_dp_route_pass_0_drc.rpt",
+          "pnr/klt/ladder_dp/.klt/place-and-route/ladder_dp_route_metrics.json"
+        ]
+      },
+      "collected": {
+        "pnr/klt/ladder_dp/.klt/place-and-route/pnr_ladder_dp_route.tcl": {
+          "origin": "new_in_job",
+          "sha256": "sha256:0416093d8c57d59c7f8a171bc524e9988e235514937c238cf5fa1be0c9cc4b6e",
+          "bytes": 4758
+        },
+        "pnr/klt/ladder_dp/par_response.json": {
+          "origin": "stale_from_source_tarball",
+          "sha256": "sha256:39452034c0a7f5a25c2a88409d6f3c1792a703d394d811a8e056de25aa2af4b7",
+          "bytes": 42537
+        },
+        "pnr/klt/ladder_dp/route_def_manifest.json": {
+          "origin": "stale_from_source_tarball",
+          "sha256": "sha256:fac7906b2a21c55e9750bd86519e880c296b5f7eff4eae4b5cb3b4d1edec6f09",
+          "bytes": 2890
+        },
+        "pnr/klt/ladder_dp/run.log": {
+          "origin": "stale_from_source_tarball",
+          "sha256": "sha256:2e51fddaeb3661fb901191df138035bf2de983a26ce9570123e0985af53a5012",
+          "bytes": 1501
+        },
+        "pnr/klt/ladder_dp/synth_response.json": {
+          "origin": "rewritten_by_job",
+          "sha256": "sha256:5489a2c0fc5a340134dc45ec181fa663dac7d1b93a7e46789614b7084c143e90",
+          "bytes": 5730
+        }
+      },
+      "stale_found_outputs": [
+        "pnr/klt/ladder_dp/par_response.json",
+        "pnr/klt/ladder_dp/route_def_manifest.json",
+        "pnr/klt/ladder_dp/run.log"
+      ],
+      "report": {
+        "bound": false,
+        "sha256": null,
+        "note": "route_def_manifest.json was not rewritten by this job; the file at that path is the committed one and binds a different run"
+      },
+      "original_run_report_sha256": "sha256:be35b9d9bc4ec0ea6cc4525afa5e4ce37abbb4410b2f4e912cae8903ca8e3bbe",
+      "probes": {
+        "drc": "REFUSED: no route packet: the re-run produced no report to probe",
+        "lvs": "REFUSED: no route packet: the re-run produced no report to probe",
+        "erc": "REFUSED: no route packet: the re-run produced no report to probe"
+      },
+      "kept_verbatim": [
+        {
+          "source_path": "harness.log",
+          "origin": "new_in_job",
+          "bytes": 4477,
+          "sha256": "sha256:996e6139538f9ece9f939645b215acb3f312fb99ae20193a3a4ff1508e00f7c6",
+          "kept_as": "rerun_receipts/rs-20261227T172216Z-076893d6-s00.harness.log"
+        },
+        {
+          "source_path": "pnr/klt/ladder_dp/.klt/place-and-route/pnr_ladder_dp_route.tcl",
+          "origin": "new_in_job",
+          "bytes": 4758,
+          "sha256": "sha256:0416093d8c57d59c7f8a171bc524e9988e235514937c238cf5fa1be0c9cc4b6e",
+          "kept_as": "rerun_receipts/rs-20261227T172216Z-076893d6-s00.pnr_ladder_dp_route.tcl"
+        },
+        {
+          "source_path": "pnr/klt/ladder_dp/par_response.json",
+          "origin": "stale_from_source_tarball",
+          "bytes": 42537,
+          "sha256": "sha256:39452034c0a7f5a25c2a88409d6f3c1792a703d394d811a8e056de25aa2af4b7",
+          "kept_as": null
+        },
+        {
+          "source_path": "pnr/klt/ladder_dp/route_def_manifest.json",
+          "origin": "stale_from_source_tarball",
+          "bytes": 2890,
+          "sha256": "sha256:fac7906b2a21c55e9750bd86519e880c296b5f7eff4eae4b5cb3b4d1edec6f09",
+          "kept_as": null
+        },
+        {
+          "source_path": "pnr/klt/ladder_dp/run.log",
+          "origin": "stale_from_source_tarball",
+          "bytes": 1501,
+          "sha256": "sha256:2e51fddaeb3661fb901191df138035bf2de983a26ce9570123e0985af53a5012",
+          "kept_as": null
+        },
+        {
+          "source_path": "pnr/klt/ladder_dp/synth_response.json",
+          "origin": "rewritten_by_job",
+          "bytes": 5730,
+          "sha256": "sha256:5489a2c0fc5a340134dc45ec181fa663dac7d1b93a7e46789614b7084c143e90",
+          "kept_as": "rerun_receipts/rs-20261227T172216Z-076893d6-s00.synth_response.json"
+        }
+      ],
+      "upstream": [
+        "https://github.com/2AMLogic/klayout-tools/issues/11564",
+        "https://github.com/2AMLogic/2am/issues/10454"
+      ]
+    }
+  ]
+}
