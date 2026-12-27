@@ -69,6 +69,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import capture_commands                                       # noqa: E402
 import r0_reference as rr                                     # noqa: E402
+import uart_host as uh                                        # noqa: E402
 import refusal
 
 REFERENCES = rr.IMAGES["r0"]["refdir"]
@@ -691,6 +692,9 @@ def release_qualification(ref: dict, host_plan: dict | None, *,
     if not isinstance(ht, dict):
         return False, ("release NOT EVALUATED: the host log carries no hold record "
                        "(a legacy log: its hold is the planner's)")
+    bad = hold_timing_problems(host_plan)
+    if bad:
+        return False, "release NOT EVALUATED: " + "; ".join(bad)
     ident = live_identity_problems(rec, allow_synthetic=allow_synthetic)
     if ident:
         return False, "release NOT EVALUATED: " + "; ".join(ident)
@@ -849,9 +853,18 @@ def hold_timing_problems(plan: dict | None) -> list:
                      f"event row {ev[0].get('due') if ev else None}")
     if not b[0] <= ht["gate_apply_estimate"] <= b[1]:
         probs.append("hold_timing's estimate lies outside its own bracket")
-    if ht["hold_bound_frames"] > ht["declared_max_bound_frames"]:
-        probs.append(f"hold_timing bound {ht['hold_bound_frames']} exceeds the declared "
-                     f"{ht['declared_max_bound_frames']}")
+    # the bound is RECOMPUTED from the bracket, and held to the protocol's
+    # maximum: the log's own declaration of either proves nothing
+    est = ht["gate_apply_estimate"]
+    bound = max(est - b[0], b[1] - est)
+    if ht["hold_bound_frames"] != bound:
+        probs.append(f"hold_timing claims bound {ht['hold_bound_frames']}, its bracket "
+                     f"{b} about {est} gives {bound}")
+    if bound > uh.HOLD_BOUND_MAX_FRAMES \
+            or ht["hold_bound_frames"] > ht["declared_max_bound_frames"]:
+        probs.append(f"hold_timing bound {ht['hold_bound_frames']} (bracket: {bound}) "
+                     f"exceeds the declared {ht['declared_max_bound_frames']} or the "
+                     f"protocol's {uh.HOLD_BOUND_MAX_FRAMES}")
     if ht["gate_off_due"] - ht["gate_apply_estimate"] != ht["requested_hold_frames"]:
         probs.append("hold_timing's due is not estimate + requested hold")
     return probs

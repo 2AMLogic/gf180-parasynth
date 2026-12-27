@@ -387,10 +387,21 @@ def render_one(key: str, spec: dict, manifest: dict, out: pathlib.Path,
         import hold_timing as ht
         if key not in ht.HELD_COMMANDS:
             raise Refused(f"{key}: a live-schedule reference is defined for held notes only")
-        m = ht.measure(ht.HELD_COMMANDS[key])
+        # the SENDER is the manifest's own command (R1's adds its image and
+        # known-state start), never a per-key default
+        live_dir = work / "live-host"
+        live_dir.mkdir(exist_ok=True)
+        m = ht.measure(cli_argv(spec["command"]), workdir=live_dir)
         v, why = ht.hold_verdict(m)
         if v != ht.PASS:
             raise Refused(f"{key}: the live run against the scripted device is not clean: {why}")
+        import r0_capture
+        differs = r0_capture.command_identity(
+            json.loads(pathlib.Path(f"{prefix}.plan.json").read_text()),
+            json.loads((live_dir / "hold.plan.json").read_text()))
+        if differs:
+            raise Refused(f"{key}: the live run did not send the pinned command: "
+                          + "; ".join(differs[:4]))
         replay_prefix = work / "live"
         ht.write_held_rtl_capture(m["_harness"], replay_prefix)
         live = {"kind": "live", "live_cmds_sha256": sha256_file(f"{replay_prefix}.cmds"),
@@ -547,12 +558,16 @@ def main(argv=None) -> int:
             print(f"r0_reference: staged {a.dest}: {len(moved)} source(s) taken from "
                   f"{manifest['image']['source_commit'][:7]}: {', '.join(moved)}")
             return 0
-        if a.schedule == "live" and a.out.resolve() == pathlib.Path(idm["refdir"]).resolve():
-            # the frozen set is the image's legacy evidence: a live render goes
-            # beside it
-            raise Refused(f"a live-schedule render may not overwrite the frozen "
-                          f"{manifest['label']} references in "
-                          f"{pathlib.Path(idm['refdir']).relative_to(ROOT)}")
+        if a.schedule == "live":
+            # every image's frozen set is legacy evidence: a live render goes
+            # beside them, never into one (or below it)
+            out_dir = a.out.resolve()
+            for other in IMAGES.values():
+                frozen = pathlib.Path(other["refdir"]).resolve()
+                if out_dir == frozen or frozen in out_dir.parents:
+                    raise Refused(f"a live-schedule render may not overwrite the frozen "
+                                  f"{other['label']} references in "
+                                  f"{pathlib.Path(other['refdir']).relative_to(ROOT)}")
         probs = image_source_problems(manifest)
         if probs:
             raise Refused("this tree's RTL is not the image's (render on a staged tree: "

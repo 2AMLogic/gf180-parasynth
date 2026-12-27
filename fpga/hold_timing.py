@@ -81,10 +81,12 @@ def _gate_addrs():
     return stm.A_GATE_ON, stm.A_GATE_OFF
 
 
-def device_gates(sim) -> dict:
+def device_gates(sim, *, redundant_off: bool = False) -> dict:
     """(gate-on frame, gate-off frame) from the device's EXECUTED writes on
     its unwrapped timeline, by register identity. REFUSES (Ambiguous)
-    whenever the log does not name exactly one of each, in order."""
+    whenever the log does not name exactly one of each, in order.
+    `redundant_off` (a run the host did NOT certify) allows the host's
+    safety release behind a late gate-off; the first one ended the note."""
     on_addr, off_addr = _gate_addrs()
     if sim.resets:
         raise Ambiguous(f"the device reset {sim.resets} time(s): its timeline restarted")
@@ -98,7 +100,7 @@ def device_gates(sim) -> dict:
         raise Ambiguous(f"{len(ons)} voice GATE_ON writes executed, not one")
     if not offs:
         return {"on": ons[0][0], "off": None, "on_src": ons[0][1][5], "off_src": None}
-    if len(offs) != 1:
+    if len(offs) != 1 and not redundant_off:
         raise Ambiguous(f"{len(offs)} voice GATE_OFF writes executed, not one")
     if offs[0][0] <= ons[0][0]:
         raise Ambiguous(f"the GATE_OFF (f{offs[0][0]}) executed at or before the "
@@ -203,7 +205,7 @@ def measure(argv: list, *, epoch: int = 0, reply_delay_s: float = 0.0,
                 planned_off = r["due"] + base
     # what the DEVICE did
     try:
-        dg = device_gates(h.sim)
+        dg = device_gates(h.sim, redundant_off=rc != 0)
         rec["device"] = dg
     except Ambiguous as exc:
         rec["device"] = None

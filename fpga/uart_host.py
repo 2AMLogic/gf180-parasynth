@@ -98,6 +98,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -933,6 +934,10 @@ class Bridge:
         # left queued -- they would fire into this one after its known state
         self.require_idle = False
         self._idle_checked = False
+        # #306: set from the moment a held note's gate may have landed until
+        # its scheduled off is known to have been executed
+        self.held_marker = None
+        self.held_boots0 = 0
 
     def _take(self, kinds: set, deadline: float) -> DevicePacket | None:
         """Read bytes until one complete packet of `kinds` parses. The buffer
@@ -1056,8 +1061,13 @@ class Bridge:
             self.assert_idle()
         markers = [c for c in commands if c[0] == "gate-off"]
         if markers:
-            return self._run_with_hold(commands, baud=baud, quiet=quiet,
-                                       hold_frames=hold_frames)
+            try:
+                return self._run_with_hold(commands, baud=baud, quiet=quiet,
+                                           hold_frames=hold_frames)
+            except BaseException:
+                # EVERY exit after the gate may have landed releases it
+                self.release_held()
+                raise
         if rolling_needed(commands):
             # a phrase longer than one planning window: roll it. (A marker
             # path that also needs rolling is handled inside the hold.)
@@ -1143,6 +1153,39 @@ class Bridge:
         sounding (a gate-off that is not sent is a note that never ends)."""
         self.ser.write(pkt_write(*marker[1:5]))
         self.ser.flush()
+
+    def release_held(self) -> None:
+        """Release a held note whose scheduled off is not known to have run.
+        No-op once the note is confirmed or already released. A second
+        gate-off is harmless; a missing one is a note that never ends."""
+        marker, self.held_marker = self.held_marker, None
+        if marker is None:
+            return
+        try:
+            self._release_now(marker)
+        except OSError as exc:
+            print(f"uart_host: FAIL -- the note-off could not be sent ({exc}); "
+                  "press BTN0", file=sys.stderr)
+
+    def _check_deadline_unambiguous(self, t_gate_s: float, hold: int,
+                                    bound: int) -> None:
+        """The due on the wire is 16 bits, so the device's ACK says "ahead of
+        my due" modulo one revolution: a gate-off arriving WRAP_HALF or more
+        after its due reads as ahead of the NEXT one. The host clock, running
+        since before the gate could have applied, bounds how late it can be."""
+        elapsed = math.ceil((self.clock.monotonic() - t_gate_s) * SR
+                            * (1 + HOLD_BAUD_TOLERANCE))
+        limit = hold - bound + WRAP_HALF - PLAN_SLACK_FRAMES
+        if elapsed < limit:
+            return
+        # a queued gate-off would fire a revolution later, into whatever
+        # sounds then
+        self.send([Placed(0, "abort", pkt_abort(), 0, 0)], paced=False)
+        reason = (f"{elapsed} frames passed on the host clock since the gate, "
+                  f"past the {limit} at which the gate-off's 16-bit due can "
+                  "still be told from the next revolution's")
+        self.hold_timing.update(verdict="REFUSED", reason=reason)
+        raise Refused(reason + "; the note was released")
 
     @staticmethod
     def _refuse_unreachable_hold(hold_frames: int, *, rtt_frames: int,
@@ -1234,6 +1277,8 @@ class Bridge:
         self._drain_counted()
         boots0, errs0, acks_burst0 = self.boots_seen, len(self.device_errors), self.acks_seen
         n_writes = sum(1 for r in rows_live if r.kind == "write")
+        self.held_marker, self.held_boots0 = marker, boots0
+        t_gate = self.clock.monotonic()     # no later than the gate applies
         self.send(rows_live, paced=False)
         deadline = self.clock.monotonic() + 10.0
         pre = self._take({"status"}, deadline)
@@ -1245,11 +1290,9 @@ class Bridge:
             if self._take({"ack", "err"}, deadline) is None:
                 break
         if pre is None or post is None:
-            self._release_now(marker)
             timing["reason"] = "the gate's STATUS bracket was not answered"
             raise Refused(timing["reason"] + "; the note was released")
         if self.acks_seen - acks_burst0 < n_writes and len(self.device_errors) == errs0:
-            self._release_now(marker)
             timing["reason"] = (f"{self.acks_seen - acks_burst0} of {n_writes} live "
                                 "writes were ACKed")
             raise Refused(timing["reason"] + "; the note was released")
@@ -1257,7 +1300,6 @@ class Bridge:
             timing["reason"] = "the device reset during the live setup (BOOT on the wire)"
             raise Refused(timing["reason"])
         if len(self.device_errors) != errs0:
-            self._release_now(marker)
             errs = self.device_errors[errs0:]
             timing["reason"] = (f"the device reported {errs} during the live setup: "
                                 "the gate may not be the one bracketed")
@@ -1265,7 +1307,6 @@ class Bridge:
         try:
             br = gate_bracket(pre.frame, post.frame, baud=baud)
         except Refused as exc:
-            self._release_now(marker)
             timing["reason"] = str(exc)
             raise Refused(f"{exc}; the note was released") from None
         # place the bracket on the plan's (anchor-relative, unmasked) timeline
@@ -1280,7 +1321,6 @@ class Bridge:
                        "planned_hold_frames": due - g_est,
                        "delivered_hold_bounds": [due - g_hi, due - g_lo]})
         if br["bound"] > HOLD_BOUND_MAX_FRAMES:
-            self._release_now(marker)
             timing["reason"] = (f"the gate's apply frame is known only to +-{br['bound']} "
                                 f"frames (STATUS f{pre.frame} -> f{post.frame}, "
                                 f"{br['span']} frames for 10 bytes), wider than the "
@@ -1313,6 +1353,7 @@ class Bridge:
             self.performance_origin = origin2 & 0xFFFF
             timing.update(verdict="UNCONFIRMED", reason="the gate-off rides the rolling "
                           "phrase sender; its acceptance is checked there, not here")
+            self._check_deadline_unambiguous(t_gate, hold, br["bound"])
             rows += self._roll_events(ev_abs, baud=baud, quiet=quiet)
             if not quiet:
                 for row in rows:
@@ -1323,7 +1364,6 @@ class Bridge:
                                             origin=origin2, marker=marker)
         verdict = preflight(rows + rows_ev, baud=baud)
         if verdict["verdict"] != "FEASIBLE":
-            self._release_now(marker)
             timing["reason"] = verdict["reason"]
             raise Refused(f"{verdict['reason']}; the note was released")
         self._run_acks_expected = len(rows) - 2 + len(rows_ev)   # STATUS gets no ACK
@@ -1351,17 +1391,18 @@ class Bridge:
                 break
         if verdict_pkt is None:
             timing["reason"] = "the device never answered the gate-off packet"
-            self._release_now(marker)
             raise Refused(timing["reason"] + "; the note was released")
         if verdict_pkt[0] == "err":
             code, info = verdict_pkt[1]
             timing["reason"] = (f"the device answered the gate-off with ERR "
                                 f"{ERR_NAMES.get(code, code)} (code {code}): the "
                                 f"{hold}-frame deadline was missed on this link")
-            if code != ERR_DUE:
-                self._release_now(marker)
-            # ERR 3: the device executes a late event in the next frame, so
-            # the note is already released -- loudly, and late
+            # ERR 3 covers both a late gate-off (executed next frame) and one
+            # DROPPED as out of order: the host cannot tell, so it releases
+            raise Refused(timing["reason"])
+        self._check_deadline_unambiguous(t_gate, hold, br["bound"])
+        if self.boots_seen != boots0:
+            timing["reason"] = "the device reset before the gate-off was ACKed"
             raise Refused(timing["reason"])
         timing.update(verdict="WITHIN_BOUND", reason=(
             f"gate-off ACKed ahead of its due; hold {hold} +- {br['bound']} frames"))
@@ -1387,7 +1428,6 @@ class Bridge:
                 rows = plan(cmds, baud=baud, start_frame=lead, anchor_frame=origin)
             except ValueError as exc:
                 if "event 0:" in str(exc) or not tail:
-                    self._release_now(marker)
                     self.hold_timing["reason"] = f"the gate-off cannot be planned: {exc}"
                     raise Refused(f"the gate-off cannot land at its due on this link "
                                   f"({exc}); the note was released") from None
@@ -1400,7 +1440,6 @@ class Bridge:
             if slack >= PLAN_SLACK_FRAMES:
                 return rows
             shift += PLAN_SLACK_FRAMES - slack
-        self._release_now(marker)
         raise Refused("could not plan the phrase behind the gate-off within 400 "
                       "shifts; the note was released")
 
@@ -2484,27 +2523,52 @@ def main(argv=None, *, bridge_factory=None) -> int:
     except Refused as exc:
         print(f"uart_host: REFUSED -- {exc}", file=sys.stderr)
         return 2
-    if a.capture:
-        write_capture(a.capture, rows, origin=bridge.origin, baud=a.baud,
-                      hold_timing=getattr(bridge, "hold_timing", None))
+    held = getattr(bridge, "held_marker", None) is not None
+    rc, why = 1, "the run did not complete"
+    try:
+        rc, why = _complete_run(bridge, rows)
+    finally:
+        # the capture is written AFTER completion: its timing record must not
+        # outlive a reset or a lost packet as a success
+        record = getattr(bridge, "hold_timing", None)
+        if held and rc != 0:
+            bridge.release_held()
+            if record is not None:
+                record.update(verdict="REFUSED", reason=why)
+        if a.capture:
+            write_capture(a.capture, rows, origin=bridge.origin, baud=a.baud,
+                          hold_timing=record)
+    if held and rc == 0:
+        bridge.held_marker = None
+    return rc
+
+
+def _complete_run(bridge, rows: list) -> tuple:
+    """(exit code, reason): wait out the schedule and check what the device
+    reported over the whole of it."""
     last = max(r.apply_frame for r in rows)
     end = bridge.wait_until(last + 64)
     acked = bridge.acks_seen - bridge._run_ack_base
     if acked < bridge._run_acks_expected:
         # the device ACKs every accepted packet; a packet with no ACK never
         # arrived -- and nothing on the wire announces an absence
-        print(f"uart_host: FAIL -- {bridge._run_acks_expected - acked} of "
-              f"{bridge._run_acks_expected} packets "
-              "were never ACKed by the device", file=sys.stderr)
-        return 1
+        why = (f"{bridge._run_acks_expected - acked} of {bridge._run_acks_expected} "
+               "packets were never ACKed by the device")
+        print(f"uart_host: FAIL -- {why}", file=sys.stderr)
+        return 1, why
     st = bridge.status()
+    if bridge.held_marker is not None and bridge.boots_seen != bridge.held_boots0:
+        why = ("the device reset during the held note (BOOT on the wire): its "
+               "scheduled note-off is gone")
+        print(f"uart_host: FAIL -- {why}", file=sys.stderr)
+        return 1, why
     print(f"uart_host: done; device frame {st.frame}, evq {st.evq}, wrq {st.wrq}, "
           f"drops {st.drops}, errs {st.errs}, flags 0x{st.flags:02x}")
     if st.drops or st.errs or (st.flags & 0x0F):
-        print("uart_host: FAIL -- the device reported dropped or corrupted traffic",
-              file=sys.stderr)
-        return 1
-    return 0
+        why = "the device reported dropped or corrupted traffic"
+        print(f"uart_host: FAIL -- {why}", file=sys.stderr)
+        return 1, why
+    return 0, "completed"
 
 
 if __name__ == "__main__":

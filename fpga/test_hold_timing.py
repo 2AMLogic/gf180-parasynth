@@ -286,3 +286,76 @@ def test_the_held_rtl_capture_replays_the_hosts_actual_bytes(tmp_path):
 ])
 def test_rtl_hold_verdict_reads_gates_by_identity(rows, verdict):
     assert ht.rtl_hold_verdict(rows, 1920, 2)["verdict"] == verdict
+
+
+# ---- review at 6798e5be: exits, wrapped deadlines and resets ------------------
+_REVOLUTION_S = 65536 / uh.SR
+
+
+def _released(m) -> bool:
+    d = m["device"]
+    return d is not None and d["off"] is not None
+
+
+def _is_event(data: bytes) -> bool:
+    return len(data) == 10 and data[0] == uh.pkt_event(0, 0, 0, 0, 0)[0]
+
+
+def test_an_ack_one_revolution_late_is_not_certified():
+    """Every reply one counter revolution late: the 16-bit due reads as ahead
+    again, the device ACKs, and only the host clock can tell."""
+    m = ht.measure(ht.HELD_COMMANDS["held-default"], reply_delay_s=_REVOLUTION_S)
+    assert m["rc"] == 2 and "next revolution" in m["stderr_tail"], m["stderr_tail"]
+    assert m["host_timeline"] and _released(m), m.get("ambiguous")
+
+
+def test_a_one_revolution_pause_at_the_gate_off_send_is_not_certified():
+    def stall(h):
+        orig = h.ser.write
+
+        def write(data):
+            if _is_event(data):
+                h.ser.clock.sleep(_REVOLUTION_S)
+            return orig(data)
+        h.ser.write = write
+    m = ht.measure(ht.HELD_COMMANDS["held-default"], harness_hook=stall)
+    assert m["rc"] == 2 and "next revolution" in m["stderr_tail"], m["stderr_tail"]
+    assert _released(m), m.get("ambiguous")
+
+
+def test_a_refusal_inside_the_phrase_roller_releases_the_note():
+    m = ht.measure(["run", "--note", "45", "--fixture", "demo"],
+                   hold_frames=uh.hold_min_frames())
+    assert m["rc"] == 2, (m["rc"], m["stderr_tail"])
+    assert _released(m), m.get("ambiguous")
+
+
+def test_a_gate_off_dropped_as_out_of_order_releases_the_note():
+    def queued(h):
+        h.ser.write(uh.pkt_event(20_000, 0, 1, 0, 0))
+    m = ht.measure(ht.HELD_COMMANDS["held-default"], harness_hook=queued)
+    assert m["rc"] == 2 and "ERR" in m["stderr_tail"], m["stderr_tail"]
+    assert _released(m), m.get("ambiguous")
+
+
+def test_a_reset_after_the_gate_off_ack_is_not_a_success(tmp_path):
+    seen = {"event": False, "reset": False}
+
+    def reset_after_ack(h):
+        orig = h.ser.write
+
+        def write(data):
+            if seen["event"] and not seen["reset"] and data == uh.pkt_status():
+                seen["reset"] = True
+                h.ser.reset()
+            seen["event"] = seen["event"] or _is_event(data)
+            return orig(data)
+        h.ser.write = write
+    m = ht.measure(ht.HELD_COMMANDS["held-default"], harness_hook=reset_after_ack,
+                   workdir=tmp_path)
+    assert seen["reset"] and m["rc"] == 1, (m["rc"], m["stderr_tail"])
+    assert m["host_record"]["verdict"] == "REFUSED", m["host_record"]
+    assert "reset" in m["host_record"]["reason"]
+    off = ht._gate_addrs()[1]
+    assert [w for w in m["_harness"].sim.writes if w[2] == ht.SEC_VOICE and w[3] == off], \
+        "no gate-off was executed after the reset"

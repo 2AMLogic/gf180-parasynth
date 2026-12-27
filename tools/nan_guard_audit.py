@@ -1184,6 +1184,9 @@ def aggregate_sites(sources: dict[str, str],
 #: does not, because those populations are `sweep()`'s rows. They are
 #: unreachable for a different reason, and the entry says which.
 AGGREGATE_VERDICTS: dict[tuple, tuple] = {
+    ('tools/r0_capture.py', 'max', 'hold_timing_problems', 'max(est - b[0], b[1] - est)'):
+        ("UNREACHABLE", "`est` and both ends of `b` are isinstance-checked ints: the function "
+         "returns its problems before this line otherwise, so no operand can be a NaN.", None),
     # --- REACHABLE, repaired here: a reader refuses before anything aggregates
     ('tools/cymbal_band_balance.py', 'min', 'rebalance', 'min(ceiling[b] / want[b] for b in BANDS)'):
         _v(REACHABLE,

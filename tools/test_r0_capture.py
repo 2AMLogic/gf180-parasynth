@@ -1467,3 +1467,39 @@ def test_a_live_schedule_render_never_overwrites_the_frozen_references():
                     "--commands", "held-default"])
     assert code == 2
     assert {p.name: p.read_bytes() for p in rc.REFERENCES.iterdir() if p.is_file()} == before
+
+
+def test_a_bracket_wider_than_the_claimed_bound_qualifies_nothing(tmp_path):
+    rec, host = _qual_inputs(tmp_path)
+    ht_rec = host["hold_timing"]
+    est = ht_rec["gate_apply_estimate"]
+    ht_rec["gate_apply_bounds"] = [est - 2000, est + 2000]
+    assert any("gives 2000" in p for p in rc.host_log_problems(host))
+    ok, msg = rc.release_qualification({"record": rec}, host)
+    assert ok is False and "NOT EVALUATED" in msg, msg
+
+
+@pytest.mark.parametrize("image", ["r0", "r1"])
+def test_the_live_reference_replays_the_images_own_command(image, tmp_path, monkeypatch):
+    """render_one stopped at the RTL replay: what it hands the replay must be
+    the manifest command's live bytes (R1's carries its known-state start)."""
+    import hold_timing as ht
+    import verify_uart_bridge as vub
+    manifest = rc.rr.load_manifest(rc.rr.IMAGES[image]["manifest"])
+    spec = manifest["commands"]["held-default"]
+    fed = []
+    monkeypatch.setattr(vub, "simulate_replay",
+                        lambda prefix, *a, **k: fed.append(rc.rr.sha256_file(f"{prefix}.cmds")))
+    with pytest.raises(rc.rr.Refused, match="replay did not run"):
+        rc.rr.render_one("held-default", spec, manifest, tmp_path, 0.1, schedule="live")
+    want = ht.measure(rc.rr.cli_argv(spec["command"]))
+    ht.write_held_rtl_capture(want["_harness"], tmp_path / "want")
+    assert fed == [rc.rr.sha256_file(tmp_path / "want.cmds")]
+
+
+@pytest.mark.parametrize("image,frozen", [("r1", "r0"), ("r0", "r1"), ("r1", "r1")])
+def test_a_live_render_never_enters_a_frozen_set(image, frozen, capsys):
+    out = rc.rr.IMAGES[frozen]["refdir"]
+    assert rc.rr.main(["--image", image, "render", "--schedule", "live",
+                       "--out", str(out)]) == 2
+    assert "may not overwrite" in capsys.readouterr().out + capsys.readouterr().err
