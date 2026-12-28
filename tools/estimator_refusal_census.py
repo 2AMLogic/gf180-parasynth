@@ -137,7 +137,7 @@ WHAT IT IS BLIND TO, printed in every run rather than only said here:
     "UNRESOLVED .require()" with the receiver as written: an Estimate
     passed in as a parameter, read off a returned object's field, or
     produced by a closure from another module
-    (`tools/measure_repeatability.py:880`, `t20(y, sr).require("T20")` with
+    (`tools/measure_repeatability.py:871`, `t20(y, sr).require("T20")` with
     `t20 = rc._t20_ms(0.005)`) -- the one escape left in no row;
   * an ARGUMENT is not read, so `_as_float(..., finite=False)` -- the six
     documented opt-outs of the NaN check -- is credited with the check its
@@ -291,13 +291,9 @@ def is_test_file(path: pathlib.Path) -> bool:
 
 
 def _main_guard_in(tests) -> bool:
-    return any(MAIN in ast.unparse(t) for t in tests)
-
-
-def has_main_guard(tree: ast.AST) -> bool:
     """The #1763 walk's spelling of "has an entry point": an `if` whose
-    condition mentions `__main__`."""
-    return _main_guard_in(n.test for n in ast.walk(tree) if isinstance(n, ast.If))
+    condition mentions `__main__`. `tests` are every `ast.If` test of the tree."""
+    return any(MAIN in ast.unparse(t) for t in tests)
 
 
 def _git(*args: str) -> str:

@@ -142,10 +142,6 @@ def m_clear_on_accent():
     return _wrap_write(pre)
 
 
-def _patch_reset(fn):
-    return ("reset", fn)
-
-
 def m_reset_keeps_charge():
     orig = dx.DrumsFx.reset
 

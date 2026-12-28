@@ -96,12 +96,6 @@ def test_reciprocal_width_is_set_by_waveform_accuracy_not_aliasing():
     assert np.abs(fine - ref * 32768).max() <= 4
 
 
-def _single(voice, note, dur, **kw):
-    """One note through play(); returns (out, trace)."""
-    out = voice.note(note, dur, **kw)
-    return out, voice.trace
-
-
 # ---- glide (DR 0004) --------------------------------------------------------
 def test_glide_is_constant_rate_and_lands_exactly():
     """DR 0004: the increment moves by a constant RATIO per frame (a constant
