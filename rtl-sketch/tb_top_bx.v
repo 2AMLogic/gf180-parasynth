@@ -29,13 +29,27 @@
 //                  frame would move the model with it and the test could never
 //                  see it.
 //   +frames=N      run this many frames after the last write
+//
+// WHICH top the bench builds is a compile-time selection, reported by the bench
+// and checked by verify_synth_top.py against what it asked for:
+//   (default)        synth_top, the joined chip (rtl-sketch/synth_top.v)
+//   +define VOICE_ONLY   synth_top_voice, the voice alone (rtl-sketch/synth_top_voice.v,
+//                  generated from synth_top.v by tools/gen_synth_top_voice.py; issue #1049).
+// The source list differs with it -- the voice alone compiles no drum source --
+// so a launcher that dropped the define would fail to elaborate, and one that
+// elaborated the wrong top is refused on the report line below.
 `timescale 1ns/1ps
 module tb_top_bx;
     reg clk = 0, rst_n = 0;
     reg sck = 0, mosi = 0, cs_n = 1;
     wire miso, bclk, lrclk, sdata;
+`ifdef VOICE_ONLY
+    synth_top_voice dut (.clk(clk), .rst_n_pad(rst_n), .sck(sck), .mosi(mosi), .cs_n(cs_n), .miso(miso),
+                         .bclk(bclk), .lrclk(lrclk), .sdata(sdata));
+`else
     synth_top dut (.clk(clk), .rst_n_pad(rst_n), .sck(sck), .mosi(mosi), .cs_n(cs_n), .miso(miso),
                    .bclk(bclk), .lrclk(lrclk), .sdata(sdata));
+`endif
     always #40.69 clk = ~clk;                                      // 12.288 MHz
 
     // ---- the frame index: frame 0 is the first frame after the reset release ------
@@ -173,6 +187,11 @@ module tb_top_bx;
                  n_strobe, n_nostrobe, worst_cyc);
         $display("tb_top_bx: datapath busy at a tick: %0d (must be 0); overrun %0d; overflow %0d",
                  busy_at_tick, dut.overrun, dut.u_spi.overflow);
+`ifdef VOICE_ONLY
+        $display("tb_top_bx: top selection synth_top_voice (the voice alone, no drum source compiled)");
+`else
+        $display("tb_top_bx: top selection synth_top (the joined chip)");
+`endif
         if (i2s_fd) $fclose(i2s_fd);
         if (samp_fd) $fclose(samp_fd);
         if (wr_fd) $fclose(wr_fd);

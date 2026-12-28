@@ -1,132 +1,81 @@
-# The voice alone through the SPI and I2S pins (issue #1049), run on 2026-12-27 at aea94430.
-# tools/run_all.py records: command, exit status, wall seconds, the bench's own output, and the
-# sha256 of the decoded-wire and register-port files each run left in its outdir.
-# iverilog Icarus Verilog version 13.0 (stable) (v13_0)
+# The voice alone through the SPI and I2S pins (issue #1049), run on 2026-12-28 at 23287058 on loom-crew-2.
+# tools/run_all.py records: command, exit status, wall seconds, the bench's own output.
+# Icarus Verilog version 13.0 (stable) (v13_0)
 
-====================================================================================================
-$ .venv/bin/python rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --outdir rtl-sketch/build/evidence-voice-only-clean
-exit 0  (PASS, 30 s)
+==============================================================================
+PASS            33.9s  .venv/bin/python rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --outdir build/top-voice-only-clean
+              verify_synth_top: model peak |sample| 9030 of 32768 (0 frames at the rail); drums |dmix| max 0, |body| max 0, DFILT engaged in 0 frames
+              verify_synth_top: PASS -- 4837 I2S periods decoded from the wire, every one identical to the model; both channels agree; every slot 32 BCLK; the core's own stream matches too
+              verify_synth_top: top selection synth_top_voice, the voice alone, strobe cycle 171 of 256, 0 frame(s) without a sample, busy at 0 tick(s)
+              verify_synth_top: M5A path verified from SPI pins through the production voice and I2S pins
+PASS            18.7s  .venv/bin/python rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --inject DRUM_READY_STALL --expect-fail --outdir build/top-voice-only-stall
+                sim: tb_top_bx: top selection synth_top_voice (the voice alone, no drum source compiled)
+              verify_synth_top: built from 23287058, outdir /home/ubuntu/GitHub/gf180-parasynth/.loom/worktrees/issue-1049/build/top-voice-only-stall; synth_top_voice.v b2c6402bfbdb; ROMs tanh16.hex a5c4862a7e90, tanh256.hex c6e81324b225; every source from rtl-sketch/
+              verify_synth_top: FAIL -- the frame budget was not met: a datapath was busy at 4837 tick(s), overrun 1, link overflow 0, 4838 frame(s) with no sample, worst strobe cycle 0 of 256
+              verify_synth_top: negative control DRUM_READY_STALL CAUGHT (comparison failed as required)
+PASS            37.2s  .venv/bin/python rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --inject VOICE_SILENT --expect-fail --outdir build/top-voice-only-silent
+                first wire mismatch at period 296: model -22, wire 0, error +22 LSB
+                the core's own sample stream: 4542 of 4838 frames differ from the model; first at frame 295: model -22, core 0
+                the core is already wrong: the defect is upstream of the serialiser
+              verify_synth_top: negative control VOICE_SILENT CAUGHT (comparison failed as required)
+PASS            11.6s  .venv/bin/python rtl-sketch/verify_synth_top.py --voice-only --expect-fail --outdir build/top-voice-only-kit-gone
+                first wire mismatch at period 336: model 1668, wire 772, error -896 LSB
+                the core's own sample stream: 2247 of 2852 frames differ from the model; first at frame 335: model 1668, core 772
+                the core is already wrong: the defect is upstream of the serialiser
+              verify_synth_top: negative control ? CAUGHT (comparison failed as required)
+PASS            40.7s  .venv/bin/python rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --outdir build/top-joined-default
+              verify_synth_top: writes landed in frames 2..3879; modelling 4837 frames
+              verify_synth_top: model peak |sample| 9030 of 32768 (0 frames at the rail); drums |dmix| max 0, |body| max 0, DFILT engaged in 0 frames
+              verify_synth_top: PASS -- 4837 I2S periods decoded from the wire, every one identical to the model; both channels agree; every slot 32 BCLK; the core's own stream matches too
+              verify_synth_top: M5A path verified from SPI pins through the production voice and I2S pins
+==============================================================================
+5/5 passed
 
-verify_synth_top: 61 writes over the pins (61 voice, 0 drum), 957 frames after the last
-verify_synth_top: M5A controls: pulse=pulse29; effective pulse=pulse479 (47.90% duty); saw cutoff=14073 Hz; saw volume correction=+0.00000 dB
-verify_synth_top: M5A stimulus has 4 note events, smoke: envelope completion not claimed; selected filter drive 0.75; pulse pulse29; saw cutoff 14073 Hz; saw volume correction +0.00000 dB; reference sha256 a808cd22448ecea1c639f9311578eb72399f69bda373e9036174c2ca208a1f0a
-verify_synth_top: selected 2x saw + causal 2x filter candidate; compile defines: VOICE_OSC_2X, VOICE_FILTER_2X
-verify_synth_top: simulator backend iverilog; top selection WITH_DRUMS=0 (the voice alone)
-  sim: tb_top_bx: status word on MISO = 4d210001
-  sim: tb_top_bx: 61 writes sent, 4838 frames, 4837 I2S periods decoded
-  sim: tb_top_bx: transactions accepted at the pin 61, writes drained 61, landing frame differs from the pin prediction 0 times (must be 0)
-  sim: tb_top_bx: sample strobed in 4838 frames, MISSING in 0, worst strobe cycle 171 of 256
-  sim: tb_top_bx: datapath busy at a tick: 0 (must be 0); overrun 0; overflow 0
-  sim: tb_top_bx: top selection WITH_DRUMS=0 (the voice alone)
-verify_synth_top: built from aea94430, outdir /home/ubuntu/GitHub/gf180-parasynth/.loom/worktrees/issue-1049/rtl-sketch/build/evidence-voice-only-clean; synth_top.v 2aaa51be0a0c, drum_kit.v 23e97ff6e0e4, drum_regs.v 1282ebc944ee; ROMs tanh16.hex a5c4862a7e90, tanh256.hex c6e81324b225; every source from rtl-sketch/
-verify_synth_top: NOTE -- the core strobes its sample as late as cycle 171 of 256, past the LRCLK transition at 128 (33 % of the frame still spare, no overrun). A right-channel-only defect is INVISIBLE at the pins in this configuration: see the I2S_SWAP entry in the Makefile's controls target
-verify_synth_top: writes landed in frames 2..3879; modelling 4837 frames
-verify_synth_top: model peak |sample| 9030 of 32768 (0 frames at the rail); drums |dmix| max 0, |body| max 0, DFILT engaged in 0 frames
-verify_synth_top: PASS -- 4837 I2S periods decoded from the wire, every one identical to the model; both channels agree; every slot 32 BCLK; the core's own stream matches too
-verify_synth_top: top selection WITH_DRUMS=0, the voice alone, strobe cycle 171 of 256, 0 frame(s) without a sample, busy at 0 tick(s)
-verify_synth_top: M5A path verified from SPI pins through the production voice and I2S pins
+32b05fc49dc85e6d079a1423acf85fba645af6b78b67e85586979ca65a469ba8  build/top-voice-only-clean/top_i2s_VOICE_OSC_2X_VOICE_FILTER_2X_voice_only.txt
+03090f90b7d55b8dd9341bebc6fae378db4bbd20f76e5bfbf75143d1eae79f2d  build/top-voice-only-clean/top_wrs_VOICE_OSC_2X_VOICE_FILTER_2X_voice_only.txt
+d73f98925e5e9855bb12c3531c626845db8f8cacd510fbbf097368d3e2ac08df  build/top-voice-only-stall/top_i2s_VOICE_OSC_2X_VOICE_FILTER_2X_DRUM_READY_STALL_voice_only.txt
+03090f90b7d55b8dd9341bebc6fae378db4bbd20f76e5bfbf75143d1eae79f2d  build/top-voice-only-stall/top_wrs_VOICE_OSC_2X_VOICE_FILTER_2X_DRUM_READY_STALL_voice_only.txt
+d73f98925e5e9855bb12c3531c626845db8f8cacd510fbbf097368d3e2ac08df  build/top-voice-only-silent/top_i2s_VOICE_OSC_2X_VOICE_FILTER_2X_VOICE_SILENT_voice_only.txt
+03090f90b7d55b8dd9341bebc6fae378db4bbd20f76e5bfbf75143d1eae79f2d  build/top-voice-only-silent/top_wrs_VOICE_OSC_2X_VOICE_FILTER_2X_VOICE_SILENT_voice_only.txt
+d265ff8417fbb5c57e8d0270e468c81de5e08cbf11936d24ad62f64c54633b38  build/top-voice-only-kit-gone/top_i2s_base_voice_only.txt
+b2cb0895fd384524d79767d8711eec25103cdf0098d79f28e15dcb62f40f4f7a  build/top-voice-only-kit-gone/top_wrs_base_voice_only.txt
+32b05fc49dc85e6d079a1423acf85fba645af6b78b67e85586979ca65a469ba8  build/top-joined-default/top_i2s_VOICE_OSC_2X_VOICE_FILTER_2X.txt
+03090f90b7d55b8dd9341bebc6fae378db4bbd20f76e5bfbf75143d1eae79f2d  build/top-joined-default/top_wrs_VOICE_OSC_2X_VOICE_FILTER_2X.txt
 
-32b05fc49dc85e6d079a1423acf85fba645af6b78b67e85586979ca65a469ba8  rtl-sketch/build/evidence-voice-only-clean/top_i2s_VOICE_OSC_2X_VOICE_FILTER_2X_voice_only.txt  (4837 lines)
-03090f90b7d55b8dd9341bebc6fae378db4bbd20f76e5bfbf75143d1eae79f2d  rtl-sketch/build/evidence-voice-only-clean/top_wrs_VOICE_OSC_2X_VOICE_FILTER_2X_voice_only.txt  (61 lines)
+# Re-run on the merged tree (8572a489 = 23287058 + origin/main 06c53587, which changed verify_synth_top.py and the Makefile but
+# no RTL, ROM or ORFS input: git diff 23287058 8572a489 -- rtl-sketch/*.v spec/reference/tables pnr/orfs/synth_top pnr/orfs/gf180_7t is empty).
+# Same five runs, 2026-12-28:
+==============================================================================
+PASS            42.2s  .venv/bin/python rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --outdir build/top-voice-only-clean
+              verify_synth_top: model peak |sample| 9030 of 32768 (0 frames at the rail); drums |dmix| max 0, |body| max 0, DFILT engaged in 0 frames
+              verify_synth_top: PASS -- 4801 I2S periods decoded from the wire, every one identical to the model; both channels agree; every slot 32 BCLK; the core's own stream matches too
+              verify_synth_top: top selection synth_top_voice, the voice alone, strobe cycle 171 of 256, 0 frame(s) without a sample, busy at 0 tick(s)
+              verify_synth_top: M5A path verified from SPI pins through the production voice and I2S pins
+PASS            25.7s  .venv/bin/python rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --inject DRUM_READY_STALL --expect-fail --outdir build/top-voice-only-stall
+                sim: tb_top_bx: top selection synth_top_voice (the voice alone, no drum source compiled)
+              verify_synth_top: built from 8572a489, outdir /home/ubuntu/GitHub/gf180-parasynth/.loom/worktrees/issue-1049/build/top-voice-only-stall; synth_top_voice.v b2c6402bfbdb; ROMs tanh16.hex a5c4862a7e90, tanh256.hex c6e81324b225; every source from rtl-sketch/
+              verify_synth_top: FAIL -- the frame budget was not met: a datapath was busy at 4801 tick(s), overrun 1, link overflow 0, 4802 frame(s) with no sample, worst strobe cycle 0 of 256
+              verify_synth_top: negative control DRUM_READY_STALL CAUGHT (comparison failed as required)
+PASS            42.6s  .venv/bin/python rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --inject VOICE_SILENT --expect-fail --outdir build/top-voice-only-silent
+                first wire mismatch at period 241: model -22, wire 0, error +22 LSB
+                the core's own sample stream: 4561 of 4802 frames differ from the model; first at frame 240: model -22, core 0
+                the core is already wrong: the defect is upstream of the serialiser
+              verify_synth_top: negative control VOICE_SILENT CAUGHT (comparison failed as required)
+PASS            14.1s  .venv/bin/python rtl-sketch/verify_synth_top.py --voice-only --expect-fail --outdir build/top-voice-only-kit-gone
+                first wire mismatch at period 336: model 1668, wire 772, error -896 LSB
+                the core's own sample stream: 2247 of 2852 frames differ from the model; first at frame 335: model 1668, core 772
+                the core is already wrong: the defect is upstream of the serialiser
+              verify_synth_top: negative control ? CAUGHT (comparison failed as required)
+PASS            40.5s  .venv/bin/python rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --outdir build/top-joined-default
+              verify_synth_top: writes landed in frames 2..3839; modelling 4801 frames
+              verify_synth_top: model peak |sample| 9030 of 32768 (0 frames at the rail); drums |dmix| max 0, |body| max 0, DFILT engaged in 0 frames
+              verify_synth_top: PASS -- 4801 I2S periods decoded from the wire, every one identical to the model; both channels agree; every slot 32 BCLK; the core's own stream matches too
+              verify_synth_top: M5A path verified from SPI pins through the production voice and I2S pins
+==============================================================================
+5/5 passed
 
-====================================================================================================
-$ .venv/bin/python rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --outdir rtl-sketch/build/evidence-joined-default
-exit 0  (PASS, 35 s)
-
-verify_synth_top: 61 writes over the pins (61 voice, 0 drum), 957 frames after the last
-verify_synth_top: M5A controls: pulse=pulse29; effective pulse=pulse479 (47.90% duty); saw cutoff=14073 Hz; saw volume correction=+0.00000 dB
-verify_synth_top: M5A stimulus has 4 note events, smoke: envelope completion not claimed; selected filter drive 0.75; pulse pulse29; saw cutoff 14073 Hz; saw volume correction +0.00000 dB; reference sha256 a808cd22448ecea1c639f9311578eb72399f69bda373e9036174c2ca208a1f0a
-verify_synth_top: selected 2x saw + causal 2x filter candidate; compile defines: VOICE_OSC_2X, VOICE_FILTER_2X
-verify_synth_top: simulator backend iverilog; top selection WITH_DRUMS=1 (the joined chip)
-  sim: tb_top_bx: status word on MISO = 4d210001
-  sim: tb_top_bx: 61 writes sent, 4838 frames, 4837 I2S periods decoded
-  sim: tb_top_bx: transactions accepted at the pin 61, writes drained 61, landing frame differs from the pin prediction 0 times (must be 0)
-  sim: tb_top_bx: sample strobed in 4838 frames, MISSING in 0, worst strobe cycle 171 of 256
-  sim: tb_top_bx: datapath busy at a tick: 0 (must be 0); overrun 0; overflow 0
-  sim: tb_top_bx: top selection WITH_DRUMS=1 (the joined chip)
-verify_synth_top: built from aea94430, outdir /home/ubuntu/GitHub/gf180-parasynth/.loom/worktrees/issue-1049/rtl-sketch/build/evidence-joined-default; synth_top.v 2aaa51be0a0c, drum_kit.v 23e97ff6e0e4, drum_regs.v 1282ebc944ee; ROMs tanh16.hex a5c4862a7e90, tanh256.hex c6e81324b225; every source from rtl-sketch/
-verify_synth_top: NOTE -- the core strobes its sample as late as cycle 171 of 256, past the LRCLK transition at 128 (33 % of the frame still spare, no overrun). A right-channel-only defect is INVISIBLE at the pins in this configuration: see the I2S_SWAP entry in the Makefile's controls target
-verify_synth_top: writes landed in frames 2..3879; modelling 4837 frames
-verify_synth_top: model peak |sample| 9030 of 32768 (0 frames at the rail); drums |dmix| max 0, |body| max 0, DFILT engaged in 0 frames
-verify_synth_top: PASS -- 4837 I2S periods decoded from the wire, every one identical to the model; both channels agree; every slot 32 BCLK; the core's own stream matches too
-verify_synth_top: M5A path verified from SPI pins through the production voice and I2S pins
-
-32b05fc49dc85e6d079a1423acf85fba645af6b78b67e85586979ca65a469ba8  rtl-sketch/build/evidence-joined-default/top_i2s_VOICE_OSC_2X_VOICE_FILTER_2X.txt  (4837 lines)
-03090f90b7d55b8dd9341bebc6fae378db4bbd20f76e5bfbf75143d1eae79f2d  rtl-sketch/build/evidence-joined-default/top_wrs_VOICE_OSC_2X_VOICE_FILTER_2X.txt  (61 lines)
-
-====================================================================================================
-$ .venv/bin/python rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --inject DRUM_READY_STALL --expect-fail --outdir rtl-sketch/build/evidence-voice-only-stall
-exit 0  (PASS, 19 s)
-
-verify_synth_top: 61 writes over the pins (61 voice, 0 drum), 957 frames after the last
-verify_synth_top: M5A controls: pulse=pulse29; effective pulse=pulse479 (47.90% duty); saw cutoff=14073 Hz; saw volume correction=+0.00000 dB
-verify_synth_top: M5A stimulus has 4 note events, smoke: envelope completion not claimed; selected filter drive 0.75; pulse pulse29; saw cutoff 14073 Hz; saw volume correction +0.00000 dB; reference sha256 a808cd22448ecea1c639f9311578eb72399f69bda373e9036174c2ca208a1f0a
-verify_synth_top: selected 2x saw + causal 2x filter candidate; compile defines: VOICE_OSC_2X, VOICE_FILTER_2X, INJECT_BUG_DRUM_READY_STALL
-verify_synth_top: simulator backend iverilog; top selection WITH_DRUMS=0 (the voice alone)
-  sim: tb_top_bx: status word on MISO = 4d210001
-  sim: tb_top_bx: 61 writes sent, 4838 frames, 4837 I2S periods decoded
-  sim: tb_top_bx: transactions accepted at the pin 61, writes drained 61, landing frame differs from the pin prediction 0 times (must be 0)
-  sim: tb_top_bx: sample strobed in 0 frames, MISSING in 4838, worst strobe cycle 0 of 256
-  sim: tb_top_bx: datapath busy at a tick: 4837 (must be 0); overrun 1; overflow 0
-  sim: tb_top_bx: top selection WITH_DRUMS=0 (the voice alone)
-verify_synth_top: built from aea94430, outdir /home/ubuntu/GitHub/gf180-parasynth/.loom/worktrees/issue-1049/rtl-sketch/build/evidence-voice-only-stall; synth_top.v 2aaa51be0a0c, drum_kit.v 23e97ff6e0e4, drum_regs.v 1282ebc944ee; ROMs tanh16.hex a5c4862a7e90, tanh256.hex c6e81324b225; every source from rtl-sketch/
-verify_synth_top: FAIL -- the frame budget was not met: a datapath was busy at 4837 tick(s), overrun 1, link overflow 0, 4838 frame(s) with no sample, worst strobe cycle 0 of 256
-verify_synth_top: negative control DRUM_READY_STALL CAUGHT (comparison failed as required)
-
-d73f98925e5e9855bb12c3531c626845db8f8cacd510fbbf097368d3e2ac08df  rtl-sketch/build/evidence-voice-only-stall/top_i2s_VOICE_OSC_2X_VOICE_FILTER_2X_DRUM_READY_STALL_voice_only.txt  (4837 lines)
-03090f90b7d55b8dd9341bebc6fae378db4bbd20f76e5bfbf75143d1eae79f2d  rtl-sketch/build/evidence-voice-only-stall/top_wrs_VOICE_OSC_2X_VOICE_FILTER_2X_DRUM_READY_STALL_voice_only.txt  (61 lines)
-
-====================================================================================================
-$ .venv/bin/python rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --inject VOICE_SILENT --expect-fail --outdir rtl-sketch/build/evidence-voice-only-silent
-exit 0  (PASS, 27 s)
-
-verify_synth_top: 61 writes over the pins (61 voice, 0 drum), 957 frames after the last
-verify_synth_top: M5A controls: pulse=pulse29; effective pulse=pulse479 (47.90% duty); saw cutoff=14073 Hz; saw volume correction=+0.00000 dB
-verify_synth_top: M5A stimulus has 4 note events, smoke: envelope completion not claimed; selected filter drive 0.75; pulse pulse29; saw cutoff 14073 Hz; saw volume correction +0.00000 dB; reference sha256 a808cd22448ecea1c639f9311578eb72399f69bda373e9036174c2ca208a1f0a
-verify_synth_top: selected 2x saw + causal 2x filter candidate; compile defines: VOICE_OSC_2X, VOICE_FILTER_2X, INJECT_BUG_VOICE_SILENT
-verify_synth_top: simulator backend iverilog; top selection WITH_DRUMS=0 (the voice alone)
-  sim: tb_top_bx: status word on MISO = 4d210001
-  sim: tb_top_bx: 61 writes sent, 4838 frames, 4837 I2S periods decoded
-  sim: tb_top_bx: transactions accepted at the pin 61, writes drained 61, landing frame differs from the pin prediction 0 times (must be 0)
-  sim: tb_top_bx: sample strobed in 4838 frames, MISSING in 0, worst strobe cycle 171 of 256
-  sim: tb_top_bx: datapath busy at a tick: 0 (must be 0); overrun 0; overflow 0
-  sim: tb_top_bx: top selection WITH_DRUMS=0 (the voice alone)
-verify_synth_top: built from aea94430, outdir /home/ubuntu/GitHub/gf180-parasynth/.loom/worktrees/issue-1049/rtl-sketch/build/evidence-voice-only-silent; synth_top.v 2aaa51be0a0c, drum_kit.v 23e97ff6e0e4, drum_regs.v 1282ebc944ee; ROMs tanh16.hex a5c4862a7e90, tanh256.hex c6e81324b225; every source from rtl-sketch/
-verify_synth_top: NOTE -- the core strobes its sample as late as cycle 171 of 256, past the LRCLK transition at 128 (33 % of the frame still spare, no overrun). A right-channel-only defect is INVISIBLE at the pins in this configuration: see the I2S_SWAP entry in the Makefile's controls target
-verify_synth_top: writes landed in frames 2..3879; modelling 4837 frames
-verify_synth_top: model peak |sample| 9030 of 32768 (0 frames at the rail); drums |dmix| max 0, |body| max 0, DFILT engaged in 0 frames
-verify_synth_top: FAIL -- of 4837 decoded I2S periods: 4541 differ from the model, 0 have L != R, 0 have a slot that is not 32 BCLK
-  first wire mismatch at period 296: model -22, wire 0, error +22 LSB
-  the core's own sample stream: 4542 of 4838 frames differ from the model; first at frame 295: model -22, core 0
-  the core is already wrong: the defect is upstream of the serialiser
-verify_synth_top: negative control VOICE_SILENT CAUGHT (comparison failed as required)
-
-d73f98925e5e9855bb12c3531c626845db8f8cacd510fbbf097368d3e2ac08df  rtl-sketch/build/evidence-voice-only-silent/top_i2s_VOICE_OSC_2X_VOICE_FILTER_2X_VOICE_SILENT_voice_only.txt  (4837 lines)
-03090f90b7d55b8dd9341bebc6fae378db4bbd20f76e5bfbf75143d1eae79f2d  rtl-sketch/build/evidence-voice-only-silent/top_wrs_VOICE_OSC_2X_VOICE_FILTER_2X_VOICE_SILENT_voice_only.txt  (61 lines)
-
-====================================================================================================
-$ .venv/bin/python rtl-sketch/verify_synth_top.py --voice-only --expect-fail --outdir rtl-sketch/build/evidence-voice-only-kit-gone
-exit 0  (PASS, 8 s)
-
-verify_synth_top: 504 writes over the pins (48 voice, 456 drum), 1500 frames after the last
-verify_synth_top: stimulus covers 11 of 11 circuits and 16 of 16 sounds (BD, SD, LT, HT, CH, OH, CP, CB, MT, CL, CY; swapped to LC, MC, HC, CL, MA), both pages reset while sounding
-verify_synth_top: selected legacy single-rate waveform; compile defines: (none)
-verify_synth_top: simulator backend iverilog; top selection WITH_DRUMS=0 (the voice alone)
-  sim: tb_top_bx: status word on MISO = 4d210001
-  sim: tb_top_bx: 504 writes sent, 2852 frames, 2851 I2S periods decoded
-  sim: tb_top_bx: transactions accepted at the pin 504, writes drained 504, landing frame differs from the pin prediction 0 times (must be 0)
-  sim: tb_top_bx: sample strobed in 2852 frames, MISSING in 0, worst strobe cycle 118 of 256
-  sim: tb_top_bx: datapath busy at a tick: 0 (must be 0); overrun 0; overflow 0
-  sim: tb_top_bx: top selection WITH_DRUMS=0 (the voice alone)
-verify_synth_top: built from aea94430, outdir /home/ubuntu/GitHub/gf180-parasynth/.loom/worktrees/issue-1049/rtl-sketch/build/evidence-voice-only-kit-gone; synth_top.v 2aaa51be0a0c, drum_kit.v 23e97ff6e0e4, drum_regs.v 1282ebc944ee; ROMs tanh16.hex a5c4862a7e90, tanh256.hex c6e81324b225; every source from rtl-sketch/
-verify_synth_top: writes landed in frames 2..1353; modelling 2854 frames
-verify_synth_top: model peak |sample| 32768 of 32768 (349 frames at the rail); drums |dmix| max 60952, |body| max 172093, DFILT engaged in 139 frames
-verify_synth_top: FAIL -- of 2851 decoded I2S periods: 2245 differ from the model, 0 have L != R, 0 have a slot that is not 32 BCLK
-  first wire mismatch at period 336: model 1668, wire 772, error -896 LSB
-  the core's own sample stream: 2247 of 2852 frames differ from the model; first at frame 335: model 1668, core 772
-  the core is already wrong: the defect is upstream of the serialiser
-verify_synth_top: negative control ? CAUGHT (comparison failed as required)
-
-d265ff8417fbb5c57e8d0270e468c81de5e08cbf11936d24ad62f64c54633b38  rtl-sketch/build/evidence-voice-only-kit-gone/top_i2s_base_voice_only.txt  (2851 lines)
-b2cb0895fd384524d79767d8711eec25103cdf0098d79f28e15dcb62f40f4f7a  rtl-sketch/build/evidence-voice-only-kit-gone/top_wrs_base_voice_only.txt  (504 lines)
-
+a7352bbb716630a6954198e758acb4991babef44d1cd1ba60acb09e5be6cbb50  build/top-voice-only-clean/top_i2s_VOICE_OSC_2X_VOICE_FILTER_2X_voice_only.txt
+b20121a564f2a73cd26b646d7505ba2cc0e7e2ad85032b1eb4eed793fa7dcbb2  build/top-voice-only-stall/top_i2s_VOICE_OSC_2X_VOICE_FILTER_2X_DRUM_READY_STALL_voice_only.txt
+b20121a564f2a73cd26b646d7505ba2cc0e7e2ad85032b1eb4eed793fa7dcbb2  build/top-voice-only-silent/top_i2s_VOICE_OSC_2X_VOICE_FILTER_2X_VOICE_SILENT_voice_only.txt
+d265ff8417fbb5c57e8d0270e468c81de5e08cbf11936d24ad62f64c54633b38  build/top-voice-only-kit-gone/top_i2s_base_voice_only.txt
+a7352bbb716630a6954198e758acb4991babef44d1cd1ba60acb09e5be6cbb50  build/top-joined-default/top_i2s_VOICE_OSC_2X_VOICE_FILTER_2X.txt

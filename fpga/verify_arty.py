@@ -55,9 +55,9 @@ def main(argv=None):
     bench.write_text(adapted_bench())
     original = top.resolve_sources
 
-    def sources(rtl_dir):
+    def sources(rtl_dir, voice_only=False):
         resolved = [(n, str(bench) if n == "tb_top_bx.v" else p)
-                    for n, p in original(rtl_dir)]
+                    for n, p in original(rtl_dir, voice_only)]
         return resolved + [("arty_a7_top.v", str(args.rtl.resolve()))]
 
     top.resolve_sources = sources

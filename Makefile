@@ -157,8 +157,10 @@ verify:
 	  "$(PY) rtl-sketch/verify_voice.py --set quick --only waves3 --filter2x --outdir build/voice-filter2x" \
 	  "$(PY) tools/verify_voice_scoped.py --extremes-index 0 --osc2x --filter2x --outdir build/voice-allmax-354" \
 	  "$(PY) rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --outdir build/top-m5a-filter2x" \
+	  "$(PY) rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --outdir build/top-voice-only-m5a-f2x" \
 	  "$(PY) rtl-sketch/verify_synth_top.py --drum-solo SD --drum-seconds 0.15 --outdir build/top-drum-solo-smoke" \
 	  "$(PY) tools/gen_rate_conv_2x.py --check" \
+	  "$(PY) tools/gen_synth_top_voice.py --check" \
 	  "$(PY) tools/verify_rate_conv_2x.py" \
 	  "$(PY) tools/verify_mono_case.py" \
 	  "$(PY) fpga/verify_fixture.py --outdir build/fx-base" \
@@ -676,6 +678,7 @@ controls:
 	  "@baseline=top-solo-sd $(PY) rtl-sketch/verify_synth_top.py --drum-solo SD --drum-seconds 0.15 --outdir build/top-clean-solo-sd" \
 	  "@baseline=top-2x $(PY) rtl-sketch/verify_synth_top.py --osc2x --outdir build/top-clean-2x" \
 	  "@baseline=top-default $(PY) rtl-sketch/verify_synth_top.py --outdir build/top-clean-default" \
+	  "@baseline=top-voice-only $(PY) rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --outdir build/top-clean-voice-only" \
 	  "@baseline=ctl $(PY) rtl-sketch/verify_ctl.py --outdir build/ctl-clean" \
 	  "@baseline=drums $(PY) rtl-sketch/verify_drums.py --short --outdir build/drum-clean" \
 	  "@baseline=fixture $(PY) fpga/verify_fixture.py --outdir build/fx-clean" \
@@ -723,6 +726,9 @@ controls:
 	  "@after=top-default $(PY) rtl-sketch/verify_synth_top.py --inject DRUM_STOPS8 --expect-fail --outdir build/top-stops8" \
 	  "@after=top-default $(PY) rtl-sketch/verify_synth_top.py --inject DRUM_BUS_STALE --expect-fail --outdir build/top-busstale" \
 	  "@after=top-default $(PY) rtl-sketch/verify_synth_top.py --inject DRUM_DONE_NOWAIT --expect-fail --outdir build/top-nowait" \
+	  "@after=top-voice-only $(PY) rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --inject DRUM_READY_STALL --expect-fail --outdir build/top-voice-only-stall" \
+	  "@after=top-voice-only $(PY) rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --inject VOICE_SILENT --expect-fail --outdir build/top-voice-only-silent" \
+	  "@after=top-default $(PY) rtl-sketch/verify_synth_top.py --inject DRUMS_ABSENT --expect-fail --outdir build/top-voice-only-kit-gone" \
 	  "$(PY) tools/run_case.py --inject MONO_PITCH_UP_25_CENTS M5B --results build/case-m5b-pitch --expect changed" \
 	  "@after=fixture $(PY) fpga/verify_fixture.py --wrong no-coef-seq --expect-fail --outdir build/fx-nocoef" \
 	  "@after=fixture $(PY) fpga/verify_fixture.py --wrong drop-restore --expect-fail --outdir build/fx-droprest" \

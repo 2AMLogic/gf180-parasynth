@@ -110,6 +110,12 @@ def refuse_mutation(text: str, *, refuse=ValueError, prefix: str = "") -> None:
         raise refuse(f"{prefix}mutation runs cannot provide sound evidence")
 
 
+#: How verify_synth_top says it built the voice alone (--voice-only).
+_VOICE_ONLY_RECORD = re.compile(
+    r"[ \t]*verify_synth_top: (?:top selection (?:asked for )?synth_top_voice\b"
+    r"|selected .*; compile defines: .*\bVOICE_ONLY\b).*")
+
+
 def record_counts(text: str) -> dict[str, int]:
     """How many whole once-per-run records `text` holds, by record name."""
     counts = {name: 0 for name, _ in ONE_RUN_RECORDS}
@@ -131,6 +137,9 @@ def validate_clean_pass(text: str, *, wav_sha256: str | None = None,
     transcripts says which one it refused.
     """
     refuse_mutation(text, refuse=refuse, prefix=prefix)
+    if any(_VOICE_ONLY_RECORD.fullmatch(line) for line in _record_lines(text)):
+        raise refuse(f"{prefix}the report is of the voice-only top (synth_top_voice); a score "
+                     "needs the joined design")
     offending = next((token for token in FORBIDDEN if token in text), None)
     if offending is not None:
         raise refuse(f"{prefix}the report is not a clean PASS of the whole-chip comparison: "

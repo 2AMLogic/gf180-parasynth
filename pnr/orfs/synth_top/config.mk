@@ -55,8 +55,19 @@ export VERILOG_INCLUDE_DIRS = $(RTL)
 # through the pins (--m5a-smoke --filter2x), is the 2x saw + 2x filter:
 #     VERILOG_DEFINES='-DVOICE_OSC_2X -DVOICE_FILTER_2X'
 # Pass it on the make command line and record it with the number. The two differ in area.
-# The voice-alone runs of issue #1049 also used a synth_top parameter, WITH_DRUMS, that is not
-# on main yet (docs/pnr-voice-only.md section 6).
+#
+# THE VOICE ALONE (issue #1049): VOICE_ONLY=1 on the command line synthesises
+# rtl-sketch/synth_top_voice.v as the top and lists no drum source at all. That file is
+# generated from synth_top.v by tools/gen_synth_top_voice.py (its --check is in make
+# verify): the same link, voice, ladder, VCA, I2S and frame schedule, with the drum
+# section replaced by its tie-offs. synth_top.v itself is NOT given a parameter for this:
+# it is a compiled source of the Arty image and its published verification binds to its
+# exact bytes (docs/pnr-voice-only.md section 6). pnr/orfs/voice_only_fit.py report
+# requires VOICE_ONLY=1 on a voice arm's recorded command.
+ifeq ($(VOICE_ONLY),1)
+export DESIGN_NAME     = synth_top_voice
+export VERILOG_FILES   = $(RTL)/synth_top_voice.v $(RTL)/spi_ctl.v $(RTL)/voice_dp.v $(RTL)/recip_div.v $(RTL)/ladder_dp_n.v $(RTL)/i2s_tx.v $(RTL)/osc_2x_saw_bank.v $(RTL)/osc_2x_saw_path.v $(RTL)/polyblep_saw_pair.v $(RTL)/osc_substep_pair.v $(RTL)/decimate_2x_tm_sym.v $(RTL)/rate_conv_2x.v
+endif
 export SDC_FILE        = $(DESIGN_DIR)/constraint.sdc
 # voice_dp's sine (256 x 16) / g (129 x 16) / kc (33 x 16) tables and the ladder's tanh16 are
 # $readmemh'd reg arrays; yosys folds them into $mem and the default SYNTH_MEMORY_MAX_BITS=4096

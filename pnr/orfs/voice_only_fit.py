@@ -2,8 +2,8 @@
 """Voice-only quarter-slot fit (issue #1049): the controls and the verdict, from files.
 
     voice_only_fit.py control  ARCHIVED_1_synth.json REPLAY_1_synth.json
-    voice_only_fit.py hierarchy --drums | --no-drums [--chparam WITH_DRUMS=0] [-D DEFINE]...
-                                 (--rtlil FILE | --top synth_top SOURCES...) [--yosys BIN]
+    voice_only_fit.py hierarchy --drums | --no-drums [--chparam NAME=VALUE] [-D DEFINE]...
+                                 (--rtlil FILE | --top NAME SOURCES...) [--yosys BIN]
     voice_only_fit.py report   EVIDENCE_DIR
 
 Three questions, each with its own refusal. Exit status is the repository's
@@ -19,22 +19,29 @@ control   Replay of the archived synthesis against the archived metrics, at
 hierarchy  What the design contains, read from the elaborated cells and not
           from the source text. --no-drums requires the voice, the ladder,
           spi_ctl and i2s_tx each exactly once and no drum_regs or drum_kit
-          cell anywhere. --drums is the negative control: the same four
-          present, and the absence assertion must REJECT, naming the two drum
-          instances and nothing else. A control that rejects the wrong cells,
-          or rejects for another reason, is not a control.
+          cell anywhere; it is asked of the voice-alone top, synth_top_voice
+          (rtl-sketch/synth_top_voice.v, generated from synth_top.v; the ORFS
+          flow builds it with VOICE_ONLY=1). --drums is the negative control,
+          asked of synth_top: the same four present, and the absence assertion
+          must REJECT, naming the two drum instances and nothing else. A control
+          that rejects the wrong cells, or rejects for another reason, is not a
+          control.
 
 report    First qualify this batch's sibling control-replay-d1e5068 against the
-          archive and its recorded source paths. Only then read placement from
-          the run's own stage files (an evidence directory in the layout of
+          archive and its recorded source paths. Only then read the arm's own
+          stage files (an evidence directory in the layout of
           pnr/orfs/evidence/voice_only/), each matching the digest in that
-          arm's receipt of a successful placement run on the pinned image whose
-          command selected the voice the arm is named for. It
-          re-derives every number it prints: rectangles from the floorplan
-          log, utilisation from the placed area over the fixed core, headroom
-          as the difference. A die that is not the quarter slot, an unexplained
-          tool error, a detailed placement that did not finish cleanly, or a
-          missing input is REFUSED, never a verdict.
+          arm's receipt of a successful run on the pinned image whose command
+          selected the voice the arm is named for. Two verdicts, each re-derived:
+          DOES NOT FIT (exit 1) when the synthesised standard cells alone exceed
+          the fixed core -- a utilisation above 100 % is an impossibility, not a
+          density, so no placement is consulted and no placement number is
+          printed; FITS AT PLACEMENT (exit 0) only from a completed detailed
+          placement with zero final violations, its rectangles read from the
+          floorplan log, utilisation from the placed area over the fixed core and
+          headroom as the difference. A die that is not the quarter slot, an
+          unexplained tool error, a detailed placement that did not finish
+          cleanly, or a missing input is REFUSED, never a verdict.
 """
 from __future__ import annotations
 
@@ -272,18 +279,19 @@ def _rects_from_log(path: str) -> dict:
 
 
 # What each voice arm claims to have synthesised: its flow variant and its defines.
-# Both select the voice alone, by WITH_DRUMS=0.
+# Both select the voice alone, by VOICE_ONLY=1 (synth_top_voice.v, no drum source).
 SHIP_DEFINES = ["-DVOICE_FILTER_2X", "-DVOICE_OSC_2X"]
 ARMS = {"legacy": ("voice_legacy", []), "ship": ("voice_ship", SHIP_DEFINES)}
 # The only make words a fit run may carry. Anything else (VERILOG_FILES,
-# DESIGN_CONFIG, SYNTH_HIERARCHICAL, ...) could change what was synthesised.
+# DESIGN_CONFIG, VERILOG_TOP_PARAMS, SYNTH_HIERARCHICAL, ...) could change what
+# was synthesised.
 MAKE_GOALS = {"synth", "floorplan", "place", "finish"}
-MAKE_VARS = {"FLOW_VARIANT", "DIE_AREA", "CORE_AREA", "PLACE_DENSITY", "VERILOG_TOP_PARAMS",
-             "VERILOG_DEFINES"}
+MAKE_VARS = {"FLOW_VARIANT", "DIE_AREA", "CORE_AREA", "PLACE_DENSITY", "VERILOG_DEFINES", "VOICE_ONLY"}
 
 
-def check_selection(name: str, flow_variant: str, make_args: list[str]) -> None:
-    """The arm's NAME is what gets quoted, so its recorded run must have built that voice."""
+def check_selection(name: str, flow_variant: str, make_args: list[str]) -> set:
+    """The arm's NAME is what gets quoted, so its recorded run must have built that voice.
+    Returns the make goals it ran; whether placement is among them is the verdict's call."""
     claim = re.fullmatch(r"voice-(legacy|ship)-[0-9a-f]+", name)
     if not claim:
         raise ValueError(f"{name} does not name a voice-legacy or voice-ship arm")
@@ -299,13 +307,60 @@ def check_selection(name: str, flow_variant: str, make_args: list[str]) -> None:
             values[key] = value
         else:
             raise ValueError(f"the arm's command carries {arg!r}, which may change the selection")
-    if values.get("VERILOG_TOP_PARAMS", "").split() != ["WITH_DRUMS", "0"]:
-        raise ValueError(f"{name} needs VERILOG_TOP_PARAMS='WITH_DRUMS 0', the voice alone")
+    if values.get("VOICE_ONLY") != "1":
+        raise ValueError(f"{name} needs VOICE_ONLY=1, the voice alone (synth_top_voice, no drum source)")
     got = sorted(values.get("VERILOG_DEFINES", "").split())
     if got != defines:
         raise ValueError(f"{name} needs VERILOG_DEFINES {defines}, the command has {got}")
-    if not goals & {"place", "finish"}:
-        raise ValueError("the arm's command did not run detailed placement")
+    return goals
+
+
+def _cells(metrics: dict, stage: str) -> tuple:
+    """(count, area) of the standard cells a stage recorded, or REFUSED if it did not."""
+    try:
+        count = int(metrics[f"{stage}__design__instance__count__stdcell"])
+        area = float(metrics[f"{stage}__design__instance__area__stdcell"])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError(f"1_synth.json does not record a synthesised standard-cell count and area")
+    if not (count > 0 and math.isfinite(area) and area > 0):
+        raise ValueError(f"1_synth.json records {count} cells of {area} um2: not a synthesised design")
+    return count, area
+
+
+def _error_lines(*logs) -> str | None:
+    for lp in logs:
+        # OpenROAD writes `[ERROR DPL-0034] message` -- the bracket closes after the
+        # code, so a test for the literal `[ERROR]` never fires on a real one. It did
+        # not, on this tool's first version, and the injected-line control caught it.
+        errs = [ln.rstrip() for ln in open(lp, errors="replace") if ERROR_LINE.search(ln)]
+        if errs:
+            return (f"{os.path.basename(lp)} carries {len(errs)} tool error line(s); first: "
+                    f"{errs[0][:160]}")
+    return None
+
+
+def _floorplan_problem(floor: dict | None, fp_log: str, tap_log: str) -> str | None:
+    """Why the recorded floorplan is not a clean floorplan of the quarter slot, or None."""
+    missing = [os.path.basename(p) for p in (fp_log, tap_log) if not os.path.exists(p)]
+    if floor is None:
+        missing.insert(0, "2_1_floorplan.json")
+    if missing:
+        return f"the run floorplanned but lacks {', '.join(missing)}; nothing is concluded"
+    why = _error_lines(fp_log, tap_log)
+    if why:
+        return why
+    rects = _rects_from_log(fp_log)
+    for tag, want in (("die", DIE), ("core", CORE)):
+        got = rects.get(tag)
+        if got is None:
+            return f"the floorplan log does not print the {tag} rectangle"
+        if any(abs(g - w) > 0.01 for g, w in zip(got, want)):
+            return f"the floorplan used {tag} {got}, not the fixed quarter-slot {want}"
+    for key, want in (("floorplan__design__die__area", DIE_AREA),
+                      ("floorplan__design__core__area", CORE_AREA)):
+        if key not in floor or not _eq(floor[key], want, 5.0):
+            return f"floorplan reports {key} {floor.get(key)}, not the fixed {want:.0f}"
+    return None
 
 
 def report(evidence_dir: str, out=None) -> int:
@@ -349,12 +404,11 @@ def report(evidence_dir: str, out=None) -> int:
     synth, floor, place = load("1_synth.json"), load("2_1_floorplan.json"), load("3_5_place_dp.json")
     fp_log, dp_log, gp_log, tap_log = (os.path.join(evidence_dir, n) for n in (
         "2_1_floorplan.log", "3_5_place_dp.log", "3_3_place_gp.log", "2_3_floorplan_tapcell.log"))
-    missing = [n for n, j in (("1_synth.json", synth), ("2_1_floorplan.json", floor),
-                              ("3_5_place_dp.json", place)) if j is None]
-    missing += [os.path.basename(p) for p in (fp_log, dp_log, gp_log, tap_log) if not os.path.exists(p)]
-    if missing:
-        return refuse(f"{evidence_dir} lacks {', '.join(missing)}; nothing is concluded")
-    # Stage files are picked up by name: each must be one this arm's own run wrote.
+    if synth is None:
+        return refuse(f"{evidence_dir} lacks 1_synth.json; nothing is concluded")
+    # The arm's receipt binds the synthesis stage whatever the verdict is going to
+    # be. Stage files are picked up by name: 1_synth.json must be the one this
+    # arm's own run wrote.
     try:
         if measured["name"] != run_dir.resolve().name:
             raise ValueError(f"the receipt is for {measured['name']}, not {run_dir.resolve().name}")
@@ -363,25 +417,72 @@ def report(evidence_dir: str, out=None) -> int:
         source, prefix = measured["source_tree"], "git archive of the commit, staged at "
         tree = source[len(prefix):] if source.startswith(prefix) else None
         _, targets = parse_invocation(measured["command"], tree, measured["flow_variant"], IMAGE)
-        check_selection(measured["name"], measured["flow_variant"], targets)
-        for name in ("1_synth.json", "2_1_floorplan.json", "3_5_place_dp.json", "2_1_floorplan.log",
+        goals = check_selection(measured["name"], measured["flow_variant"], targets)
+        # A run that recorded a floorplan promises its files: a missing one is a refusal.
+        floorplanned = bool(goals & {"floorplan", "place", "finish"})
+        floor_files = ("2_1_floorplan.json", "2_1_floorplan.log", "2_3_floorplan_tapcell.log")
+        for name in ("1_synth.json",) + floor_files:
+            if not (floorplanned and name in floor_files) and not os.path.exists(run_dir / name):
+                continue
+            if measured["files_sha256"].get(name) != sha256(run_dir / name):
+                raise ValueError(f"{name} is not the file in this arm's receipt")
+    except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
+        return refuse(f"voice run provenance: {exc}")
+    for name, j in (("1_synth.json", synth), ("2_1_floorplan.json", floor)):
+        errs = sum(v for k, v in j.items() if k.endswith("errors__count")) if j else 0
+        if errs:
+            return refuse(f"{name} records {errs} flow error(s)")
+
+    # ---- the physical limit, read before any placement file ----
+    # Standard cells that occupy more area than the core cannot be placed legally
+    # whatever the placer does: a utilisation above 100 % is not a density, it is
+    # an impossibility. This is the one outcome that needs no placement run, and
+    # it withholds every placement number.
+    try:
+        synth_count, synth_area = _cells(synth, "synth")
+    except ValueError as exc:
+        return refuse(str(exc))
+    # A recorded floorplan must be of the quarter slot before EITHER verdict cites it.
+    if floorplanned:
+        why = _floorplan_problem(floor, fp_log, tap_log)
+        if why:
+            return refuse(why)
+    if synth_area > CORE_AREA:
+        util = floor.get("floorplan__design__instance__utilization") if floor else None
+        res = dict(verdict="does_not_fit",
+                   die_um=DIE, core_um=CORE, die_area_um2=round(DIE_AREA, 1), core_area_um2=round(CORE_AREA, 1),
+                   synth_stdcell_count=synth_count, synth_stdcell_area_um2=synth_area,
+                   synth_core_utilization=round(synth_area / CORE_AREA, 6),
+                   floorplan_utilization=util,
+                   core_shortfall_um2=round(synth_area - CORE_AREA, 1))
+        print(json.dumps(res, indent=1), file=out)
+        print(f"voice_only_fit: DOES NOT FIT -- {synth_count:,} synthesised standard cells of "
+              f"{synth_area:,.0f} um2 exceed the {CORE_AREA:,.0f} um2 quarter-slot core "
+              f"({100 * synth_area / CORE_AREA:.1f} %); no legal placement exists and none was consulted"
+              + (f"; the flow's own floorplan stage reports {100 * util:.1f} %" if util else "")
+              + f"; the cells overrun the core by {synth_area - CORE_AREA:,.0f} um2", file=out)
+        return 1
+
+    # ---- placement evidence, for an arm whose cells fit at synthesis ----
+    missing = [n for n, j in (("2_1_floorplan.json", floor), ("3_5_place_dp.json", place)) if j is None]
+    missing += [os.path.basename(p) for p in (fp_log, dp_log, gp_log, tap_log) if not os.path.exists(p)]
+    if missing:
+        return refuse(f"{evidence_dir} lacks {', '.join(missing)}; nothing is concluded")
+    try:
+        if not goals & {"place", "finish"}:
+            raise ValueError("the arm's command did not run detailed placement")
+        for name in ("2_1_floorplan.json", "3_5_place_dp.json", "2_1_floorplan.log",
                      "3_5_place_dp.log", "3_3_place_gp.log", "2_3_floorplan_tapcell.log"):
             if measured["files_sha256"].get(name) != sha256(run_dir / name):
                 raise ValueError(f"{name} is not the file in this arm's receipt")
     except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
         return refuse(f"voice run provenance: {exc}")
-    for name, j in (("1_synth.json", synth), ("2_1_floorplan.json", floor), ("3_5_place_dp.json", place)):
-        errs = sum(v for k, v in j.items() if k.endswith("errors__count"))
-        if errs:
-            return refuse(f"{name} records {errs} flow error(s)")
-    for lp in (fp_log, dp_log, gp_log, tap_log):
-        # OpenROAD writes `[ERROR DPL-0034] message` -- the bracket closes after the
-        # code, so a test for the literal `[ERROR]` never fires on a real one. It did
-        # not, on this tool's first version, and the injected-line control caught it.
-        errs = [ln.rstrip() for ln in open(lp, errors="replace") if ERROR_LINE.search(ln)]
-        if errs:
-            return refuse(f"{os.path.basename(lp)} carries {len(errs)} tool error line(s); first: "
-                          f"{errs[0][:160]}")
+    errs = sum(v for k, v in place.items() if k.endswith("errors__count"))
+    if errs:
+        return refuse(f"3_5_place_dp.json records {errs} flow error(s)")
+    why = _error_lines(fp_log, dp_log, gp_log, tap_log)
+    if why:
+        return refuse(why)
     dp_text = open(dp_log, errors="replace").read()
     clean = _check_placement_clean(dp_text)
     if not PLACED_OK.search(dp_text) or clean is None:
@@ -389,17 +490,9 @@ def report(evidence_dir: str, out=None) -> int:
                       "check_placement counts")
     if any(clean.values()):
         return refuse(f"check_placement's final counts are not all zero: {clean}")
-    rects = _rects_from_log(fp_log)
-    for tag, want in (("die", DIE), ("core", CORE)):
-        got = rects.get(tag)
-        if got is None:
-            return refuse(f"the floorplan log does not print the {tag} rectangle")
-        if any(abs(g - w) > 0.01 for g, w in zip(got, want)):
-            return refuse(f"the floorplan used {tag} {got}, not the fixed quarter-slot {want}")
-    for key, want in (("floorplan__design__die__area", DIE_AREA),
-                      ("floorplan__design__core__area", CORE_AREA)):
-        if key not in floor or not _eq(floor[key], want, 5.0):
-            return refuse(f"floorplan reports {key} {floor.get(key)}, not the fixed {want:.0f}")
+    why = _floorplan_problem(floor, fp_log, tap_log)
+    if why:
+        return refuse(why)
     if place.get("detailedplace__design__violations") != 0:
         return refuse(f"detailed placement reports {place.get('detailedplace__design__violations')} "
                       f"violation(s): not a legal placement")
@@ -433,8 +526,7 @@ def report(evidence_dir: str, out=None) -> int:
                       "final density, the tapcells and the endcaps")
     res = dict(verdict="fits_at_placement",
                die_um=DIE, core_um=CORE, die_area_um2=round(DIE_AREA, 1), core_area_um2=round(CORE_AREA, 1),
-               synth_stdcell_count=int(synth["synth__design__instance__count__stdcell"]),
-               synth_stdcell_area_um2=float(synth["synth__design__instance__area__stdcell"]),
+               synth_stdcell_count=synth_count, synth_stdcell_area_um2=synth_area,
                floorplan_stdcell_count=int(floor["floorplan__design__instance__count__stdcell"]),
                floorplan_stdcell_area_um2=float(floor["floorplan__design__instance__area__stdcell"]),
                floorplan_utilization=float(floor["floorplan__design__instance__utilization"]),

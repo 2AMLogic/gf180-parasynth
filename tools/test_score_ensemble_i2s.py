@@ -140,7 +140,7 @@ def test_ensemble_schedule_digest_survives_replacement_after_atomic_publish(
     wire.write_text("0 123 123 32 32\n")
     core.write_text("0 123\n")
     simulation = {
-        "sources": vst.resolve_sources(None), "wrs": writes, "i2s": wire, "samp": core,
+        "top_selection": "synth_top", "sources": vst.resolve_sources(None), "wrs": writes, "i2s": wire, "samp": core,
         "report": ["datapath busy at a tick: 0; overrun 0; overflow 0",
                    "sample strobed in 1 frames, MISSING in 0, worst strobe cycle 100"],
     }
