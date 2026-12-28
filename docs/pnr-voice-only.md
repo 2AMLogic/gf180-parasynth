@@ -156,6 +156,15 @@ no drum stimulus, the voice alone is the joined chip. Transcript:
 `evidence/voice_only/pin-bench.txt`. These runs are in `make verify` (the clean run)
 and `make controls` (the three controls).
 
+After `origin/main` (`06c53587`) was merged into the branch — it changed
+`verify_synth_top.py`'s M5A stimulus (4,837 → 4,801 periods) and the `Makefile`, and
+no RTL, ROM or ORFS input (`git diff 23287058 8572a489 -- rtl-sketch/*.v
+spec/reference/tables pnr/orfs/synth_top pnr/orfs/gf180_7t` is empty, so the ORFS
+evidence above describes the merged tree exactly) — the same five runs were repeated
+from the clean merged tree (`8572a489`) with the same five outcomes, and again the
+voice alone's decoded wire equals the joined default's (`a7352bbb…`). That transcript
+follows the first in `pin-bench.txt`.
+
 ## 3. The verdicts (criteria 4 and 5)
 
 ### `voice-ship-23287058`: DOES NOT FIT
