@@ -546,14 +546,18 @@ class SimSerial:
         if boot:
             sim._send(bytes([BOOT]), delay=False)
 
-    def _advance(self) -> None:
+    def _advance(self, now: float | None = None) -> None:
         # bytes still in transit land on the device's RX at their arrival
-        # instants, in order, on the device's chronological timeline
-        while self._in_flight and self._in_flight[0][0] <= self.clock.t:
+        # instants, in order, on the device's chronological timeline. One
+        # instant for the whole advance: a caller judging the result passes
+        # the `now` it will judge by.
+        if now is None:
+            now = self.clock.t
+        while self._in_flight and self._in_flight[0][0] <= now:
             t_arr, wire = self._in_flight.pop(0)
             self.sim._advance(t_arr)
             self._land(t_arr, wire)
-        self.sim._advance(self.clock.t)
+        self.sim._advance(now)
 
     def _land(self, t: float, wire: bytes) -> None:
         sim = self.sim
@@ -574,18 +578,28 @@ class SimSerial:
     def flush(self) -> None:
         pass
 
-    def _available(self) -> bytes:
-        out = b"".join(b for t, b in self.sim.outbox if t <= self.clock.t)
-        self.sim.outbox = [(t, b) for t, b in self.sim.outbox if t > self.clock.t]
+    def _available(self, now: float | None = None) -> bytes:
+        # ONE instant decides both passes (#2398). The clock may be a real
+        # one (WallClock) that moves between reads: a reply whose arrival
+        # fell between the first pass's read and the second's was returned
+        # by neither and kept by neither -- lost, and its waiter refused on
+        # its deadline (192 of 193 ACKs).
+        if now is None:
+            now = self.clock.t
+        out = b"".join(b for t, b in self.sim.outbox if t <= now)
+        self.sim.outbox = [(t, b) for t, b in self.sim.outbox if t > now]
         return out
 
     def read(self, n: int = 1) -> bytes:
         deadline = self.clock.t + (self.timeout or 0.0)
         pending = b""
         while True:
-            self._advance()
-            pending += self._available()
-            if pending or self.clock.t >= deadline:
+            # the iteration is judged at one instant: what has arrived by
+            # `now` is taken, and what is due after it is what we wait for
+            now = self.clock.t
+            self._advance(now)
+            pending += self._available(now)
+            if pending or now >= deadline:
                 break
             # next instant anything can change for the host: a reply
             # completing, or the device consuming a wire byte (which may
@@ -594,11 +608,11 @@ class SimSerial:
             cands += [t for t, _b in self._in_flight]
             if self.sim._wire_buf and self.sim._wire_next_t is not None:
                 cands.append(self.sim._wire_next_t)
-            nxt = min([deadline] + [t for t in cands if t > self.clock.t])
+            nxt = min([deadline] + [t for t in cands if t > now])
             self.clock.t = max(self.clock.t, nxt)
         out, rest = pending[:n], pending[n:]
         if rest:                                # unread bytes stay available
-            self.sim.outbox.insert(0, (self.clock.t, rest))
+            self.sim.outbox.insert(0, (now, rest))
         return out
 
     def reset(self) -> None:
