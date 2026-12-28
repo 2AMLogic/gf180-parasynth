@@ -2,8 +2,8 @@
 """Voice-only quarter-slot fit (issue #1049): the controls and the verdict, from files.
 
     voice_only_fit.py control  ARCHIVED_1_synth.json REPLAY_1_synth.json
-    voice_only_fit.py hierarchy --drums | --no-drums [--chparam WITH_DRUMS=0] [-D DEFINE]...
-                                 (--rtlil FILE | --top synth_top SOURCES...) [--yosys BIN]
+    voice_only_fit.py hierarchy --drums | --no-drums [--chparam NAME=VALUE] [-D DEFINE]...
+                                 (--rtlil FILE | --top NAME SOURCES...) [--yosys BIN]
     voice_only_fit.py report   EVIDENCE_DIR
 
 Three questions, each with its own refusal. Exit status is the repository's
@@ -19,10 +19,13 @@ control   Replay of the archived synthesis against the archived metrics, at
 hierarchy  What the design contains, read from the elaborated cells and not
           from the source text. --no-drums requires the voice, the ladder,
           spi_ctl and i2s_tx each exactly once and no drum_regs or drum_kit
-          cell anywhere. --drums is the negative control: the same four
-          present, and the absence assertion must REJECT, naming the two drum
-          instances and nothing else. A control that rejects the wrong cells,
-          or rejects for another reason, is not a control.
+          cell anywhere; it is asked of the voice-alone top, synth_top_voice
+          (rtl-sketch/synth_top_voice.v, generated from synth_top.v; the ORFS
+          flow builds it with VOICE_ONLY=1). --drums is the negative control,
+          asked of synth_top: the same four present, and the absence assertion
+          must REJECT, naming the two drum instances and nothing else. A control
+          that rejects the wrong cells, or rejects for another reason, is not a
+          control.
 
 report    First qualify this batch's sibling control-replay-d1e5068 against the
           archive and its recorded source paths. Only then read placement from
@@ -272,14 +275,14 @@ def _rects_from_log(path: str) -> dict:
 
 
 # What each voice arm claims to have synthesised: its flow variant and its defines.
-# Both select the voice alone, by WITH_DRUMS=0.
+# Both select the voice alone, by VOICE_ONLY=1 (synth_top_voice.v, no drum source).
 SHIP_DEFINES = ["-DVOICE_FILTER_2X", "-DVOICE_OSC_2X"]
 ARMS = {"legacy": ("voice_legacy", []), "ship": ("voice_ship", SHIP_DEFINES)}
 # The only make words a fit run may carry. Anything else (VERILOG_FILES,
-# DESIGN_CONFIG, SYNTH_HIERARCHICAL, ...) could change what was synthesised.
+# DESIGN_CONFIG, VERILOG_TOP_PARAMS, SYNTH_HIERARCHICAL, ...) could change what
+# was synthesised.
 MAKE_GOALS = {"synth", "floorplan", "place", "finish"}
-MAKE_VARS = {"FLOW_VARIANT", "DIE_AREA", "CORE_AREA", "PLACE_DENSITY", "VERILOG_TOP_PARAMS",
-             "VERILOG_DEFINES"}
+MAKE_VARS = {"FLOW_VARIANT", "DIE_AREA", "CORE_AREA", "PLACE_DENSITY", "VERILOG_DEFINES", "VOICE_ONLY"}
 
 
 def check_selection(name: str, flow_variant: str, make_args: list[str]) -> None:
@@ -299,8 +302,8 @@ def check_selection(name: str, flow_variant: str, make_args: list[str]) -> None:
             values[key] = value
         else:
             raise ValueError(f"the arm's command carries {arg!r}, which may change the selection")
-    if values.get("VERILOG_TOP_PARAMS", "").split() != ["WITH_DRUMS", "0"]:
-        raise ValueError(f"{name} needs VERILOG_TOP_PARAMS='WITH_DRUMS 0', the voice alone")
+    if values.get("VOICE_ONLY") != "1":
+        raise ValueError(f"{name} needs VOICE_ONLY=1, the voice alone (synth_top_voice, no drum source)")
     got = sorted(values.get("VERILOG_DEFINES", "").split())
     if got != defines:
         raise ValueError(f"{name} needs VERILOG_DEFINES {defines}, the command has {got}")

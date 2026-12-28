@@ -49,9 +49,10 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 IMAGE = ("openroad/orfs:26Q3-296-gda37dce1c@sha256:ebc8142da6d65d1a1e9a528aa2cedcde356243465dd859af8d3ade51075f8cb2")
-RTL_FILES = ("synth_top.v", "spi_ctl.v", "drum_regs.v", "drum_kit.v", "drum_dp.v", "modal_dp.v", "voice_dp.v",
-             "recip_div.v", "ladder_dp_n.v", "i2s_tx.v", "osc_2x_saw_bank.v", "osc_2x_saw_path.v",
-             "polyblep_saw_pair.v", "osc_substep_pair.v", "decimate_2x_tm_sym.v", "rate_conv_2x.v")
+RTL_FILES = ("synth_top.v", "synth_top_voice.v", "spi_ctl.v", "drum_regs.v", "drum_kit.v", "drum_dp.v",
+             "modal_dp.v", "voice_dp.v", "recip_div.v", "ladder_dp_n.v", "i2s_tx.v", "osc_2x_saw_bank.v",
+             "osc_2x_saw_path.v", "polyblep_saw_pair.v", "osc_substep_pair.v", "decimate_2x_tm_sym.v",
+             "rate_conv_2x.v")
 RECEIPT = re.compile(r"\[(INFO|WARNING|ERROR) [A-Z]+-\d+\]|Executing Verilog-2005 frontend:"
                      r"|^Extracting clock period from SDC file:|^Elapsed time|^\d_\S+\s+\.\S+\s+\d+\s+\d+")
 
