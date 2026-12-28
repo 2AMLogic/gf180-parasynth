@@ -18,6 +18,8 @@ import json
 import os
 import pathlib
 import plistlib
+import stat
+import struct
 import sys
 import types
 
@@ -90,6 +92,29 @@ class FakeRig:
 def rig_ready(monkeypatch):
     fake_identity(monkeypatch)
     monkeypatch.setattr(rv, "_Rig", FakeRig)
+
+
+@pytest.fixture
+def rigs(monkeypatch, rig_ready):
+    """Every rig `main()` builds, in order, so a test can read exactly which
+    notes were asked of the rig (#1416: the case loop must not be reached)."""
+    made = []
+
+    class RecordingRig(FakeRig):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            made.append(self)
+
+    monkeypatch.setattr(rv, "_Rig", RecordingRig)
+    return made
+
+
+def case_files(out: pathlib.Path) -> list:
+    """The case WAVs and manifests published under `out`, sorted by name."""
+    if not out.exists():
+        return []
+    return sorted(p for p in out.iterdir()
+                  if p.name.endswith(("-miniv4-raw.wav", "-miniv4-manifest.json")))
 
 
 # ===========================================================================
@@ -432,17 +457,275 @@ def test_an_unclassifiable_render_identity_refuses_before_measuring(tmp_path):
         rv.render_case(case, UndeclaredRig(), "licence stated", tmp_path / "renders")
 
 
+@pytest.mark.parametrize("record_in_out", [False, True])
 def test_demo_artefacts_on_the_calibration_note_fail_the_run(monkeypatch, capsys,
-                                                             tmp_path, rig_ready):
+                                                             tmp_path, rigs, record_in_out):
     # Sparse impulsive transients are what both Arturia's and u-he's demo
     # modes insert; the detector is the ground-truthed one from
-    # model/reference_integrity.py. The render happened, so this is FAIL
-    # (exit 1), not REFUSED.
+    # model/reference_integrity.py. The calibration note rendered and was
+    # measured, so this is FAIL (exit 1), not REFUSED.
     monkeypatch.setattr(FakeRig, "clicks", 4)
+    out = tmp_path / "renders"
+    run_json = (out if record_in_out else tmp_path) / "run.json"
     code = rv.main(["--render", "M1B", "--licence-established", GOOD_LICENCE,
-                    "--out", str(tmp_path / "renders")])
+                    "--out", str(out), "--json", str(run_json)])
+    text = capsys.readouterr().out
     assert code == rv.FAIL
-    assert "transient" in capsys.readouterr().out
+    assert "transient" in text
+    assert "no case WAV or manifest" in text
+    assert [rig.notes for rig in rigs] == [[(rv.CAL_NOTE, rv.CAL_RENDER_S)]]
+    assert not [ln for ln in text.splitlines()
+                if ln.startswith(("PASS", "REFUSED"))]
+    assert case_files(out) == []
+    assert out.exists() == record_in_out
+    run = json.loads(run_json.read_text())
+    assert run["requested"] == ["M1B"]
+    assert run["outcome"] == "FAIL"
+    assert run["records"] == {} and run["outcomes"] == {}
+    cal = run["calibration"]
+    assert int(cal["demo_artefact_scan"]["n_events"]) > 0
+    for field in ("peak", "measured_hz", "cents_error"):
+        assert field in cal, f"the run record lost calibration measurement {field!r}"
+
+
+def test_a_failed_calibration_retry_cannot_replace_an_accepted_render(
+        monkeypatch, capsys, tmp_path, rig_ready):
+    """#1416's reproduction, through the shipping `main()`: a clean M1B
+    render, then a retry whose calibration note fails the click check, into
+    the SAME directory. The retry must exit FAIL having changed neither
+    published file. Before #1416 the calibration check ran after the case
+    loop had already rewritten both with the artefact it then detected."""
+    out = tmp_path / "renders"
+    run_json = out / "run.json"
+    argv = ["--render", "M1B", "--licence-established", GOOD_LICENCE,
+            "--out", str(out), "--json", str(run_json)]
+    code = rv.main(argv)
+    assert code == rv.OK, capsys.readouterr().out
+    assert json.loads(run_json.read_text())["outcome"] == "PASS"
+    before = {p.name: p.read_bytes() for p in case_files(out)}
+    assert sorted(before) == ["M1B-miniv4-manifest.json", "M1B-miniv4-raw.wav"]
+
+    monkeypatch.setattr(FakeRig, "clicks", 4)
+    code = rv.main(argv)
+    text = capsys.readouterr().out
+    assert code == rv.FAIL
+    assert "transient" in text
+    assert json.loads(run_json.read_text())["outcome"] == "FAIL"
+    after = {p.name: p.read_bytes() for p in case_files(out)}
+    assert after == before, (f"the failed retry changed "
+                             f"{sorted(set(after) ^ set(before)) or sorted(before)}")
+
+
+@pytest.mark.parametrize(("accepted_file", "alias", "requested", "retry_dir"), [
+    ("M1B-miniv4-manifest.json", "direct", "M1B", "renders"),
+    ("M1B-miniv4-raw.wav", "direct", "M1B", "renders"),
+    ("M1B-miniv4-manifest.json", "direct", "M1A", "new-renders"),
+    ("M1B-miniv4-manifest.json", "symlink", "M1A", "renders"),
+    ("M1B-miniv4-raw.wav", "hardlink", "M1A", "renders"),
+])
+def test_retry_refuses_a_run_record_that_names_an_accepted_case_file(
+        monkeypatch, capsys, tmp_path, rigs, accepted_file, alias, requested, retry_dir):
+    out = tmp_path / "renders"
+    args = ["--licence-established", GOOD_LICENCE]
+    assert rv.main(["--render", "M1B", "--out", str(out), *args]) == rv.OK
+    capsys.readouterr()
+    wav, manifest = out / "M1B-miniv4-raw.wav", out / "M1B-miniv4-manifest.json"
+    before = {p: p.read_bytes() for p in (wav, manifest)}
+    target = out / accepted_file
+    destination = tmp_path / "run.json"
+    if alias == "symlink":
+        destination.symlink_to(target)
+    elif alias == "hardlink":
+        destination.hardlink_to(target)
+    else:
+        destination = target
+
+    monkeypatch.setattr(FakeRig, "clicks", 4)
+    code = rv.main(["--render", requested, "--out", str(tmp_path / retry_dir),
+                    "--json", str(destination), *args])
+    assert [p.name for p, data in before.items() if p.read_bytes() != data] == []
+    assert code == rv.REFUSED
+    diagnostic = capsys.readouterr().out
+    assert "--json" in diagnostic and accepted_file in diagnostic
+    assert len(rigs) == 1  # only the accepted run opened a rig
+
+
+@pytest.mark.parametrize("accepted_file", ["M1B-miniv4-manifest.json", "M1B-miniv4-raw.wav"])
+def test_failed_retry_elsewhere_refuses_a_case_file_hard_linked_as_the_run_record(
+        monkeypatch, capsys, tmp_path, rigs, accepted_file):
+    """A fresh --out hides the case file from the name checks, so the link count
+    has to stop a write that would go through to it."""
+    out = tmp_path / "renders"
+    args = ["--render", "M1B", "--licence-established", GOOD_LICENCE]
+    assert rv.main([*args, "--out", str(out)]) == rv.OK
+    before = {p.name: p.read_bytes() for p in case_files(out)}
+    record = tmp_path / "run.json"
+    record.hardlink_to(out / accepted_file)
+    capsys.readouterr()
+
+    monkeypatch.setattr(FakeRig, "clicks", 4)
+    code = rv.main([*args, "--out", str(tmp_path / "new-renders"), "--json", str(record)])
+    assert {p.name: p.read_bytes() for p in case_files(out)} == before
+    assert code == rv.REFUSED
+    assert "hard link" in capsys.readouterr().out
+    assert len(rigs) == 1  # only the accepted run opened a rig
+
+
+@pytest.mark.parametrize("clicks", [0, 4])
+@pytest.mark.parametrize(("record", "out_name", "make_dir"), [
+    ("records", "renders", True),                     # an existing directory
+    ("renders", "renders", False),                    # the fresh --out itself
+    ("Renders", "renders", False),                    # ... on a case-blind volume
+    ("parent", "parent/renders", False),              # an ancestor of --out
+    ("renders/M1B-miniv4-raw.wav/run.json", "renders", False),  # under a case file
+])
+def test_unusable_run_record_path_refuses_before_opening_the_rig(
+        monkeypatch, capsys, tmp_path, rigs, record, out_name, make_dir, clicks):
+    monkeypatch.setattr(FakeRig, "clicks", clicks)
+    if make_dir:
+        (tmp_path / record).mkdir()
+    code = rv.main(["--render", "M1B", "--licence-established", GOOD_LICENCE,
+                    "--out", str(tmp_path / out_name), "--json", str(tmp_path / record)])
+    assert code == rv.REFUSED
+    assert "--json" in capsys.readouterr().out
+    assert rigs == []
+    assert [p.name for p in tmp_path.iterdir()] == ([record] if make_dir else [])
+
+
+def named_group_acl() -> bytes:
+    """A POSIX access ACL, in the kernel's xattr layout: owner rw, one named
+    group r, nobody else."""
+    none = 0xFFFFFFFF
+    entries = [(0x01, 6, none), (0x04, 0, none), (0x08, 4, os.getgid() + 1),
+               (0x10, 4, none), (0x20, 0, none)]
+    return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *e) for e in entries)
+
+
+def render_over_record(tmp_path, record) -> int:
+    previous = os.umask(0o022)
+    try:
+        return rv.main(["--render", "M1B", "--licence-established", GOOD_LICENCE,
+                        "--out", str(tmp_path / "renders"), "--json", str(record)])
+    finally:
+        os.umask(previous)
+
+
+@pytest.mark.parametrize("clicks", [0, 4])
+@pytest.mark.parametrize("mode", [0o600, 0o640, 0o664])
+def test_updating_a_run_record_keeps_the_file_and_its_permissions(
+        monkeypatch, tmp_path, rigs, mode, clicks):
+    monkeypatch.setattr(FakeRig, "clicks", clicks)
+    record = tmp_path / "run.json"
+    record.write_text("x" * 100_000)  # longer than the new record
+    record.chmod(mode)
+    inode = record.stat().st_ino
+    assert render_over_record(tmp_path, record) == (rv.FAIL if clicks else rv.OK)
+    assert json.loads(record.read_text())["outcome"] == ("FAIL" if clicks else "PASS")
+    assert stat.S_IMODE(record.stat().st_mode) == mode
+    # Same inode: whatever access rules the platform hangs on it survive.
+    assert record.stat().st_ino == inode
+
+
+@pytest.mark.skipif(not hasattr(os, "setxattr"), reason="POSIX ACL xattrs are Linux")
+@pytest.mark.parametrize("clicks", [0, 4])
+def test_updating_a_run_record_keeps_its_acl(monkeypatch, tmp_path, rigs, clicks):
+    monkeypatch.setattr(FakeRig, "clicks", clicks)
+    record = tmp_path / "run.json"
+    record.write_text("{}\n")
+    try:
+        os.setxattr(record, "system.posix_acl_access", named_group_acl())
+    except OSError as why:
+        pytest.skip(f"this filesystem takes no ACL: {why}")
+    before = os.getxattr(record, "system.posix_acl_access")
+    assert render_over_record(tmp_path, record) == (rv.FAIL if clicks else rv.OK)
+    assert json.loads(record.read_text())["outcome"] == ("FAIL" if clicks else "PASS")
+    assert os.getxattr(record, "system.posix_acl_access") == before
+
+
+@pytest.mark.parametrize("clicks", [0, 4])
+@pytest.mark.parametrize(("file_mode", "dir_mode"), [
+    (0o444, 0o755),                                   # write-protected record
+    pytest.param(None, 0o555, marks=pytest.mark.skipif(
+        os.geteuid() == 0, reason="root can create files in a 0555 directory")),
+])
+def test_a_run_record_that_cannot_be_replaced_refuses_before_opening_the_rig(
+        monkeypatch, capsys, tmp_path, rigs, file_mode, dir_mode, clicks):
+    monkeypatch.setattr(FakeRig, "clicks", clicks)
+    records = tmp_path / "records"
+    records.mkdir()
+    record = records / "run.json"
+    if file_mode is not None:
+        record.write_text("{}\n")
+        record.chmod(file_mode)
+    records.chmod(dir_mode)
+    out = tmp_path / "renders"
+    try:
+        code = rv.main(["--render", "M1B", "--licence-established", GOOD_LICENCE,
+                        "--out", str(out), "--json", str(record)])
+    finally:
+        records.chmod(0o755)
+    assert code == rv.REFUSED
+    assert str(record) in capsys.readouterr().out
+    assert rigs == []
+    assert not out.exists()
+    if file_mode is None:
+        assert not record.exists()
+    else:
+        assert record.read_text() == "{}\n"
+        assert stat.S_IMODE(record.stat().st_mode) == file_mode
+
+
+def test_a_writable_record_in_a_read_only_directory_is_updated(tmp_path, rigs):
+    records = tmp_path / "records"
+    records.mkdir()
+    record = records / "run.json"
+    record.write_text("{}\n")
+    records.chmod(0o555)
+    try:
+        assert render_over_record(tmp_path, record) == rv.OK
+    finally:
+        records.chmod(0o755)
+    assert json.loads(record.read_text())["outcome"] == "PASS"
+
+
+def test_the_run_record_goes_where_preflight_checked_even_if_the_link_moves(
+        monkeypatch, tmp_path, rig_ready):
+    checked, other = tmp_path / "checked.json", tmp_path / "other.json"
+    link = tmp_path / "run.json"
+    link.symlink_to(checked)
+    other.write_text("{}\n")
+
+    class RepointingRig(FakeRig):
+        def render_note(self, *a, **k):
+            link.unlink(missing_ok=True)
+            link.symlink_to(other)
+            return super().render_note(*a, **k)
+
+    monkeypatch.setattr(rv, "_Rig", RepointingRig)
+    assert rv.main(["--render", "M1B", "--licence-established", GOOD_LICENCE,
+                    "--out", str(tmp_path / "renders"), "--json", str(link)]) == rv.OK
+    assert json.loads(checked.read_text())["outcome"] == "PASS"
+    assert other.read_text() == "{}\n"
+
+
+@pytest.mark.parametrize("filename", ["M1B-miniv4-manifest.json", "m1b-miniv4-manifest.json"])
+def test_run_record_cannot_take_a_case_path_before_its_first_render(tmp_path, rigs, filename):
+    out = tmp_path / "renders"
+    code = rv.main(["--render", "M1B", "--licence-established", GOOD_LICENCE,
+                    "--out", str(out), "--json", str(out / filename)])
+    assert not out.exists()
+    assert code == rv.REFUSED
+    assert rigs == []
+
+
+def test_run_record_symlink_loop_refuses_before_opening_the_rig(tmp_path, rigs, capsys):
+    path = tmp_path / "run.json"
+    path.symlink_to(path)
+    code = rv.main(["--render", "M1B", "--licence-established", GOOD_LICENCE,
+                    "--out", str(tmp_path / "renders"), "--json", str(path)])
+    assert code == rv.REFUSED
+    assert "--json" in capsys.readouterr().out
+    assert rigs == []
 
 
 def test_a_bad_suite_manifest_is_refused_before_anything(monkeypatch, capsys,
