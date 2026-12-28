@@ -1,6 +1,6 @@
 Yosys 0.68+post (git sha1 UNKNOWN, Release, GNU /usr/local/bin/wrapped-cc/g++ 11.4.0)
 Using ABC area script.
-Extracting clock period from SDC file: /tmp/orfs-1049/control-work2/results/gf180/synth_top/archived/clock_period.txt
+Extracting clock period from SDC file: /tmp/i1049/control-work/results/gf180/synth_top/archived/clock_period.txt
 Setting clock period to 81.38
 1. Executing RTLIL frontend.
 2. Executing HIERARCHY pass (managing design hierarchy).
@@ -450,7 +450,7 @@ Setting clock period to 81.38
 5.16. Finished fast OPT passes. (There is nothing left to do.)
 6. Executing EXTRACT_FA pass (find and extract full/half adders).
 7. Executing TECHMAP pass (map to technology primitives).
-7.1. Executing Verilog-2005 frontend: /home/ubuntu/GitHub/gf180-parasynth/.loom/worktrees/issue-1049/pnr/orfs/synth_top//../gf180_7t/cells_adders.v
+7.1. Executing Verilog-2005 frontend: /tmp/i1049/staged/pnr/orfs/synth_top//../gf180_7t/cells_adders.v
 7.2. Continuing TECHMAP pass.
 8. Executing TECHMAP pass (map to technology primitives).
 8.1. Executing Verilog-2005 frontend: /OpenROAD-flow-scripts/tools/install/yosys/bin/../share/yosys/techmap.v
@@ -463,7 +463,7 @@ Setting clock period to 81.38
 9.5. Finished fast OPT passes.
 10. Executing DFFLEGALIZE pass (convert FFs to types supported by the target).
 11. Executing TECHMAP pass (map to technology primitives).
-11.1. Executing Verilog-2005 frontend: /home/ubuntu/GitHub/gf180-parasynth/.loom/worktrees/issue-1049/pnr/orfs/synth_top//../gf180_7t/cells_latch.v
+11.1. Executing Verilog-2005 frontend: /tmp/i1049/staged/pnr/orfs/synth_top//../gf180_7t/cells_latch.v
 11.2. Continuing TECHMAP pass.
 12. Executing DFFLIBMAP pass (mapping DFF cells to sequential cells from liberty file).
 12.1. Executing DFFLEGALIZE pass (convert FFs to types supported by the target).
@@ -485,12 +485,12 @@ Setting clock period to 81.38
 13.15. Executing OPT_EXPR pass (perform const folding).
 13.16. Finished fast OPT passes. (There is nothing left to do.)
 14. Executing SETUNDEF pass (replace undef values with defined constants).
-abc -script /OpenROAD-flow-scripts/flow/scripts/abc_area.script -liberty /OpenROAD-flow-scripts/flow/platforms/gf180/lib/gf180mcu_fd_sc_mcu7t5v0__tt_025C_5v00.lib.gz -dont_use *_1 -constr /tmp/orfs-1049/control-work2/objects/gf180/synth_top/archived/abc.constr -D 81.38
+abc -script /OpenROAD-flow-scripts/flow/scripts/abc_area.script -liberty /OpenROAD-flow-scripts/flow/platforms/gf180/lib/gf180mcu_fd_sc_mcu7t5v0__tt_025C_5v00.lib.gz -dont_use *_1 -constr /tmp/i1049/control-work/objects/gf180/synth_top/archived/abc.constr -D 81.38
 15. Executing ABC pass (technology mapping using ABC).
 15.1. Extracting gate netlist of module `\synth_top' to `<abc-temp-dir>/input.blif'..
 15.1.1. Executed ABC.
 15.1.2. Re-integrating ABC results.
-Took 35 seconds: abc -script /OpenROAD-flow-scripts/flow/scripts/abc_area.script -liberty /OpenROAD-flow-scripts/flow/platforms/gf180/lib/gf180mcu_fd_sc_mcu7t5v0__tt_025C_5v00.lib.gz -dont_use *_1 -constr /tmp/orfs-1049/control-work2/objects/gf180/synth_top/archived/abc.constr -D 81.38
+Took 23 seconds: abc -script /OpenROAD-flow-scripts/flow/scripts/abc_area.script -liberty /OpenROAD-flow-scripts/flow/platforms/gf180/lib/gf180mcu_fd_sc_mcu7t5v0__tt_025C_5v00.lib.gz -dont_use *_1 -constr /tmp/i1049/control-work/objects/gf180/synth_top/archived/abc.constr -D 81.38
 16. Executing SPLITNETS pass (splitting up multi-bit signals).
 17. Executing OPT_CLEAN pass (remove unused cells and wires).
 18. Executing HILOMAP pass (mapping to constant drivers).
@@ -501,10 +501,10 @@ Took 35 seconds: abc -script /OpenROAD-flow-scripts/flow/scripts/abc_area.script
 23. Executing Verilog backend.
 23.1. Executing BMUXMAP pass.
 23.2. Executing DEMUXMAP pass.
-synth_unsigned.tcl: removed 0 'signed' qualifier(s) from /tmp/orfs-1049/control-work2/results/gf180/synth_top/archived/1_2_yosys.v
-End of script. Logfile hash: a36bd44059, time: 115.97s, user: 88.07s, system: 1.08s, MEM: 493.39 MB peak
+synth_unsigned.tcl: removed 0 'signed' qualifier(s) from /tmp/i1049/control-work/results/gf180/synth_top/archived/1_2_yosys.v
+End of script. Logfile hash: 37b009ed3c, time: 81.75s, user: 59.99s, system: 1.09s, MEM: 352.11 MB peak
 Yosys 0.68+post (git sha1 UNKNOWN, Release, GNU /usr/local/bin/wrapped-cc/g++ 11.4.0)
-Time spent: 28% 1x abc (34 sec), 26% 1x extract_fa (32 sec), ...
-Elapsed time: 1:56.25[h:]min:sec. CPU time: user 120.71 sys 1.80 (105%). Peak memory: 1058332KB.
+Time spent: 27% 1x abc (22 sec), 26% 1x extract_fa (22 sec), ...
+Elapsed time: 1:21.96[h:]min:sec. CPU time: user 81.24 sys 1.57 (101%). Peak memory: 691708KB.
 Log                       Ext     Elapsed/s Peak Memory/MB sha1sum result [0:20)
-1_2_yosys                 .v            116           1033 4bc8dde34b702418a65b
+1_2_yosys                 .v             81            675 33826388ec7a9f8e6b06

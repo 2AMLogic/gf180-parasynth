@@ -1,0 +1,69 @@
+OpenROAD 26Q3-1260-g06a5a02279 
+Features included (+) or not (-): +GPU +GUI +Python
+This program is licensed under the BSD-3 license. See the LICENSE file for details.
+Components of this program may be licensed under more restrictive licenses which must be honored.
+[INFO ORD-0030] Using 16 thread(s).
+read_liberty /OpenROAD-flow-scripts/flow/platforms/gf180/lib/gf180mcu_fd_sc_mcu7t5v0__tt_025C_5v00.lib.gz
+read_db /tmp/i1049/work-voice-legacy/results/gf180/synth_top/voice_legacy/3_3_place_gp.odb
+read_sdc /tmp/i1049/work-voice-legacy/results/gf180/synth_top/voice_legacy/2_floorplan.sdc
+source /OpenROAD-flow-scripts/flow/platforms/gf180/setRC.tcl
+estimate_parasitics -placement
+Perform buffer insertion and gate resizing...
+repair_design -verbose
+Iteration |   Area    | Resized | Buffers | Nets repaired | Remaining
+---------------------------------------------------------------------
+        0 |     +0.0% |       0 |       0 |             0 |     38447
+     1000 |     +0.0% |       0 |       0 |             0 |     37447
+     2000 |     +0.0% |       0 |       0 |             0 |     36447
+     3000 |     +0.0% |       0 |       0 |             0 |     35447
+     4000 |     +0.0% |       0 |       0 |             0 |     34447
+     5000 |     +0.0% |       0 |       0 |             0 |     33447
+     6000 |     +0.0% |       0 |       0 |             0 |     32447
+     7000 |     +0.0% |       0 |       0 |             0 |     31447
+     8000 |     +0.0% |       0 |       0 |             0 |     30447
+     9000 |     +0.0% |       0 |       0 |             0 |     29447
+    10000 |     +0.0% |       0 |       0 |             0 |     28447
+    11000 |     +0.0% |       0 |       0 |             0 |     27447
+    12000 |     +0.0% |       0 |       0 |             0 |     26447
+    13000 |     +0.0% |       0 |       0 |             0 |     25447
+    14000 |     +0.0% |       0 |       0 |             0 |     24447
+    15000 |     +0.0% |       0 |       0 |             0 |     23447
+    16000 |     +0.0% |       0 |       0 |             0 |     22447
+    17000 |     +0.0% |       0 |       0 |             0 |     21447
+    18000 |     +0.0% |       0 |       0 |             0 |     20447
+    19000 |     +0.0% |       0 |       0 |             0 |     19447
+    20000 |     +0.0% |       0 |       0 |             0 |     18447
+    21000 |     +0.0% |       0 |       0 |             0 |     17447
+    22000 |     +0.0% |       0 |       0 |             0 |     16447
+    23000 |     +0.0% |       0 |       0 |             0 |     15447
+    24000 |     +0.0% |       0 |       0 |             0 |     14447
+    25000 |     +0.0% |       0 |       0 |             0 |     13447
+    26000 |     +0.0% |       0 |       0 |             0 |     12447
+    27000 |     +0.0% |       0 |       0 |             0 |     11447
+    28000 |     +0.0% |       0 |       0 |             0 |     10447
+    29000 |     +0.0% |       0 |       0 |             0 |      9447
+    30000 |     +0.0% |       0 |       0 |             0 |      8447
+    31000 |     +0.0% |       0 |       0 |             0 |      7447
+    32000 |     +0.0% |       0 |       0 |             0 |      6447
+    33000 |     +0.0% |       0 |       0 |             0 |      5447
+    34000 |     +0.0% |       0 |       0 |             0 |      4447
+    35000 |     +0.0% |       0 |       0 |             0 |      3447
+    36000 |     +0.0% |       0 |       0 |             0 |      2447
+    37000 |     +0.0% |       0 |       0 |             0 |      1447
+    38000 |     +0.0% |       0 |       0 |             0 |       447
+    final |     +0.0% |       0 |       0 |             0 |         0
+---------------------------------------------------------------------
+[INFO RSZ-0504] Runtime: 2.78s
+Floating nets: 
+Report metrics stage 3, resizer...
+
+==========================================================================
+resizer report_design_area
+--------------------------------------------------------------------------
+Design area 1120276 um^2 67% utilization.
+Instance count before 38283, after 38283
+Pin count before 121834, after 121834
+write_db /tmp/i1049/work-voice-legacy/results/gf180/synth_top/voice_legacy/3_4_place_resized.odb
+Elapsed time: 0:19.05[h:]min:sec. CPU time: user 23.45 sys 2.23 (134%). Peak memory: 327260KB.
+Log                       Ext     Elapsed/s Peak Memory/MB sha1sum result [0:20)
+3_4_place_resized         .odb           19            319 ebeba5d904ceac1a9362

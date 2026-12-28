@@ -28,16 +28,20 @@ hierarchy  What the design contains, read from the elaborated cells and not
           control.
 
 report    First qualify this batch's sibling control-replay-d1e5068 against the
-          archive and its recorded source paths. Only then read placement from
-          the run's own stage files (an evidence directory in the layout of
+          archive and its recorded source paths. Only then read the arm's own
+          stage files (an evidence directory in the layout of
           pnr/orfs/evidence/voice_only/), each matching the digest in that
-          arm's receipt of a successful placement run on the pinned image whose
-          command selected the voice the arm is named for. It
-          re-derives every number it prints: rectangles from the floorplan
-          log, utilisation from the placed area over the fixed core, headroom
-          as the difference. A die that is not the quarter slot, an unexplained
-          tool error, a detailed placement that did not finish cleanly, or a
-          missing input is REFUSED, never a verdict.
+          arm's receipt of a successful run on the pinned image whose command
+          selected the voice the arm is named for. Two verdicts, each re-derived:
+          DOES NOT FIT (exit 1) when the synthesised standard cells alone exceed
+          the fixed core -- a utilisation above 100 % is an impossibility, not a
+          density, so no placement is consulted and no placement number is
+          printed; FITS AT PLACEMENT (exit 0) only from a completed detailed
+          placement with zero final violations, its rectangles read from the
+          floorplan log, utilisation from the placed area over the fixed core and
+          headroom as the difference. A die that is not the quarter slot, an
+          unexplained tool error, a detailed placement that did not finish
+          cleanly, or a missing input is REFUSED, never a verdict.
 """
 from __future__ import annotations
 
@@ -285,8 +289,9 @@ MAKE_GOALS = {"synth", "floorplan", "place", "finish"}
 MAKE_VARS = {"FLOW_VARIANT", "DIE_AREA", "CORE_AREA", "PLACE_DENSITY", "VERILOG_DEFINES", "VOICE_ONLY"}
 
 
-def check_selection(name: str, flow_variant: str, make_args: list[str]) -> None:
-    """The arm's NAME is what gets quoted, so its recorded run must have built that voice."""
+def check_selection(name: str, flow_variant: str, make_args: list[str]) -> set:
+    """The arm's NAME is what gets quoted, so its recorded run must have built that voice.
+    Returns the make goals it ran; whether placement is among them is the verdict's call."""
     claim = re.fullmatch(r"voice-(legacy|ship)-[0-9a-f]+", name)
     if not claim:
         raise ValueError(f"{name} does not name a voice-legacy or voice-ship arm")
@@ -307,8 +312,19 @@ def check_selection(name: str, flow_variant: str, make_args: list[str]) -> None:
     got = sorted(values.get("VERILOG_DEFINES", "").split())
     if got != defines:
         raise ValueError(f"{name} needs VERILOG_DEFINES {defines}, the command has {got}")
-    if not goals & {"place", "finish"}:
-        raise ValueError("the arm's command did not run detailed placement")
+    return goals
+
+
+def _cells(metrics: dict, stage: str) -> tuple:
+    """(count, area) of the standard cells a stage recorded, or REFUSED if it did not."""
+    try:
+        count = int(metrics[f"{stage}__design__instance__count__stdcell"])
+        area = float(metrics[f"{stage}__design__instance__area__stdcell"])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError(f"1_synth.json does not record a synthesised standard-cell count and area")
+    if not (count > 0 and math.isfinite(area)):
+        raise ValueError(f"1_synth.json records {count} cells of {area} um2: not a synthesised design")
+    return count, area
 
 
 def report(evidence_dir: str, out=None) -> int:
@@ -352,12 +368,11 @@ def report(evidence_dir: str, out=None) -> int:
     synth, floor, place = load("1_synth.json"), load("2_1_floorplan.json"), load("3_5_place_dp.json")
     fp_log, dp_log, gp_log, tap_log = (os.path.join(evidence_dir, n) for n in (
         "2_1_floorplan.log", "3_5_place_dp.log", "3_3_place_gp.log", "2_3_floorplan_tapcell.log"))
-    missing = [n for n, j in (("1_synth.json", synth), ("2_1_floorplan.json", floor),
-                              ("3_5_place_dp.json", place)) if j is None]
-    missing += [os.path.basename(p) for p in (fp_log, dp_log, gp_log, tap_log) if not os.path.exists(p)]
-    if missing:
-        return refuse(f"{evidence_dir} lacks {', '.join(missing)}; nothing is concluded")
-    # Stage files are picked up by name: each must be one this arm's own run wrote.
+    if synth is None:
+        return refuse(f"{evidence_dir} lacks 1_synth.json; nothing is concluded")
+    # The arm's receipt binds the synthesis stage whatever the verdict is going to
+    # be. Stage files are picked up by name: 1_synth.json must be the one this
+    # arm's own run wrote.
     try:
         if measured["name"] != run_dir.resolve().name:
             raise ValueError(f"the receipt is for {measured['name']}, not {run_dir.resolve().name}")
@@ -366,17 +381,59 @@ def report(evidence_dir: str, out=None) -> int:
         source, prefix = measured["source_tree"], "git archive of the commit, staged at "
         tree = source[len(prefix):] if source.startswith(prefix) else None
         _, targets = parse_invocation(measured["command"], tree, measured["flow_variant"], IMAGE)
-        check_selection(measured["name"], measured["flow_variant"], targets)
-        for name in ("1_synth.json", "2_1_floorplan.json", "3_5_place_dp.json", "2_1_floorplan.log",
+        goals = check_selection(measured["name"], measured["flow_variant"], targets)
+        for name in ("1_synth.json", "2_1_floorplan.json", "2_1_floorplan.log"):
+            if os.path.exists(run_dir / name) and measured["files_sha256"].get(name) != sha256(run_dir / name):
+                raise ValueError(f"{name} is not the file in this arm's receipt")
+    except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
+        return refuse(f"voice run provenance: {exc}")
+    for name, j in (("1_synth.json", synth), ("2_1_floorplan.json", floor)):
+        errs = sum(v for k, v in j.items() if k.endswith("errors__count")) if j else 0
+        if errs:
+            return refuse(f"{name} records {errs} flow error(s)")
+
+    # ---- the physical limit, read before any placement file ----
+    # Standard cells that occupy more area than the core cannot be placed legally
+    # whatever the placer does: a utilisation above 100 % is not a density, it is
+    # an impossibility. This is the one outcome that needs no placement run, and
+    # it withholds every placement number.
+    try:
+        synth_count, synth_area = _cells(synth, "synth")
+    except ValueError as exc:
+        return refuse(str(exc))
+    if synth_area > CORE_AREA:
+        util = floor.get("floorplan__design__instance__utilization") if floor else None
+        res = dict(verdict="does_not_fit",
+                   die_um=DIE, core_um=CORE, die_area_um2=round(DIE_AREA, 1), core_area_um2=round(CORE_AREA, 1),
+                   synth_stdcell_count=synth_count, synth_stdcell_area_um2=synth_area,
+                   synth_core_utilization=round(synth_area / CORE_AREA, 6),
+                   floorplan_utilization=util,
+                   core_shortfall_um2=round(synth_area - CORE_AREA, 1))
+        print(json.dumps(res, indent=1), file=out)
+        print(f"voice_only_fit: DOES NOT FIT -- {synth_count:,} synthesised standard cells of "
+              f"{synth_area:,.0f} um2 exceed the {CORE_AREA:,.0f} um2 quarter-slot core "
+              f"({100 * synth_area / CORE_AREA:.1f} %); no legal placement exists and none was consulted"
+              + (f"; the flow's own floorplan stage reports {100 * util:.1f} %" if util else "")
+              + f"; the cells overrun the core by {synth_area - CORE_AREA:,.0f} um2", file=out)
+        return 1
+
+    # ---- placement evidence, for an arm whose cells fit at synthesis ----
+    missing = [n for n, j in (("2_1_floorplan.json", floor), ("3_5_place_dp.json", place)) if j is None]
+    missing += [os.path.basename(p) for p in (fp_log, dp_log, gp_log, tap_log) if not os.path.exists(p)]
+    if missing:
+        return refuse(f"{evidence_dir} lacks {', '.join(missing)}; nothing is concluded")
+    try:
+        if not goals & {"place", "finish"}:
+            raise ValueError("the arm's command did not run detailed placement")
+        for name in ("2_1_floorplan.json", "3_5_place_dp.json", "2_1_floorplan.log",
                      "3_5_place_dp.log", "3_3_place_gp.log", "2_3_floorplan_tapcell.log"):
             if measured["files_sha256"].get(name) != sha256(run_dir / name):
                 raise ValueError(f"{name} is not the file in this arm's receipt")
     except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
         return refuse(f"voice run provenance: {exc}")
-    for name, j in (("1_synth.json", synth), ("2_1_floorplan.json", floor), ("3_5_place_dp.json", place)):
-        errs = sum(v for k, v in j.items() if k.endswith("errors__count"))
-        if errs:
-            return refuse(f"{name} records {errs} flow error(s)")
+    errs = sum(v for k, v in place.items() if k.endswith("errors__count"))
+    if errs:
+        return refuse(f"3_5_place_dp.json records {errs} flow error(s)")
     for lp in (fp_log, dp_log, gp_log, tap_log):
         # OpenROAD writes `[ERROR DPL-0034] message` -- the bracket closes after the
         # code, so a test for the literal `[ERROR]` never fires on a real one. It did
@@ -436,8 +493,7 @@ def report(evidence_dir: str, out=None) -> int:
                       "final density, the tapcells and the endcaps")
     res = dict(verdict="fits_at_placement",
                die_um=DIE, core_um=CORE, die_area_um2=round(DIE_AREA, 1), core_area_um2=round(CORE_AREA, 1),
-               synth_stdcell_count=int(synth["synth__design__instance__count__stdcell"]),
-               synth_stdcell_area_um2=float(synth["synth__design__instance__area__stdcell"]),
+               synth_stdcell_count=synth_count, synth_stdcell_area_um2=synth_area,
                floorplan_stdcell_count=int(floor["floorplan__design__instance__count__stdcell"]),
                floorplan_stdcell_area_um2=float(floor["floorplan__design__instance__area__stdcell"]),
                floorplan_utilization=float(floor["floorplan__design__instance__utilization"]),

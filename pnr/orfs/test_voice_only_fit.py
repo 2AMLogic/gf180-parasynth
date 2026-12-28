@@ -189,10 +189,43 @@ def test_hierarchy_refuses_sources_without_a_top():
     assert rc == 2
 
 
+REAL = Path(vf.ROOT) / "rtl-sketch"
+VOICE_FILES = ("synth_top_voice.v", "spi_ctl.v", "voice_dp.v", "recip_div.v", "ladder_dp_n.v", "i2s_tx.v",
+               "osc_2x_saw_bank.v", "osc_2x_saw_path.v", "polyblep_saw_pair.v", "osc_substep_pair.v",
+               "decimate_2x_tm_sym.v", "rate_conv_2x.v")
+VOICE_SOURCES = [str(REAL / n) for n in VOICE_FILES]
+JOINED_SOURCES = [str(REAL / n) for n in ("synth_top.v", "drum_regs.v", "drum_kit.v", "drum_dp.v", "modal_dp.v")] \
+    + VOICE_SOURCES[1:]
+
+
+@needs_yosys
+@pytest.mark.parametrize("defines", [[], ["VOICE_OSC_2X", "VOICE_FILTER_2X"]], ids=["legacy", "ship"])
+def test_hierarchy_of_the_shipped_tops_both_ways(defines):
+    # The real files, both voices: the generated voice top is the four blocks and
+    # nothing of the kit; the joined chip is rejected by the same absence assertion,
+    # naming its two drum instances; and each selector fails on the other top.
+    rc, out = _captured(vf.hierarchy, drums=False, top="synth_top_voice", sources=VOICE_SOURCES, defines=defines)
+    assert rc == 0 and "no drum_regs or drum_kit cell" in out, out
+    rc, out = _captured(vf.hierarchy, drums=True, top="synth_top", sources=JOINED_SOURCES, defines=defines)
+    assert rc == 0 and "rejected exactly synth_top/u_drums, synth_top/u_dregs" in out, out
+    rc, out = _captured(vf.hierarchy, drums=False, top="synth_top", sources=JOINED_SOURCES, defines=defines)
+    assert rc == 1 and "drum cells are in the no-drums selection" in out, out
+    rc, out = _captured(vf.hierarchy, drums=True, top="synth_top_voice", sources=VOICE_SOURCES, defines=defines)
+    assert rc == 1 and "--drums was asked of a design without" in out, out
+
+
 # ---------------------------------------------------------------- report ----
-REPLAY = EVIDENCE / "control-replay-d1e5068"
-LEGACY = EVIDENCE / "voice-legacy-afe54f98"
-SHIP = EVIDENCE / "voice-ship-afe54f98"
+EVIDENCE_SHA = "23287058"          # the candidate every committed arm was run from
+REPLAY = EVIDENCE / "control-replay-d1e5068"          # the passing replay
+# The replay the previous attempt committed: same flow, but run from the worktree,
+# so Yosys read the worktree's tech maps and synthesised the joined design of the
+# measurement tree, not the archive's. Kept as the negative control.
+REJECTED = EVIDENCE / "control-replay-rejected-worktree"
+LEGACY = EVIDENCE / f"voice-legacy-{EVIDENCE_SHA}"
+SHIP = EVIDENCE / f"voice-ship-{EVIDENCE_SHA}"
+JOINED_LEGACY = EVIDENCE / f"joined-legacy-{EVIDENCE_SHA}"
+# Legacy at synthesis and placement: 37,187 cells of 1,132,960 um2; placed 38,283 of 1,120,276 um2.
+LEGACY_SYNTH, LEGACY_PLACE = (37187, 1132960.0), (38283, 1120280.0)
 
 
 def _cli(*args):
@@ -219,6 +252,31 @@ def test_published_verdicts_match_the_committed_control_and_both_reports():
         verdict = verdicts[result.returncode]
         assert verdict in result.stdout, result.stdout + result.stderr
         assert f"| `{selection.name}` | **{verdict}** |" in writeup
+
+
+def test_the_published_arms_are_this_candidate_and_the_control_binds_them():
+    # Every arm's receipt names the candidate commit and the staged archive, and
+    # every arm's inputs are the same bytes: one SHA, as the criterion requires.
+    receipts = [json.loads((s / "run.json").read_text()) for s in (LEGACY, SHIP, JOINED_LEGACY)]
+    assert {r["source_commit"][:8] for r in receipts} == {EVIDENCE_SHA}
+    assert all(r["source_tree"].startswith("git archive of the commit, staged at ") for r in receipts)
+    inputs = receipts[0]["inputs_sha256"]
+    assert all(r["inputs_sha256"] == inputs for r in receipts)
+    # the voice alone is a second file in the candidate, not a parameter on synth_top.v
+    assert inputs["rtl-sketch/synth_top_voice.v"] and inputs["rtl-sketch/synth_top.v"]
+    assert inputs["rtl-sketch/synth_top_voice.v"] != inputs["rtl-sketch/synth_top.v"]
+
+
+def test_the_rejected_replay_is_still_rejected_beside_a_clean_placement(tmp_path):
+    # The wrong-source replay, put back where the reporter reads the control:
+    # its metrics are the joined design's, so no voice fit is released.
+    d = _copy_evidence(tmp_path)
+    shutil.rmtree(tmp_path / REPLAY.name)
+    shutil.copytree(REJECTED, tmp_path / REPLAY.name)
+    result = _cli("report", d)
+    assert result.returncode == 2 and "CONTROL FAILED" in result.stdout
+    assert "stdcell_count: archived 59289, replay 86224" in result.stdout
+    assert "FITS AT PLACEMENT" not in result.stdout and "DOES NOT FIT" not in result.stdout
 
 
 def _copy_evidence(tmp_path):
@@ -251,10 +309,11 @@ def _copy_evidence(tmp_path):
 
 
 def _pin_image(arm):
-    # The historical receipts predate the image pin; only the synthetic copies gain it.
+    # Receipts that predate the image pin gain it; the current ones already carry it.
     path = arm / "run.json"
     meta = json.loads(path.read_text())
-    meta["command"] = f"env ORFS_IMAGE={collector.IMAGE} {meta['command']}"
+    if f"ORFS_IMAGE={collector.IMAGE}" not in meta["command"]:
+        meta["command"] = f"env ORFS_IMAGE={collector.IMAGE} {meta['command']}"
     path.write_text(json.dumps(meta))
 
 
@@ -267,11 +326,11 @@ def _rehash(arm, name):
 
 def test_report_rejects_joined_metrics_beside_a_clean_placement(tmp_path):
     selection = _copy_evidence(tmp_path)
-    joined = EVIDENCE / "joined-legacy-afe54f98" / "1_synth.json"
+    joined = JOINED_LEGACY / "1_synth.json"
     shutil.copyfile(joined, tmp_path / REPLAY.name / "1_synth.json")
     result = _cli("report", selection)
     assert result.returncode == 2 and "CONTROL FAILED" in result.stdout
-    assert "stdcell_count: archived 59289, replay 86224" in result.stdout
+    assert "stdcell_count: archived 59289, replay 86211" in result.stdout
     assert "place_stdcell_area_um2" not in result.stdout
 
 
@@ -283,7 +342,7 @@ def test_collector_refuses_wrong_tree_before_replacing_existing_evidence(tmp_pat
     tree = tmp_path / "staged"
     tree.mkdir()
     batch = tmp_path / "batch.json"
-    historic = json.loads((REPLAY / "run.json").read_text())
+    historic = json.loads((REJECTED / "run.json").read_text())          # predates the image pin
     command = historic["command"].replace("env ", f"env ORFS_IMAGE={collector.IMAGE} ", 1)
     batch.write_text(json.dumps([dict(cmd=command, rc=0, state="PASS")]))
     destination = tmp_path / "evidence"
@@ -321,7 +380,7 @@ def test_collector_binds_a_staged_archive_to_its_run(tmp_path, monkeypatch, chan
     shutil.copyfile(ARCHIVED, logs / "1_synth.json")
     command = (f"env ORFS_IMAGE={collector.IMAGE} ORFS_WORK={work} {tree}/pnr/orfs/run-orfs.sh "
                "synth_top FLOW_VARIANT=archived synth")
-    wrong = json.loads((REPLAY / "run.json").read_text())["command"]
+    wrong = json.loads((REJECTED / "run.json").read_text())["command"]   # another work directory
     batch = tmp_path / "batch.json"
     commands = [command] if change_source else [command, wrong]
     batch.write_text(json.dumps([dict(cmd=cmd, rc=0, state="PASS", secs=1) for cmd in commands]))
@@ -347,7 +406,7 @@ def test_matching_metrics_cannot_certify_a_wrong_tree(tmp_path, keep_clock):
     replay = tmp_path / REPLAY.name
     # Original wrong-tree Yosys log and a matching checksum in the receipt.
     log = replay / "1_2_yosys.log"
-    historic_log = (REPLAY / log.name).read_text()
+    historic_log = (REJECTED / log.name).read_text()           # the worktree's tech maps
     if keep_clock:
         clock = log.read_text().splitlines()[0]
         historic_log = "\n".join(clock if line.startswith("Extracting clock period from SDC file:") else line
@@ -380,10 +439,109 @@ def test_matching_metrics_require_a_successful_bound_replay(tmp_path, field, rep
     assert "FITS AT PLACEMENT" not in result.stdout
 
 
-def test_shipping_arm_has_no_detailed_placement_even_with_a_matching_control(tmp_path):
-    _copy_evidence(tmp_path)
-    selection = tmp_path / SHIP.name
-    shutil.copytree(SHIP, selection)
+def _ship(tmp_path):
+    selection = _copy_evidence(tmp_path)
+    ship = tmp_path / SHIP.name
+    shutil.copytree(SHIP, ship)
+    return ship
+
+
+def test_the_shipping_arm_does_not_fit_on_its_synthesised_cells_alone():
+    # 91,460 standard cells of 3.32 mm2 against a 1.67 mm2 core: no placement can
+    # be legal, so the verdict comes from synthesis and floorplan, which both ran
+    # cleanly, and no placement number is printed.
+    buf = __import__("io").StringIO()
+    rc = vf.report(SHIP, out=buf)
+    out = buf.getvalue()
+    assert rc == 1 and "DOES NOT FIT" in out, out
+    res = json.loads(out[:out.index("}\n") + 2])
+    assert res["verdict"] == "does_not_fit"
+    assert res["synth_stdcell_count"] == 91460 and res["synth_stdcell_area_um2"] == 3322910.0
+    assert abs(res["synth_core_utilization"] - 3322910.0 / vf.CORE_AREA) < 1e-6
+    assert 1.98 < res["floorplan_utilization"] < 1.99, res
+    assert res["core_shortfall_um2"] == round(3322910.0 - vf.CORE_AREA, 1)
+    assert "place_stdcell" not in out and "FITS AT PLACEMENT" not in out and "REFUSED" not in out
+
+
+@pytest.mark.parametrize("arm", [REPLAY.name, SHIP.name])
+def test_does_not_fit_needs_the_same_bound_control_and_receipt(tmp_path, arm):
+    ship = _ship(tmp_path)
+    path = tmp_path / arm / "run.json"
+    meta = json.loads(path.read_text())
+    if arm == REPLAY.name:
+        meta["state"] = "FAIL"                      # the control replay's run failed
+    else:
+        meta["files_sha256"]["1_synth.json"] = "0" * 64   # the metrics are not the run's
+    path.write_text(json.dumps(meta))
+    result = _cli("report", ship)
+    assert result.returncode == 2 and "provenance" in result.stdout, result.stdout
+    assert "DOES NOT FIT" not in result.stdout
+
+
+@pytest.mark.parametrize(("edit", "reason"), [
+    (("state", "FAIL"), "did not succeed"),
+    (("exit_code", 1), "did not succeed"),
+])
+def test_does_not_fit_is_not_read_from_a_failed_run(tmp_path, edit, reason):
+    ship = _ship(tmp_path)
+    path = ship / "run.json"
+    meta = json.loads(path.read_text())
+    meta[edit[0]] = edit[1]
+    path.write_text(json.dumps(meta))
+    result = _cli("report", ship)
+    assert result.returncode == 2 and reason in result.stdout, result.stdout
+
+
+def test_the_limit_is_the_core_not_the_die(tmp_path):
+    # Between the core (1,673,401 um2) and the die (1,731,850 um2): the cells fit
+    # the die and still cannot be placed. Exactly the core is not over it, so the
+    # verdict is the placement's (here legacy's clean one).
+    for i, (area, verdict) in enumerate(((1700000.0, 1), (vf.CORE_AREA, 0))):
+        case = tmp_path / f"case{i}"
+        case.mkdir()
+        selection = _copy_evidence(case)
+        path = selection / "1_synth.json"
+        d = json.loads(path.read_text())
+        d["synth__design__instance__area__stdcell"] = area
+        path.write_text(json.dumps(d))
+        _rehash(selection, "1_synth.json")
+        result = _cli("report", selection)
+        assert result.returncode == verdict, result.stdout
+        assert ("DOES NOT FIT" in result.stdout) == (verdict == 1), result.stdout
+
+
+@pytest.mark.parametrize("value", [0, -5.0, float("nan"), float("inf")])
+def test_does_not_fit_is_not_read_from_a_degenerate_area(tmp_path, value):
+    # A count or area that is not a synthesised design is REFUSED, not 0 um2 "fits".
+    ship = _ship(tmp_path)
+    path = ship / "1_synth.json"
+    d = json.loads(path.read_text())
+    d["synth__design__instance__area__stdcell"] = value
+    path.write_text(json.dumps(d))
+    _rehash(ship, "1_synth.json")
+    result = _cli("report", ship)
+    assert result.returncode == 2 and "REFUSED" in result.stdout, result.stdout
+    assert "DOES NOT FIT" not in result.stdout and "FITS" not in result.stdout
+
+
+@pytest.mark.parametrize("forge_receipt", [False, True], ids=["files-only", "digests-added"])
+def test_an_arm_that_does_not_fit_cannot_be_given_a_placement(tmp_path, forge_receipt):
+    # Legacy's clean placement copied into the shipping arm, receipt rehashed or not:
+    # the synthesised cells exceed the core, so no placement file is consulted.
+    ship = _ship(tmp_path)
+    for name in STAGES:
+        shutil.copyfile(LEGACY / name, ship / name)
+        if forge_receipt:
+            _rehash(ship, name)
+    result = _cli("report", ship)
+    assert result.returncode == 1 and "DOES NOT FIT" in result.stdout, result.stdout
+    assert "FITS AT PLACEMENT" not in result.stdout and "place_stdcell_area_um2" not in result.stdout
+
+
+def test_an_arm_whose_cells_fit_but_was_not_placed_is_refused(tmp_path):
+    selection = _copy_evidence(tmp_path)
+    for name in ("3_5_place_dp.json", "3_5_place_dp.log"):
+        os.remove(selection / name)
     result = _cli("report", selection)
     assert result.returncode == 2 and "lacks 3_5_place_dp.json" in result.stdout
 
@@ -405,8 +563,8 @@ def test_committed_legacy_placement_stages_with_a_matching_control(tmp_path):
     assert rc == 0 and "FITS AT PLACEMENT" in out
     res = json.loads(out[:out.index("}\n") + 2])
     assert res["verdict"] == "fits_at_placement" and res["detailedplace_violations"] == 0
-    assert (res["synth_stdcell_count"], res["place_stdcell_count"]) == (37187, 38283)
-    assert res["place_stdcell_area_um2"] == 1120280
+    assert (res["synth_stdcell_count"], res["place_stdcell_count"]) == (LEGACY_SYNTH[0], LEGACY_PLACE[0])
+    assert (res["synth_stdcell_area_um2"], res["place_stdcell_area_um2"]) == (LEGACY_SYNTH[1], LEGACY_PLACE[1])
     assert abs(res["achieved_core_utilization"] - res["place_stdcell_area_um2"] / vf.CORE_AREA) < 1e-6
     assert abs(res["remaining_core_area_um2"] - (vf.CORE_AREA - res["place_stdcell_area_um2"])) < 0.1
     assert res["die_um"] == list(vf.DIE) and res["core_um"] == list(vf.CORE)
@@ -477,19 +635,11 @@ def test_report_refuses_a_log_without_a_completed_placement(tmp_path):
 STAGES = ("3_3_place_gp.log", "3_5_place_dp.json", "3_5_place_dp.log")
 
 
-@pytest.mark.parametrize("forge_receipt", [False, True], ids=["files-only", "digests-added"])
-def test_the_shipping_arm_cannot_inherit_the_legacy_placement(tmp_path, forge_receipt):
-    _copy_evidence(tmp_path)
-    ship = tmp_path / SHIP.name
-    shutil.copytree(SHIP, ship)
-    _pin_image(ship)
-    for name in STAGES:
-        shutil.copyfile(LEGACY / name, ship / name)
-        if forge_receipt:                # the command still stops at floorplan
-            _rehash(ship, name)
-    result = _cli("report", ship)
-    assert result.returncode == 2 and "voice run provenance" in result.stdout, result.stdout
-    assert "FITS AT PLACEMENT" not in result.stdout
+def test_a_fits_verdict_needs_a_command_that_ran_placement(tmp_path):
+    # The synthesis and the files are clean; only the recorded command stops at
+    # floorplan. A placement the command did not ask for is not evidence.
+    result = _claim(tmp_path, "voice-legacy-23287058", lambda c: (c.replace(" place", " floorplan"), "voice_legacy"))
+    assert result.returncode == 2 and "did not run detailed placement" in result.stdout, result.stdout
 
 
 def test_report_refuses_a_stage_file_that_is_not_in_the_arm_receipt(tmp_path):
@@ -625,15 +775,19 @@ def _as_ship(command, extra=SHIP_ARG):
 
 
 @pytest.mark.parametrize(("name", "edit", "reason"), [
-    ("voice-ship-afe54f98", lambda c: (c, "voice_legacy"), "needs flow variant voice_ship"),
-    ("voice-ship-afe54f98", lambda c: _as_ship(c, ""), "needs VERILOG_DEFINES"),
-    ("voice-ship-afe54f98", lambda c: _as_ship(c, "VERILOG_DEFINES=-DVOICE_OSC_2X"), "needs VERILOG_DEFINES"),
-    ("voice-legacy-afe54f98", lambda c: (c + " " + SHIP_ARG, "voice_legacy"), "needs VERILOG_DEFINES"),
-    ("voice-legacy-afe54f98", lambda c: (c.replace("WITH_DRUMS\\ 0", "WITH_DRUMS\\ 1"), "voice_legacy"),
-     "WITH_DRUMS 0"),
-    ("voice-legacy-afe54f98", lambda c: (c + " SYNTH_HIERARCHICAL=1", "voice_legacy"), "may change"),
-    ("joined-legacy-afe54f98", lambda c: (c, "voice_legacy"), "does not name"),
-], ids=["mislabeled", "defines-omitted", "one-define", "legacy-with-2x", "drums", "extra-var", "not-voice"])
+    ("voice-ship-23287058", lambda c: (c, "voice_legacy"), "needs flow variant voice_ship"),
+    ("voice-ship-23287058", lambda c: _as_ship(c, ""), "needs VERILOG_DEFINES"),
+    ("voice-ship-23287058", lambda c: _as_ship(c, "VERILOG_DEFINES=-DVOICE_OSC_2X"), "needs VERILOG_DEFINES"),
+    ("voice-legacy-23287058", lambda c: (c + " " + SHIP_ARG, "voice_legacy"), "needs VERILOG_DEFINES"),
+    ("voice-legacy-23287058", lambda c: (c.replace("VOICE_ONLY=1", "VOICE_ONLY=0"), "voice_legacy"),
+     "needs VOICE_ONLY=1"),
+    ("voice-legacy-23287058", lambda c: (c + " SYNTH_HIERARCHICAL=1", "voice_legacy"), "may change"),
+    ("voice-legacy-23287058", lambda c: (c + " VERILOG_TOP_PARAMS=GO_CYCLE=9", "voice_legacy"), "may change"),
+    ("voice-legacy-23287058", lambda c: (c.replace(" place", " floorplan"), "voice_legacy"),
+     "did not run detailed placement"),
+    ("joined-legacy-23287058", lambda c: (c, "voice_legacy"), "does not name"),
+], ids=["mislabeled", "defines-omitted", "one-define", "legacy-with-2x", "not-voice-alone", "extra-var",
+        "top-params", "no-place-goal", "not-voice"])
 def test_report_binds_the_arm_name_to_the_synthesised_voice(tmp_path, name, edit, reason):
     result = _claim(tmp_path, name, edit)
     assert result.returncode == 2 and reason in result.stdout, result.stdout
@@ -641,7 +795,7 @@ def test_report_binds_the_arm_name_to_the_synthesised_voice(tmp_path, name, edit
 
 
 def test_report_accepts_a_shipping_command_with_both_defines(tmp_path):
-    result = _claim(tmp_path, "voice-ship-afe54f98", _as_ship)
+    result = _claim(tmp_path, "voice-ship-23287058", _as_ship)
     assert result.returncode == 0, result.stdout
 
 

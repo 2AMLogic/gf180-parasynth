@@ -1,0 +1,16 @@
+OpenROAD 26Q3-1260-g06a5a02279 
+Features included (+) or not (-): +GPU +GUI +Python
+This program is licensed under the BSD-3 license. See the LICENSE file for details.
+Components of this program may be licensed under more restrictive licenses which must be honored.
+[INFO ORD-0030] Using 16 thread(s).
+read_liberty /OpenROAD-flow-scripts/flow/platforms/gf180/lib/gf180mcu_fd_sc_mcu7t5v0__tt_025C_5v00.lib.gz
+read_db /tmp/i1049/work-voice-legacy/results/gf180/synth_top/voice_legacy/2_2_floorplan_macro.odb
+read_sdc /tmp/i1049/work-voice-legacy/results/gf180/synth_top/voice_legacy/2_1_floorplan.sdc
+source /OpenROAD-flow-scripts/flow/platforms/gf180/setRC.tcl
+[INFO TAP-0004] Inserted 660 endcaps.
+[INFO TAP-0005] Inserted 1992 tapcells.
+Design area 1144606 um^2 68% utilization.
+write_db /tmp/i1049/work-voice-legacy/results/gf180/synth_top/voice_legacy/2_3_floorplan_tapcell.odb
+Elapsed time: 0:01.12[h:]min:sec. CPU time: user 0.96 sys 0.10 (95%). Peak memory: 168416KB.
+Log                       Ext     Elapsed/s Peak Memory/MB sha1sum result [0:20)
+2_3_floorplan_tapcell     .odb            1            164 7859c0265db5c7f13a1e
