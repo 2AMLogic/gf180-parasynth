@@ -254,7 +254,7 @@ def test_verifier_does_not_attest_a_wav_replaced_after_publish(tmp_path, monkeyp
     wire, core = tmp_path / "wire.txt", tmp_path / "core.txt"
     wire.write_text("0 123 123 32 32\n")
     core.write_text("0 123\n")
-    sim = {"sources": top.resolve_sources(None), "wrs": pin_log, "i2s": wire, "samp": core,
+    sim = {"top_selection": "synth_top", "sources": top.resolve_sources(None), "wrs": pin_log, "i2s": wire, "samp": core,
            "report": ["datapath busy at a tick: 0; overrun 0; overflow 0",
                       "sample strobed in 1 frames, MISSING in 0, worst strobe cycle 100"]}
     monkeypatch.setattr(top, "simulate", lambda *_args, **_kw: sim)
@@ -279,6 +279,9 @@ def test_verifier_does_not_attest_a_wav_replaced_after_publish(tmp_path, monkeyp
     assert top.main(["--m5a", "--filter2x", "--frames", "1", "--outdir", str(tmp_path),
                      "--wav-out", str(wav)]) == 0
     transcript = capsys.readouterr().out
+    # The producer's real output, read by the parser the scorers share.
+    assert scorer.i2s_transcript.record_counts(transcript)["simulator backend declaration"] == 1
+    assert "verify_synth_top: top selection asked for synth_top " in transcript
     report = tmp_path / "report.txt"
     report.write_text(transcript)
     assert len(published) == 1
@@ -504,3 +507,15 @@ def test_committed_m5a_capture_accepts_marker_text_in_the_printed_wav_path(wav_p
     controls = validate_integration_report(replaced + "\n" + _schedule_record("M5A", sha), sha)
     assert controls["simulator"] == "verilator"
     assert controls["saw_volume_correction_db"] == pytest.approx(-0.45428, abs=1e-5)
+
+
+@pytest.mark.parametrize("line", [
+    "verify_synth_top: top selection asked for synth_top_voice (the voice alone)",
+    "verify_synth_top: top selection synth_top_voice, the voice alone, strobe cycle 9 of 256",
+    "verify_synth_top: selected 2x path; compile defines: VOICE_OSC_2X, VOICE_ONLY",
+])
+def test_a_voice_only_transcript_cannot_score_the_joined_design(line):
+    text = "verify_synth_top: PASS -- x\nverify_synth_top: simulator backend verilator\n"
+    assert scorer.i2s_transcript.validate_clean_pass(text) == "verilator"
+    with pytest.raises(ValueError, match="voice-only"):
+        scorer.i2s_transcript.validate_clean_pass(text + line + "\n")

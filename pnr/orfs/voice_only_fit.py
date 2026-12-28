@@ -322,9 +322,45 @@ def _cells(metrics: dict, stage: str) -> tuple:
         area = float(metrics[f"{stage}__design__instance__area__stdcell"])
     except (KeyError, TypeError, ValueError):
         raise ValueError(f"1_synth.json does not record a synthesised standard-cell count and area")
-    if not (count > 0 and math.isfinite(area)):
+    if not (count > 0 and math.isfinite(area) and area > 0):
         raise ValueError(f"1_synth.json records {count} cells of {area} um2: not a synthesised design")
     return count, area
+
+
+def _error_lines(*logs) -> str | None:
+    for lp in logs:
+        # OpenROAD writes `[ERROR DPL-0034] message` -- the bracket closes after the
+        # code, so a test for the literal `[ERROR]` never fires on a real one. It did
+        # not, on this tool's first version, and the injected-line control caught it.
+        errs = [ln.rstrip() for ln in open(lp, errors="replace") if ERROR_LINE.search(ln)]
+        if errs:
+            return (f"{os.path.basename(lp)} carries {len(errs)} tool error line(s); first: "
+                    f"{errs[0][:160]}")
+    return None
+
+
+def _floorplan_problem(floor: dict | None, fp_log: str, tap_log: str) -> str | None:
+    """Why the recorded floorplan is not a clean floorplan of the quarter slot, or None."""
+    missing = [os.path.basename(p) for p in (fp_log, tap_log) if not os.path.exists(p)]
+    if floor is None:
+        missing.insert(0, "2_1_floorplan.json")
+    if missing:
+        return f"the run floorplanned but lacks {', '.join(missing)}; nothing is concluded"
+    why = _error_lines(fp_log, tap_log)
+    if why:
+        return why
+    rects = _rects_from_log(fp_log)
+    for tag, want in (("die", DIE), ("core", CORE)):
+        got = rects.get(tag)
+        if got is None:
+            return f"the floorplan log does not print the {tag} rectangle"
+        if any(abs(g - w) > 0.01 for g, w in zip(got, want)):
+            return f"the floorplan used {tag} {got}, not the fixed quarter-slot {want}"
+    for key, want in (("floorplan__design__die__area", DIE_AREA),
+                      ("floorplan__design__core__area", CORE_AREA)):
+        if key not in floor or not _eq(floor[key], want, 5.0):
+            return f"floorplan reports {key} {floor.get(key)}, not the fixed {want:.0f}"
+    return None
 
 
 def report(evidence_dir: str, out=None) -> int:
@@ -382,8 +418,13 @@ def report(evidence_dir: str, out=None) -> int:
         tree = source[len(prefix):] if source.startswith(prefix) else None
         _, targets = parse_invocation(measured["command"], tree, measured["flow_variant"], IMAGE)
         goals = check_selection(measured["name"], measured["flow_variant"], targets)
-        for name in ("1_synth.json", "2_1_floorplan.json", "2_1_floorplan.log"):
-            if os.path.exists(run_dir / name) and measured["files_sha256"].get(name) != sha256(run_dir / name):
+        # A run that recorded a floorplan promises its files: a missing one is a refusal.
+        floorplanned = bool(goals & {"floorplan", "place", "finish"})
+        floor_files = ("2_1_floorplan.json", "2_1_floorplan.log", "2_3_floorplan_tapcell.log")
+        for name in ("1_synth.json",) + floor_files:
+            if not (floorplanned and name in floor_files) and not os.path.exists(run_dir / name):
+                continue
+            if measured["files_sha256"].get(name) != sha256(run_dir / name):
                 raise ValueError(f"{name} is not the file in this arm's receipt")
     except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
         return refuse(f"voice run provenance: {exc}")
@@ -401,6 +442,11 @@ def report(evidence_dir: str, out=None) -> int:
         synth_count, synth_area = _cells(synth, "synth")
     except ValueError as exc:
         return refuse(str(exc))
+    # A recorded floorplan must be of the quarter slot before EITHER verdict cites it.
+    if floorplanned:
+        why = _floorplan_problem(floor, fp_log, tap_log)
+        if why:
+            return refuse(why)
     if synth_area > CORE_AREA:
         util = floor.get("floorplan__design__instance__utilization") if floor else None
         res = dict(verdict="does_not_fit",
@@ -434,14 +480,9 @@ def report(evidence_dir: str, out=None) -> int:
     errs = sum(v for k, v in place.items() if k.endswith("errors__count"))
     if errs:
         return refuse(f"3_5_place_dp.json records {errs} flow error(s)")
-    for lp in (fp_log, dp_log, gp_log, tap_log):
-        # OpenROAD writes `[ERROR DPL-0034] message` -- the bracket closes after the
-        # code, so a test for the literal `[ERROR]` never fires on a real one. It did
-        # not, on this tool's first version, and the injected-line control caught it.
-        errs = [ln.rstrip() for ln in open(lp, errors="replace") if ERROR_LINE.search(ln)]
-        if errs:
-            return refuse(f"{os.path.basename(lp)} carries {len(errs)} tool error line(s); first: "
-                          f"{errs[0][:160]}")
+    why = _error_lines(fp_log, dp_log, gp_log, tap_log)
+    if why:
+        return refuse(why)
     dp_text = open(dp_log, errors="replace").read()
     clean = _check_placement_clean(dp_text)
     if not PLACED_OK.search(dp_text) or clean is None:
@@ -449,17 +490,9 @@ def report(evidence_dir: str, out=None) -> int:
                       "check_placement counts")
     if any(clean.values()):
         return refuse(f"check_placement's final counts are not all zero: {clean}")
-    rects = _rects_from_log(fp_log)
-    for tag, want in (("die", DIE), ("core", CORE)):
-        got = rects.get(tag)
-        if got is None:
-            return refuse(f"the floorplan log does not print the {tag} rectangle")
-        if any(abs(g - w) > 0.01 for g, w in zip(got, want)):
-            return refuse(f"the floorplan used {tag} {got}, not the fixed quarter-slot {want}")
-    for key, want in (("floorplan__design__die__area", DIE_AREA),
-                      ("floorplan__design__core__area", CORE_AREA)):
-        if key not in floor or not _eq(floor[key], want, 5.0):
-            return refuse(f"floorplan reports {key} {floor.get(key)}, not the fixed {want:.0f}")
+    why = _floorplan_problem(floor, fp_log, tap_log)
+    if why:
+        return refuse(why)
     if place.get("detailedplace__design__violations") != 0:
         return refuse(f"detailed placement reports {place.get('detailedplace__design__violations')} "
                       f"violation(s): not a legal placement")

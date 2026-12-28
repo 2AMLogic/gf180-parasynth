@@ -1599,8 +1599,10 @@ def main(argv=None) -> int:
               "2x saw candidate" if a.osc2x else "legacy single-rate waveform")
     print(f"verify_synth_top: selected {config}; compile defines: {', '.join(defines) or '(none)'}"
           + (", VOICE_ONLY" if a.voice_only else ""))
-    print(f"verify_synth_top: simulator backend {a.simulator}; top selection asked for "
-          f"{TOPS[a.voice_only]} ({'the voice alone' if a.voice_only else 'the joined chip'})")
+    # Two lines: tools/i2s_transcript.py reads the backend declaration as a whole line.
+    print(f"verify_synth_top: simulator backend {a.simulator}")
+    print(f"verify_synth_top: top selection asked for {TOPS[a.voice_only]} "
+          f"({'the voice alone' if a.voice_only else 'the joined chip'})")
     # The bench closes I2S at the final sample boundary and drops the three
     # serializer periods still in flight.  Give the M5A transport check three
     # drain frames so its *modelled* phrase length remains unchanged while the
@@ -1803,6 +1805,16 @@ def main(argv=None) -> int:
         if right != left:
             swap += 1
     wav_samples = np.asarray([int(r[1]) for r in i2s[:nper]], dtype=np.int64)
+    LAST.update(wire_peak=int(np.abs(wav_samples).max()),
+                expected_peak=int(np.abs(np.asarray(exp_i2s[:nper], dtype=np.int64)).max()))
+    if a.voice_only and a.expect_fail and not a.inject:
+        # The kit control's own question: is the wire exactly the model WITHOUT
+        # the drum section's writes? Any other difference is a different failure.
+        alone = stm.SynthTopModel(oversample_2x=a.osc2x, filter_2x=a.filter2x,
+                                  pulse_2x=a.pulse2x).run(
+            [w for w in model_writes if w[2] != SEC_D], n)["i2s"]
+        LAST.update(wire_vs_voice_model=int(np.sum(
+            wav_samples != np.asarray(alone[:nper], dtype=np.int64))))
     if a.drum_solo:
         lag = i2s_lag(exp_i2s[:nper], exp_s[:nper])
         if lag is None:
@@ -1935,11 +1947,45 @@ def main(argv=None) -> int:
     return 1
 
 
+def voice_only_control_reason(inject: str | None, last: dict) -> str | None:
+    """Why a failed --voice-only negative control did NOT fail for its own reason,
+    or None if it did. `last` is what the comparison recorded in LAST."""
+    budget = ("busy_at_tick", "overrun", "overflow", "frames_no_sample", "worst_strobe_cycle")
+    if any(k not in last for k in budget):
+        return "the frame budget was never read"
+    stalled = any(last[k] for k in budget[:-1]) or last["worst_strobe_cycle"] >= 256
+    if inject == "DRUM_READY_STALL":
+        return None if stalled else "the frame budget was met: the drum handshake did not stall"
+    if stalled:
+        return "the frame budget was not met, which is not this control's defect"
+    if any(k not in last for k in ("wire_mismatch", "swap", "width", "wire_peak", "expected_peak")):
+        return "the wire was never compared with the model"
+    if last["width"] or last["swap"]:
+        return "the I2S framing or channel agreement is broken"
+    if not last["wire_mismatch"]:
+        return "the wire agrees with the model"
+    if inject == "VOICE_SILENT":
+        if last["wire_peak"] or not last["expected_peak"]:
+            return (f"not a silent wire against a sounding model (wire peak {last['wire_peak']}, "
+                    f"model peak {last['expected_peak']})")
+        return None
+    if inject is None:
+        if last.get("wire_vs_voice_model") != 0:
+            return (f"the wire is not the model minus the drum writes "
+                    f"({last.get('wire_vs_voice_model')} periods differ)")
+        return None
+    return f"no expected failure is declared for {inject} with --voice-only"
+
+
 if __name__ == "__main__":
     st = main()
     ap_fail = "--expect-fail" in sys.argv
     if ap_fail:
         inj = sys.argv[sys.argv.index("--inject") + 1] if "--inject" in sys.argv else "?"
+        if st == 1 and "--voice-only" in sys.argv:
+            why = voice_only_control_reason(None if inj == "?" else inj, LAST)
+            if why:
+                print(f"verify_synth_top: NEGATIVE CONTROL NOT CAUGHT ({why})"); sys.exit(1)
         if st == 1:
             print(f"verify_synth_top: negative control {inj} CAUGHT (comparison failed as required)"); sys.exit(0)
         print(f"verify_synth_top: NEGATIVE CONTROL NOT CAUGHT (status {st})"); sys.exit(1 if st == 0 else 2)

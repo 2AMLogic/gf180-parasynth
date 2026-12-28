@@ -821,3 +821,32 @@ def test_an_empty_collection_keeps_the_previous_receipt(tmp_path):
                             capture_output=True, text=True)
     assert result.returncode == 2 and "no --run" in result.stdout, result.stdout
     assert previous.read_text() == "previous receipt"
+
+
+@pytest.mark.parametrize("name", ["2_1_floorplan.json", "2_1_floorplan.log",
+                                  "2_3_floorplan_tapcell.log"])
+def test_does_not_fit_needs_the_floorplan_files_the_run_promised(tmp_path, name):
+    ship = _ship(tmp_path)
+    os.remove(ship / name)
+    result = _cli("report", ship)
+    assert result.returncode == 2 and "REFUSED" in result.stdout and name in result.stdout, result.stdout
+    assert "DOES NOT FIT" not in result.stdout
+
+
+def test_does_not_fit_is_not_read_from_a_two_slot_floorplan(tmp_path):
+    ship = _ship(tmp_path)
+    path = ship / "2_1_floorplan.log"
+    path.write_text(path.read_text().replace("1314.880 1317.120", "1860.880 1862.000"))
+    _rehash(ship, "2_1_floorplan.log")
+    result = _cli("report", ship)
+    assert result.returncode == 2 and "not the fixed quarter-slot" in result.stdout, result.stdout
+    assert "DOES NOT FIT" not in result.stdout
+
+
+@pytest.mark.parametrize("value", [0, -5.0])
+def test_a_placed_arm_is_refused_for_a_degenerate_synthesis_area(tmp_path, value):
+    def edit(p):
+        d = json.loads(open(p).read())
+        d["synth__design__instance__area__stdcell"] = value
+        open(p, "w").write(json.dumps(d))
+    assert "not a synthesised design" in _mutate(tmp_path, "1_synth.json", edit)

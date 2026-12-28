@@ -277,9 +277,13 @@ python3 tools/run_all.py --timeout 3600 --json "$run/ship-fp.json" \
     "$(arm voice-ship-fp voice_ship "$ship" 'VOICE_ONLY=1 PLACE_DENSITY=0.78 synth floorplan')"
 python3 tools/run_all.py --timeout 3600 --json "$run/ship-hier.json" \
     "$(arm voice-ship-hier voice_ship_hier "$ship" 'VOICE_ONLY=1 SYNTH_HIERARCHICAL=1 synth')"
-# the placement attempt that the placer refuses (exits 2; not collected)
+# the placement attempt that the placer refuses (exits 2; not collected). The
+# refusal is the expected result; any other outcome still stops the recipe.
+rc=0
 python3 tools/run_all.py --json "$run/ship-place.json" \
-    "$(arm voice-ship voice_ship "$ship" 'VOICE_ONLY=1 PLACE_DENSITY=0.78 synth floorplan place')"
+    "$(arm voice-ship voice_ship "$ship" 'VOICE_ONLY=1 PLACE_DENSITY=0.78 synth floorplan place')" || rc=$?
+test "$rc" -eq 1
+grep -q 'GPL-0301' "$run/ship-place.json"
 
 # 3. collect, then read the verdicts
 full=1_synth.json,1_synth.log,1_2_yosys.log,2_1_floorplan.json,2_1_floorplan.log,2_3_floorplan_tapcell.log,3_3_place_gp.json,3_3_place_gp.log,3_4_place_resized.json,3_4_place_resized.log,3_5_place_dp.json,3_5_place_dp.log
