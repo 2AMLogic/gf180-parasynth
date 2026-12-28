@@ -733,13 +733,6 @@ def reference_floor_db(cuts=(200.0, 1000.0, 6400.0), res: float = 0.9,
 # ===========================================================================
 # the device: identical stimulus, identical control path, any core
 # ===========================================================================
-def _kick(cut: float, seconds: float, amp: float = 0.09):
-    """The free-ring stimulus `reference_rigs.kick_then_silence` uses, in
-    FLOAT units (+-1.0), so the rung-4 reference and the fixed-point cores are
-    excited by the same waveform at the same level."""
-    return rr.kick_then_silence(cut, seconds, amp)
-
-
 def _cents_of_ring(y, cut: float) -> float:
     """`f_osc / commanded` as cents, through `ring_estimator.ring_frequency`
     (#703): a sustained ring whose zero-crossing and spectral frequencies agree
@@ -943,6 +936,9 @@ class Candidate:
 
     # -- the probes, byte for byte the stimuli reference_rigs.OurLadder uses --
     def ring(self, cut, res, seconds: float = 0.8, amp: float = 0.09):
+        """The free-ring stimulus `reference_rigs.kick_then_silence` builds, at
+        `amp * FS_Q15` (Q15 units, the same call `rr.OurLadder.ring` makes), so
+        every fixed-point core is excited by the same waveform at the same level."""
         y = self.render(rr.kick_then_silence(cut, seconds, amp * FS_Q15), cut, res)
         return y[int(0.4 * len(y)):]
 

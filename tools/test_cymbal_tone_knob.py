@@ -614,12 +614,6 @@ def _planted_properties(monkeypatch, *, refuse=(), noop=()):
     monkeypatch.setattr(tk, "properties", planted)
 
 
-def _controls_verdict(capsys) -> str:
-    """The one line `main` prints when the controls do not pass, else ''."""
-    return next((ln.strip() for ln in capsys.readouterr().out.splitlines()
-                 if "controls do not pass" in ln), "")
-
-
 def test_a_refusal_only_run_exits_2_not_1_without_check(tmp_path, capsys):
     """Red-first at origin/main 1c56aaf6: `--require-corpus` with no corpus,
     WITHOUT `--check`, printed a REFUSED label and exited 1 -- the status

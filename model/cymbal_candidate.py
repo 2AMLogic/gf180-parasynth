@@ -686,13 +686,6 @@ def render_shipped(kit, sound: str, seconds: float = 4.0, hit_frame: int = 480):
     return np.asarray(dx.output_fx(np.zeros(n), 0, dm, g, bd, g), dtype=np.float64) / 32768.0, dx.SR
 
 
-def _cy_addresses():
-    out = set()
-    for m in (M_CYH1, M_CYH3, M_CYH3B, dx.M_CYHI):
-        out |= {dx.A_MODE + m * dx.MODE_STRIDE + f for f in range(4)}
-    return out
-
-
 def band_only(kit, band: str):
     """The kit with only one cymbal band's VCA path live (the other two
     switched off), for the level calibration."""

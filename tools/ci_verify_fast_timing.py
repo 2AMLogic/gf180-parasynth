@@ -241,10 +241,6 @@ def spearman(xs: list[float], ys: list[float]) -> float | None:
     return _pearson(_ranks(xs), _ranks(ys))
 
 
-def _completed_values(records: list[JobTiming], which: str) -> list[float]:
-    return [u.secs for r in records if (u := r.unit(which)) is not None and not u.censored]
-
-
 def same_sha_groups(records: list[JobTiming], focus: str = BATCH,
                     reference: str = REFERENCE) -> list[dict]:
     """Re-runs: two or more executions of one commit, so only the runner differs.

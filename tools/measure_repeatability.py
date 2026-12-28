@@ -175,15 +175,6 @@ def grid(folder: pathlib.Path, pattern: re.Pattern) -> dict[tuple[str, int], pat
 
 
 CUR_RE = re.compile(r"BD (?P<accent>[AB]) 808 (?:Tape )?Decay (?P<decay>[A-F]) (?P<tone>\d\d)\.wav$")
-LEG_RE = re.compile(r"BD_(?:Clean|Tape)_(?:NoAcc|Acc)_(?P<decay>[A-F])_808_(?P<tone>\d\d)\.wav$")
-
-
-def current_grid(accent: str = "A", chain: str = "Digital"):
-    return grid(CURRENT / chain / accent, CUR_RE)
-
-
-def legacy_grid(accent: str = "1. No Accent", chain: str = "1. Digital"):
-    return grid(LEGACY / chain / accent, LEG_RE)
 
 
 #: What one Digital accent folder of the current pack holds: the six DECAY
