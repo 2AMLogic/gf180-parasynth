@@ -172,10 +172,12 @@ def test_hierarchy_sees_a_parameterised_drum_module_whatever_yosys_calls_it():
                          capture_output=True, text=True)
     rc, out = _hier(drums=True)
     assert rc == 0, out
-    if version.startswith("Yosys 0.67"):
-        assert doc.returncode == 0, "0.67 was measured to accept the joined design here; if it no " \
+    # Only measured versions are asserted: 0.67 and 0.69 (the pinned oss-cad-suite)
+    # accept the joined design, 0.68 (the ORFS image) rejects it.
+    if version.startswith(("Yosys 0.67", "Yosys 0.69")):
+        assert doc.returncode == 0, "measured to accept the joined design here; if it no " \
                                     "longer does, update the note in voice_only_fit.py"
-    else:
+    elif version.startswith("Yosys 0.68"):
         assert doc.returncode != 0
 
 

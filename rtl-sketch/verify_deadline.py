@@ -775,8 +775,8 @@ def monitor_attached(mod, path, rtl_dir=None):
     itself is not edited."""
     orig = mod.resolve_sources
 
-    def with_monitor(_rtl_dir=None):
-        return list(orig(rtl_dir or _rtl_dir)) + [(os.path.basename(path), path)]
+    def with_monitor(_rtl_dir=None, voice_only=False):
+        return list(orig(rtl_dir or _rtl_dir, voice_only)) + [(os.path.basename(path), path)]
     mod.resolve_sources = with_monitor
     try:
         yield
