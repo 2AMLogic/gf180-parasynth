@@ -188,14 +188,15 @@ def test_r1_session_refuses_queued_events_from_an_earlier_session():
 
 
 def test_control_release_session_does_not_check_the_queue():
-    """R0's host behaviour is unchanged: the idle check is R1's."""
+    """The known-state idle check is R1's: an R0 session with no hold to
+    certify still writes over a busy queue. (A HELD run refuses it on every
+    image, #306: the queued event could release the note early.)"""
     h = _harness()
     h.sim.evq.append([30000, 0, 0, 0x21, 0])
     h.sim.evq_count += 1
     h.sim.last_due = 30000
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        uh.main(["run", "--note", "45", "--fixture", "none", "--port", "sim"],
-                bridge_factory=h.factory)
+        uh.main(["load", "--port", "sim"], bridge_factory=h.factory)
     assert [w for w in h.sim.writes if w[5] == "live"]
 
 
