@@ -20,18 +20,33 @@ path, which reads but evaluates no kernel) and `taps = -1` (the legacy fold,
 which never reaches `_read_at`) must each be counted for what they are and
 refused as a stand-in for the kernel.
 
+The live controls do not compare runs by elapsed time (#2392). Their first
+version needed the slowed run's `_read_at` seconds to be 10x the clean run's,
+and a hosted runner that stalled 0.5 s inside the first read of a CLEAN run
+-- preemption, nothing more -- failed them at 8.2x, on a docs-only PR. Now a
+spy under the wrapper counts every underlying read by its own walk of the
+stack, and the wrapper's clock is the spy's counter: one second per read and
+nothing else. What the wrapper booked is checked against what ran, exactly
+and per caller, and each control runs once unstalled and once with that stall
+put into its clean run by hand. Two defective wrappers -- one that repeats
+nothing, one that books the first read only -- are fed to the same check to
+show it refuses them.
+
 The whole-suite timings are NOT measured here: this file runs the instrument
 on workloads of about a second, on whatever host runs the suite. The
 measurement #2112 is closed on is recorded in docs/fold-read-cost-2026-11-28/.
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import pathlib
 import sys
 import time
+from unittest.mock import patch
 
+import numpy as np
 import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -63,45 +78,248 @@ def _codes(problems: list) -> set[str]:
     return {code for code, _ in problems}
 
 
-def _cleanest(cand: P.Candidate, tries: int = 3) -> dict:
-    """The clean run with the least wall time of `tries`. Preemption only ever
-    adds time, so the least is the closest to the run an idle host makes, and
-    a control's arithmetic is about what the SLOWING added, not about what a
-    busy host added to the clean run."""
-    return min((P.profile(cand) for _ in range(tries)), key=lambda r: r["wall_s"])
+# ---- the controls: what ran is what was booked, on a clock the host cannot
+# stretch ---------------------------------------------------------------------
+READ_COST = 1.0        # the synthetic seconds one underlying read costs; nothing else costs any
+STALL_S = 0.5          # #2392's baseline delay: one real stall inside a clean run's first read
+ONE_TEST = dict(collected=1, passed=1, failed=0, errors=0, skipped=0)
 
 
-# ---- the control: a slowed `_read_at` is reported as dominant ---------------
-def test_a_slowed_read_at_is_reported_as_dominant():
-    """The shipped `extra_features`, timed clean and timed with `_read_at`
-    made to do its work CONTROL_REPEATS times over. The slowed read must be
-    the DOMINANT cost of its run, and the time the repeats added must be
-    inside `_read_at`'s seconds, where the wrapper books it -- not scattered
-    into the wall where no function owns it."""
-    cand = _call("extra-features", _work(P.module().FOLD_SINC_TAPS))
-    clean, slow = _cleanest(cand), P.profile(cand, control=P.CONTROL_REPEATS)
-    assert clean["kernel_pos"] > 0, clean
-    assert slow["share"] > P.DOMINANT, (clean["share"], slow["share"])
-    assert slow["share"] > clean["share"], (clean["share"], slow["share"])
-    # the repeats were executed, inside `_read_at`, and nowhere else
-    assert slow["read_at_s"] >= (P.CONTROL_REPEATS / 2) * clean["read_at_s"], (clean, slow)
-    grew = slow["wall_s"] - clean["wall_s"]
-    assert grew >= 0.8 * (slow["read_at_s"] - clean["read_at_s"]), (grew, clean, slow)
-    # ...and it was the same run: the slowed read read the same positions
+class _Clock:
+    """`time` as fold_read_profile sees it. `perf_counter` is a counter the
+    spy advances by READ_COST per underlying read, so the seconds the wrapper
+    books are the seconds of the reads it wrapped -- not what a busy host
+    added around them. Everything else is the real `time` module."""
+
+    def __init__(self):
+        self.now, self.asked = 0.0, 0
+
+    def perf_counter(self) -> float:
+        self.asked += 1
+        return self.now
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+def _caller(taps: int) -> str:
+    """The row the wrapper books a read under -- `_fold_at`'s caller, at its
+    tap width -- read from the stack by the function the wrapper called
+    directly: the spy, or `_book` from a wrapper's `finally`. The wrapper is
+    then two frames up, and its caller the one above that."""
+    frame = sys._getframe(2).f_back
+    caller = frame.f_code.co_name
+    if caller == "_fold_at":
+        back = frame.f_back
+        caller = "_fold_at<-" + (back.f_code.co_name if back is not None else "?")
+    return f"{caller}@{int(taps)}"
+
+
+class _Spy:
+    """Under the wrapper, over the real `_read_at`: counts every underlying
+    read and its positions per caller, and advances the clock. It must be the
+    function the wrapper calls directly, which `_caller` relies on: anything
+    that would make a read slower still goes under it (the module's
+    `_read_at`, which `Reader.install` wraps), never between the two. `stall`
+    is slept once, on the first read: #2392's baseline delay, by hand."""
+
+    def __init__(self, clock: _Clock, stall: float):
+        self.clock, self.stall, self.stalled = clock, stall, False
+        self.reads: dict[str, int] = {}
+        self.positions: dict[str, int] = {}
+
+    def under(self, real):
+        @functools.wraps(real)
+        def counted(x, pos, taps, _real=real):
+            key = _caller(taps)
+            self.reads[key] = self.reads.get(key, 0) + 1
+            self.positions[key] = self.positions.get(key, 0) + int(np.size(pos))
+            self.clock.now += READ_COST
+            if self.stall and not self.stalled:
+                self.stalled = True
+                time.sleep(self.stall)                # the real `time`: the host's stall, by hand
+            return _real(x, pos, taps)
+        return counted
+
+
+def _controlled(cand: P.Candidate, *, control: int = 0, stall: float = 0.0,
+                timed=None) -> tuple[dict, _Spy]:
+    """One run of `cand` through the real `profile`, the spy under every
+    wrapper the run installs and the clock standing in for `time`. `timed`
+    replaces `Reader._timed`: the negative controls' defective wrappers. The
+    apparatus is asserted before anything is answered from it."""
+    clock, build = _Clock(), timed or P.Reader._timed
+    spy = _Spy(clock, stall)
+
+    def under(reader, real):
+        # the reader's own overhead probe goes through `_timed` too, with a
+        # lambda: that is not a read, and must not be counted as one
+        if getattr(real, "__name__", None) == "_read_at":
+            real = spy.under(real)
+        return build(reader, real)
+
+    with patch.object(P, "time", clock), patch.object(P, "_OVERHEAD", []), \
+            patch.object(P.Reader, "_timed", under):
+        rec = P.profile(cand, control=control)
+    assert spy.stalled == (stall > 0), (stall, spy.stalled)
+    # the wrapper and the run both read this clock, and it advanced for the
+    # reads and nothing else -- so a booked second is a read, not a preemption
+    assert clock.asked >= 2 * rec["calls"] + 2, (clock.asked, rec["calls"])
+    ran = sum(spy.reads.values()) * READ_COST
+    assert rec["wall_s"] == clock.now == ran, (rec["wall_s"], clock.now, ran)
+    return rec, spy
+
+
+def _repeat_problems(rec: dict, spy: _Spy) -> list[tuple[str, str]]:
+    """(code, detail) for every way what the wrapper booked and what the spy
+    saw run disagree, per caller. An honest run books each logical call once,
+    with its positions, and all of its `rec["control"] or 1` reads' seconds in
+    that caller's row; and nothing runs under a caller it did not book."""
+    repeats, problems = rec["control"] or 1, []
+    for key, row in rec["by_caller"].items():
+        reads, positions = spy.reads.get(key, 0), spy.positions.get(key, 0)
+        if reads != repeats * row["calls"]:
+            problems.append(("reads", f"{key}: {reads} reads ran for {row['calls']} logical "
+                                      f"calls at {repeats}x"))
+        if positions != repeats * row["positions"]:
+            problems.append(("positions", f"{key}: {positions} positions were read for "
+                                           f"{row['positions']} booked at {repeats}x"))
+        if row["s"] != reads * READ_COST:
+            problems.append(("booked", f"{key}: {row['s']:g} s booked for {reads} reads at "
+                                       f"{READ_COST:g} s each"))
+    stray = set(spy.reads) - set(rec["by_caller"])
+    if stray:
+        problems.append(("unbooked", f"reads ran under callers nothing booked: {sorted(stray)}"))
+    return problems
+
+
+def _shapes(by_caller: dict) -> dict:
+    """Each caller's logical calls and positions: what a slowed run must book
+    exactly as its clean run does, whatever it did with the repeats."""
+    return {k: (r["calls"], r["positions"]) for k, r in by_caller.items()}
+
+
+def _assert_same_run(clean: dict, slow: dict) -> None:
+    """Both runs are the run asked about, and the same one: each succeeds
+    with the wrapper still in place at the end, reads at the kernel, and
+    they book the same logical calls and positions under the same callers."""
+    for rec in (clean, slow):
+        assert rec["rc"] == 0, rec
+        assert rec["unwrapped"] == [], rec["unwrapped"]
+    assert clean["calls"] > 0 and clean["kernel_pos"] > 0, clean
     assert (slow["calls"], slow["kernel_pos"], slow["index_pos"]) == (
-        clean["calls"], clean["kernel_pos"], clean["index_pos"])
+        clean["calls"], clean["kernel_pos"], clean["index_pos"]), (clean, slow)
+    assert _shapes(clean["by_caller"]) == _shapes(slow["by_caller"])
 
 
-def test_the_control_sees_a_slowed_read_inside_a_pytest_run_too():
+@pytest.mark.parametrize("stall", [0.0, STALL_S], ids=["unstalled", "clean-run-stalled"])
+def test_a_slowed_read_at_is_reported_as_dominant(stall):
+    """The shipped `extra_features`, timed clean -- with `stall` seconds of
+    the host's time added inside its first read -- and timed with `_read_at`
+    made to do its work CONTROL_REPEATS times over. The slowed read must be
+    the DOMINANT cost of its run; every repeat must have run inside the
+    wrapper, under the caller that asked for it, and all of them must be in
+    that caller's seconds -- not left on the run's clock where no function
+    owns them."""
+    cand = _call("extra-features", _work(P.module().FOLD_SINC_TAPS))
+    clean, clean_spy = _controlled(cand, stall=stall)
+    slow, slow_spy = _controlled(cand, control=P.CONTROL_REPEATS)
+    _assert_same_run(clean, slow)
+    assert _repeat_problems(clean, clean_spy) == [], (clean, clean_spy.reads)
+    assert _repeat_problems(slow, slow_spy) == [], (slow, slow_spy.reads)
+    assert slow["share"] > P.DOMINANT, slow["share"]
+
+
+@pytest.mark.parametrize("stall", [0.0, STALL_S], ids=["unstalled", "clean-run-stalled"])
+def test_the_control_sees_a_slowed_read_inside_a_pytest_run_too(stall):
     """The same control through the pytest plugin -- the path every
-    collected suite takes -- on the module's own whole-period fold test."""
-    clean, slow = _cleanest(FOLD_TEST), P.profile(FOLD_TEST, control=P.CONTROL_REPEATS)
-    assert clean["tests"] == {"collected": 1, "passed": 1, "failed": 0, "errors": 0,
-                               "skipped": 0}, clean["tests"]
-    assert slow["read_at_s"] >= (P.CONTROL_REPEATS / 2) * clean["read_at_s"], (clean, slow)
-    assert slow["wall_s"] - clean["wall_s"] >= 0.8 * (slow["read_at_s"] - clean["read_at_s"])
-    assert (slow["calls"], slow["kernel_pos"]) == (clean["calls"], clean["kernel_pos"])
-    assert clean["unwrapped"] == [] and slow["unwrapped"] == []
+    collected suite takes -- on the module's own whole-period fold test,
+    which must be collected and passed exactly once in each run."""
+    clean, clean_spy = _controlled(FOLD_TEST, stall=stall)
+    slow, slow_spy = _controlled(FOLD_TEST, control=P.CONTROL_REPEATS)
+    _assert_same_run(clean, slow)
+    assert clean["tests"] == slow["tests"] == ONE_TEST, (clean["tests"], slow["tests"])
+    assert _repeat_problems(clean, clean_spy) == [], (clean, clean_spy.reads)
+    assert _repeat_problems(slow, slow_spy) == [], (slow, slow_spy.reads)
+    assert slow["share"] > P.DOMINANT, slow["share"]
+
+
+# ---- the same check, fed the two wrappers it exists to refuse -----------------
+def _book(stats: dict, dt: float, pos, taps: int) -> None:
+    """The wrapper's booking, by its own rule, so that each defective wrapper
+    below differs from the real one in exactly one thing."""
+    row = stats.setdefault(_caller(taps), [0, 0, 0, 0.0])
+    row[0] += 1
+    row[1 if taps > 0 else 2] += int(np.size(pos))
+    row[3] += dt
+
+
+def _timed_without_the_repeats(self, real):
+    """`Reader._timed` with its repeat loop gone: `control` is still what was
+    asked for and still on the record, and no read is repeated."""
+    stats, perf = self.stats, P.time.perf_counter
+
+    @functools.wraps(real)
+    def read_at(x, pos, taps, _real=real):
+        t0 = perf()
+        try:
+            return _real(x, pos, taps)
+        finally:
+            _book(stats, perf() - t0, pos, taps)
+    return read_at
+
+
+def _timed_booking_the_first_read_only(self, real):
+    """`Reader._timed` with its clock stopped after the first read: every
+    repeat still runs inside the wrapper, and none of them is booked."""
+    stats, control, perf = self.stats, self.control, P.time.perf_counter
+
+    @functools.wraps(real)
+    def read_at(x, pos, taps, _real=real):
+        t0 = perf()
+        try:
+            out = _real(x, pos, taps)
+            dt = perf() - t0
+            for _ in range(control - 1):
+                _real(x, pos, taps)
+            return out
+        finally:
+            _book(stats, dt, pos, taps)
+    return read_at
+
+
+def test_the_repeat_check_catches_a_control_that_repeats_nothing():
+    """THE GUARD SHIPS WITH THE INPUT THAT DEFEATS IT (verification-rules
+    rule 8). A wrapper that keeps the requested count on its record and
+    repeats nothing passes any check that reads `control` off the record:
+    the run completes and books every logical call honestly, and books the
+    seconds of one read per call -- exactly what a CONTROL_REPEATS-fold
+    cheaper kernel books. Caught by counting what ran."""
+    cand = _call("extra-features", _work(P.module().FOLD_SINC_TAPS))
+    rec, spy = _controlled(cand, control=P.CONTROL_REPEATS, timed=_timed_without_the_repeats)
+    assert rec["rc"] == 0 and rec["unwrapped"] == [], rec
+    assert rec["control"] == P.CONTROL_REPEATS and rec["calls"] > 0, rec
+    honest, _ = _controlled(cand)
+    assert _shapes(rec["by_caller"]) == _shapes(honest["by_caller"])
+    codes = _codes(_repeat_problems(rec, spy))
+    # every caller short CONTROL_REPEATS - 1 reads per call
+    assert "reads" in codes, codes
+    # what ran was booked honestly; the count is the lie
+    assert "booked" not in codes, codes
+
+
+def test_the_attribution_check_catches_a_wrapper_that_books_the_first_read_only():
+    """The other lie: every repeat runs, so a count of what ran alone would
+    pass, and the wrapper's seconds stop after the first read. That time is
+    on the run's clock and in no caller's row, so the read is no longer
+    dominant and every caller's row is short CONTROL_REPEATS - 1 reads."""
+    cand = _call("extra-features", _work(P.module().FOLD_SINC_TAPS))
+    rec, spy = _controlled(cand, control=P.CONTROL_REPEATS,
+                           timed=_timed_booking_the_first_read_only)
+    assert rec["rc"] == 0 and rec["unwrapped"] == [], rec
+    codes = _codes(_repeat_problems(rec, spy))
+    assert "reads" not in codes and "booked" in codes, codes
+    assert rec["share"] <= P.DOMINANT, rec["share"]
 
 
 # ---- refusal: a run that is not the one being asked about -------------------
