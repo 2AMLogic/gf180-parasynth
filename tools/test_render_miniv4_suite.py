@@ -72,8 +72,8 @@ class FakeRig:
     def identity(self):
         return good_identity()
 
-    def render_note(self, note, seconds, velocity=rv.VELOCITY, note_at=0.02):
-        self.notes.append((note, seconds))
+    def render_note(self, note, seconds, velocity, note_at=0.02):
+        self.notes.append((note, seconds, velocity))
         n = int(seconds * SR)
         t = np.arange(n) / SR
         hz = dsp.note_hz(note) / (2.0 if self.octave_down else 1.0)
@@ -315,8 +315,8 @@ class PinnedBlockRig:
     def identity(self):
         return good_identity()
 
-    def render_note(self, note, seconds, velocity=rv.VELOCITY, note_at=0.02):
-        self.notes.append((note, seconds))
+    def render_note(self, note, seconds, velocity, note_at=0.02):
+        self.notes.append((note, seconds, velocity))
         n = int(seconds * SR)
         t = np.arange(n) / SR
         return 0.5 * np.sin(2 * np.pi * dsp.note_hz(note) * t)
@@ -473,7 +473,8 @@ def test_demo_artefacts_on_the_calibration_note_fail_the_run(monkeypatch, capsys
     assert code == rv.FAIL
     assert "transient" in text
     assert "no case WAV or manifest" in text
-    assert [rig.notes for rig in rigs] == [[(rv.CAL_NOTE, rv.CAL_RENDER_S)]]
+    assert [rig.notes for rig in rigs] == [[(rv.CAL_NOTE, rv.CAL_RENDER_S,
+                                             rv.CAL_VELOCITY)]]
     assert not [ln for ln in text.splitlines()
                 if ln.startswith(("PASS", "REFUSED"))]
     assert case_files(out) == []
@@ -822,7 +823,7 @@ def test_render_note_refuses_a_non_finite_host_buffer():
     audio[0, 7] = np.nan
     rig = _shipping_rig([], audio)
     with pytest.raises(audio_measure.NonFiniteAudio, match=r"\(1 NaN, 0 Inf; first at index 7\)"):
-        rig.render_note(60, 0.1)
+        rig.render_note(60, 0.1, 100)
 
 
 def test_the_old_method_name_fails_at_note_dispatch():
@@ -836,6 +837,140 @@ def test_the_old_method_name_fails_at_note_dispatch():
         get_latency_samples=rig.p.get_latency_samples,
     )
     with pytest.raises(AttributeError) as exc:
-        rig.render_note(60, 0.1)
+        rig.render_note(60, 0.1, 100)
     assert exc.value.name == "add_midi_note"
     assert log == [("clear_midi",)]
+
+
+# ===========================================================================
+# the declared case velocity is the one sent (#2394)
+# ===========================================================================
+#: The real loader, bound before any test patches `rs.load_v4_suite`.
+_LOAD_V4_SUITE = rs.load_v4_suite
+
+
+def suite_with_m1b_velocity(monkeypatch, tmp_path, velocity) -> None:
+    """Point the CLI's suite loader at a COPY of the checked-in suite in which
+    only M1B's velocity differs, loaded through the real `load_v4_suite(path)`.
+    `load_v4_suite`'s default path binds at definition, so `main()` reaches
+    the copy only through `rs.load_v4_suite` itself."""
+    suite = _LOAD_V4_SUITE()
+    next(c for c in suite["cases"] if c["case_id"] == "M1B")["velocity"] = velocity
+    p = tmp_path / "suite.json"
+    p.write_text(json.dumps(suite))
+    monkeypatch.setattr(rs, "load_v4_suite", lambda: _LOAD_V4_SUITE(p))
+
+
+class _NoteEngine(_DawEngine):
+    """Answers each render with a sine at the pitch and a level set by the
+    LAST note the processor was given, read off the shared log, so the audio
+    depends on the velocity that was actually dispatched."""
+
+    def __init__(self, log):
+        super().__init__(log, None)
+
+    def get_audio(self):
+        self.log.append(("get_audio",))
+        _, note, velocity, _, _ = next(e for e in reversed(self.log)
+                                       if e[0] == "add_midi_note")
+        seconds = next(e[1] for e in reversed(self.log) if e[0] == "render")
+        t = np.arange(int(seconds * SR)) / SR
+        return (velocity / 127.0 * 0.5
+                * np.sin(2 * np.pi * dsp.note_hz(note) * t)).reshape(1, -1)
+
+
+def real_rig_over_fake_host(monkeypatch, log) -> None:
+    """`main()` builds the REAL `_Rig` over a stand-in `dawdreamer` whose
+    engine hands it the logging processor, so the real shared adapter
+    delivers every note to a processor that records each MIDI call."""
+    class Engine(_NoteEngine):
+        def make_plugin_processor(self, name, path):
+            return _DawProcessor(self.log)
+
+        def load_graph(self, graph):
+            self.log.append(("load_graph", graph))
+
+    fake = types.ModuleType("dawdreamer")
+    fake.RenderEngine = lambda sr, block: Engine(log)
+    monkeypatch.setitem(sys.modules, "dawdreamer", fake)
+    fake_identity(monkeypatch)
+
+
+M1B_ARGV = ["--render", "M1B", "--licence-established", GOOD_LICENCE]
+
+
+def midi_notes(log) -> list:
+    """Every `add_midi_note` the host received, without the method name."""
+    return [e[1:] for e in log if e[0] == "add_midi_note"]
+
+
+def require_velocity_sent(log, rec, velocity) -> None:
+    """The check the controls share: M1B's note-on reached the host at
+    `velocity`, and the manifest published beside its WAV names the same
+    value. Calibration is the suite's own stimulus, untouched by the table."""
+    assert midi_notes(log)[0] == (rv.CAL_NOTE, rv.CAL_VELOCITY, 0.02, rv.CAL_RENDER_S)
+    assert midi_notes(log)[1] == (24, velocity, 0.02, 8.0)
+    assert rec["case_spec"]["velocity"] == velocity
+
+
+@pytest.mark.parametrize("velocity", [100, 37])
+def test_the_declared_case_velocity_is_the_one_sent_to_the_host(
+        monkeypatch, capsys, tmp_path, velocity):
+    """100 is the checked-in table -- the control that always passed. 37 is
+    the value the rig's shared default used to override: both must reach
+    `add_midi_note` AND the manifest, with calibration still at 100."""
+    suite_with_m1b_velocity(monkeypatch, tmp_path, velocity)
+    log = []
+    real_rig_over_fake_host(monkeypatch, log)
+    out = tmp_path / "renders"
+    code = rv.main([*M1B_ARGV, "--out", str(out)])
+    assert code == rv.OK, capsys.readouterr().out
+    rec = json.loads((out / "M1B-miniv4-manifest.json").read_text())
+    require_velocity_sent(log, rec, velocity)
+
+
+@pytest.mark.parametrize("velocity", [
+    0, 128, 256, -1,            # outside 1-127; 0 is a MIDI note-off
+    True, False,                # JSON booleans
+    100.0, 37.5,                # not JSON integers
+    "100", None,                # a string; JSON null
+], ids=["zero", "128", "256", "negative", "true", "false",
+        "100.0", "37.5", "string", "null"])
+def test_a_malformed_case_velocity_is_refused_before_dispatch_or_publication(
+        monkeypatch, capsys, tmp_path, velocity):
+    """Every value here passes the suite loader, which checks that each key
+    is present and not what it holds. The renderer must refuse the case
+    before a note-on reaches the host and before a file is written."""
+    suite_with_m1b_velocity(monkeypatch, tmp_path, velocity)
+    log = []
+    real_rig_over_fake_host(monkeypatch, log)
+    out = tmp_path / "renders"
+    code = rv.main([*M1B_ARGV, "--out", str(out)])
+    assert code == rv.REFUSED
+    assert "velocity" in capsys.readouterr().out
+    # The calibration note sounded; no case note reached the host...
+    assert midi_notes(log) == [(rv.CAL_NOTE, rv.CAL_VELOCITY, 0.02, rv.CAL_RENDER_S)]
+    # ...and nothing was published.
+    assert not out.exists()
+
+
+def test_the_velocity_control_goes_red_when_the_old_constant_returns(
+        monkeypatch, tmp_path):
+    """Injected-bug control: restore the pre-#2394 call -- the case dispatch
+    sends the rig's shared constant instead of the declared velocity -- and
+    the CLI still prints PASS with a manifest that says 37. Only the MIDI log
+    sees the difference, so `require_velocity_sent` must go red."""
+    suite_with_m1b_velocity(monkeypatch, tmp_path, 37)
+    log = []
+    real_rig_over_fake_host(monkeypatch, log)
+    shipped = rv._Rig.render_note
+    monkeypatch.setattr(rv._Rig, "render_note",
+                        lambda self, note, seconds, velocity, note_at=0.02:
+                        shipped(self, note, seconds, rv.CAL_VELOCITY, note_at))
+    out = tmp_path / "renders"
+    assert rv.main([*M1B_ARGV, "--out", str(out)]) == rv.OK  # the defect: PASS (0)
+    rec = json.loads((out / "M1B-miniv4-manifest.json").read_text())
+    assert rec["case_spec"]["velocity"] == 37                 # the record says 37...
+    assert midi_notes(log)[1] == (24, rv.CAL_VELOCITY, 0.02, 8.0)  # ...the host got 100
+    with pytest.raises(AssertionError):
+        require_velocity_sent(log, rec, 37)

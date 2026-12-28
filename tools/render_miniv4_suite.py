@@ -78,7 +78,9 @@ OK, FAIL, REFUSED = exit_contract.PASS, exit_contract.FAIL, exit_contract.REFUSE
 
 SR = 48000
 BLOCK = 16
-VELOCITY = 100
+#: The calibration note's velocity. A case's velocity is its own, declared in
+#: suite.json and sent as declared (#2394); this is never a case default.
+CAL_VELOCITY = 100
 
 #: Mini V4's macOS bundle path, beside the V3 path the rig layer already uses.
 VST3 = "/Library/Audio/Plug-Ins/VST3"
@@ -140,8 +142,8 @@ class _Rig:
     def set_parameter(self, idx: int, value: float) -> None:
         self.p.set_parameter(int(idx), float(value))
 
-    def render_note(self, note: int, seconds: float,
-                    velocity: int = VELOCITY, note_at: float = 0.02):
+    def render_note(self, note: int, seconds: float, velocity: int,
+                    note_at: float = 0.02):
         import reference_rigs as rr
         return rr.render_midi_note(self.p, self.eng, self.name, note, velocity,
                                    note_at, seconds, seconds)
@@ -201,7 +203,7 @@ def check_calibration(rig: _Rig) -> dict:
     import numpy as np
     import audio_measure as am
     import dsp
-    y = rig.render_note(CAL_NOTE, CAL_RENDER_S)
+    y = rig.render_note(CAL_NOTE, CAL_RENDER_S, CAL_VELOCITY)
     peak = float(np.max(np.abs(y))) if len(y) else 0.0
     if peak == 0.0:
         raise Refused(
@@ -259,6 +261,22 @@ def _case_paths(out_dir: pathlib.Path, case_id: str) -> tuple[pathlib.Path, path
             out_dir / f"{case_id}-miniv4-manifest.json")
 
 
+def _case_velocity(case: dict) -> int:
+    """The case's declared note-on velocity: a JSON integer in 1-127, and
+    REFUSED as anything else. `bool` is refused first because it IS an `int`
+    in Python, so JSON `true` would otherwise sound at velocity 1; 0 is a
+    MIDI note-off, not a note-on; a float, a string or null is not a
+    velocity. The suite loader checks that the key is present, never what it
+    holds, so this is the last check before the value reaches the plugin."""
+    v = case["velocity"]
+    if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 127:
+        raise Refused(
+            f"{case['case_id']} declares velocity {v!r}, which is not a MIDI "
+            f"note-on velocity (a JSON integer 1-127; 0 is note-off). No note "
+            f"was sent to the plugin and no case file was written")
+    return v
+
+
 def render_case(case: dict, rig: _Rig, licence: str, out_dir: pathlib.Path) -> dict:
     """Render one case from the suite definition and write its record.
 
@@ -271,7 +289,12 @@ def render_case(case: dict, rig: _Rig, licence: str, out_dir: pathlib.Path) -> d
     has no binary hash, or whose block nobody pinned, refuses here having
     measured nothing. The `suite` stamp is for humans, not for the gate.
     Raw float32 WAV, no normalisation, complete release inside the stated
-    phrase length."""
+    phrase length.
+
+    The note sent is the case's own: its declared note and note-on velocity,
+    the value `--list` prints and `case_spec` records, so a manifest never
+    names a velocity the plugin did not receive (#2394). A malformed velocity
+    refuses here, like a sealed holdout, before anything is dispatched."""
     plugin = rig.identity()
     identity = {
         "name": rs.V4_PLUGIN_NAME,
@@ -304,7 +327,8 @@ def render_case(case: dict, rig: _Rig, licence: str, out_dir: pathlib.Path) -> d
             f"{case['case_id']} is a sealed holdout: its note set is fixed "
             f"and recorded at the attended session before any tuning read "
             f"({case.get('sealing', 'no sealing statement')})")
-    y = rig.render_note(int(note), phrase_s)
+    velocity = _case_velocity(case)
+    y = rig.render_note(int(note), phrase_s, velocity)
     out_dir.mkdir(parents=True, exist_ok=True)
     wav_path, rec_path = _case_paths(out_dir, case["case_id"])
     _write_float32_wav(wav_path, y)
