@@ -1,0 +1,60 @@
+{
+ "m5a": {
+  "verdict": "PASS",
+  "tolerance_frames": 0,
+  "wire_delay_periods": 1,
+  "events": 4,
+  "target_on_frames": [
+   4799,
+   273599,
+   662355,
+   931155
+  ],
+  "target_off_frames": [
+   33599,
+   302399,
+   691155,
+   959955
+  ],
+  "applied_on_frames": [
+   4799,
+   273599,
+   662355,
+   931155
+  ],
+  "applied_off_frames": [
+   33599,
+   302399,
+   691155,
+   959955
+  ],
+  "gate_on_offset_frames": [
+   0,
+   0,
+   0,
+   0
+  ],
+  "gate_off_offset_frames": [
+   0,
+   0,
+   0,
+   0
+  ],
+  "lead_in_frames": 0,
+  "gate_on_drift_frames": [
+   0,
+   0,
+   0,
+   0
+  ],
+  "gate_length_error_frames": [
+   0,
+   0,
+   0,
+   0
+  ],
+  "worst_early_frames": 0,
+  "worst_late_frames": 0,
+  "violations": []
+ }
+}

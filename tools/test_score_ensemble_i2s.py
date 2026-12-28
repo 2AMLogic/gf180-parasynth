@@ -129,6 +129,55 @@ def test_accepts_a_complete_passing_run(tmp_path):
     assert got["worst_latency_frames"] == 3
 
 
+def test_ensemble_schedule_digest_survives_replacement_after_atomic_publish(
+        tmp_path, monkeypatch, capsys):
+    info = {**_schedule("mix", case_frames=1), "raises": {}}
+    command = (0, 0, vst.SEC_V, vst.A.A_VOL, 123)
+    monkeypatch.setattr(vst, "ensemble_script", lambda *_: ([command], 1, info))
+    writes = tmp_path / "writes.txt"
+    writes.write_text(f"1 0 {vst.SEC_V} {vst.A.A_VOL} 123 1\n")
+    wire, core = tmp_path / "wire.txt", tmp_path / "core.txt"
+    wire.write_text("0 123 123 32 32\n")
+    core.write_text("0 123\n")
+    simulation = {
+        "sources": vst.resolve_sources(None), "wrs": writes, "i2s": wire, "samp": core,
+        "report": ["datapath busy at a tick: 0; overrun 0; overflow 0",
+                   "sample strobed in 1 frames, MISSING in 0, worst strobe cycle 100"],
+    }
+    monkeypatch.setattr(vst, "simulate", lambda *_, **__: simulation)
+    sample, zero = np.array([123]), np.array([0])
+    model = {"i2s": sample, "sample": sample, "dmix": zero, "body": zero, "route": zero}
+    monkeypatch.setattr(vst.stm.SynthTopModel, "run", lambda *_: model)
+    paths = score.part_paths(tmp_path, "mix")
+    schedule = paths["schedule"]
+    previous = b'{"previous":true}'
+    schedule.write_bytes(previous)
+    replacement = tmp_path / "replacement.json"
+    replacement.write_text(json.dumps(_schedule("mix", case_frames=1)))
+
+    replace = pathlib.Path.replace
+    published = []
+
+    def replace_then_swap(source, target):
+        if pathlib.Path(target) != schedule:
+            return replace(source, target)
+        assert schedule.read_bytes() == previous
+        result = replace(source, target)
+        published.append(schedule.read_bytes())
+        replace(replacement, schedule)
+        return result
+
+    monkeypatch.setattr(pathlib.Path, "replace", replace_then_swap)
+    assert vst.main(["--ensemble", "E1A", "--frames", "1", "--outdir", str(tmp_path),
+                     "--wav-out", str(paths["wav"]), "--schedule-out", str(schedule)]) == 0
+    assert len(published) == 1
+    text = capsys.readouterr().out
+    assert f"ensemble schedule sha256 {hashlib.sha256(published[0]).hexdigest()}" in text
+    assert published[0] != schedule.read_bytes()
+    with pytest.raises(score.Refused, match="does not bind this schedule"):
+        score.validate_part("E1A", "mix", text, paths["wav"], schedule)
+
+
 @pytest.mark.parametrize("periods", [0, 1])
 def test_refuses_a_bound_schedule_selecting_no_audio(tmp_path, periods, monkeypatch, capsys):
     paths, report, *_ = _part_files(tmp_path, "mix", samples=np.zeros(periods),

@@ -250,34 +250,37 @@ def test_shared_mono_engine_profiles_name_effective_wave_and_every_filter_flag()
 
 def test_saw_cutoff_override_is_scored_on_complete_phrase_and_leaves_pulse_fixed(monkeypatch, tmp_path):
     import score_m5a_i2s
-    from scipy.io import wavfile
 
-    scorer_write = wavfile.write
+    publish = score.i2s_artifact.publish_bytes
 
-    def write_only_under_tmp_path(path, *args, **kwargs):
-        if not pathlib.Path(path).is_relative_to(tmp_path):
+    def publish_only_under_tmp_path(path, payload):
+        if not pathlib.Path(path).resolve().is_relative_to(tmp_path):
             pytest.fail(f"the scorer wrote {path} outside tmp_path")
-        return scorer_write(path, *args, **kwargs)
+        return publish(path, payload)
 
-    monkeypatch.setattr(wavfile, "write", write_only_under_tmp_path)
+    monkeypatch.setattr(score.i2s_artifact, "publish_bytes", publish_only_under_tmp_path)
     monkeypatch.setattr(score, "ROOT", tmp_path)
     default_wav = tmp_path / "build/scorecard/M5A-model.wav"
     common = {"pulse_shape": "pulse479",
               "voice_factory": score_m5a_i2s._candidate_factory}
     manifest = json.loads(score.MANIFEST.read_text())
     cutoff_reference = int(round(manifest["patch"]["cutoff_measurement"]["f0_hz"]))
+    baseline_wav = tmp_path / "cutoff-control-baseline.wav"
     baseline = score.measure(**common, model_label="cutoff-control-baseline",
                              saw_cutoff_override=cutoff_reference,
                              saw_volume_correction_db=0.0,
-                             output_path=tmp_path / "cutoff-control-baseline.wav")
+                             output_path=baseline_wav)
+    assert baseline_wav.is_file()
     assert not default_wav.exists(), "the baseline call wrote the default M5A model WAV"
     default_wav.parent.mkdir(parents=True)
     seeded = b"seeded in place of the archived M5A model WAV\x00\xff\x00\xff"
     default_wav.write_bytes(seeded)
+    candidate_wav = tmp_path / "cutoff-control-20000.wav"
     candidate = score.measure(**common, model_label="cutoff-control-20000",
                               saw_cutoff_override=20000,
                               saw_volume_correction_db=-0.45428,
-                              output_path=tmp_path / "cutoff-control-20000.wav")
+                              output_path=candidate_wav)
+    assert candidate_wav.is_file()
     assert default_wav.read_bytes() == seeded, "the candidate call rewrote the default M5A model WAV"
 
     assert baseline["reference_sha256"] == candidate["reference_sha256"] == manifest["audio"]["sha256"]

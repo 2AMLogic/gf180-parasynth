@@ -1,8 +1,10 @@
 import hashlib
+import json
 import os
 import pathlib
 import re
 import subprocess
+from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -11,6 +13,12 @@ from score_m5a_i2s import validate_integration_report
 
 _HASH = "a" * 64
 VERIFIED_LINE = "path verified from SPI pins through the production voice and I2S pins"
+
+
+def _schedule_record(case_id, wav_sha256):
+    manifest_sha256 = hashlib.sha256(scorer.m5a.MANIFESTS[case_id].read_bytes()).hexdigest()
+    return (f"verify_synth_top: {case_id} absolute schedule verified for manifest sha256 "
+            f"{manifest_sha256} and WAV sha256 {wav_sha256}")
 
 
 def _committed_files_containing(root: pathlib.Path, *match: str) -> list[str]:
@@ -36,7 +44,8 @@ def _report(detail="27.2 s phrase and complete release", config="selected 2x saw
                       "verify_synth_top: PASS -- decoded I2S periods match",
                       "verify_synth_top: M5A path verified from SPI pins through the production voice and I2S pins",
                       "verify_synth_top: simulator backend verilator",
-                      f"verify_synth_top: decoded I2S WAV sha256 {_HASH}"))
+                      f"verify_synth_top: decoded I2S WAV sha256 {_HASH}",
+                      _schedule_record("M5A", _HASH)))
 
 
 def test_accepts_only_complete_filter_candidate_integration_report():
@@ -91,7 +100,8 @@ def test_filter2x_rtl_duty_encoding_matches_reported_effective_waveform():
 
 
 def test_case_and_pulse_configuration_must_match_requested_measurement():
-    text = _report().replace("M5A", "M5B").replace(
+    text = _report().replace(_schedule_record("M5A", _HASH), _schedule_record("M5B", _HASH))
+    text = text.replace("M5A", "M5B").replace(
         "VOICE_FILTER_2X", "VOICE_FILTER_2X, VOICE_PULSE_2X")
     controls = validate_integration_report(text, _HASH, case_id="M5B", pulse_2x=True)
     assert controls["oscillator_pulse_oversample_2x"] is True
@@ -131,6 +141,15 @@ def test_refuses_a_pass_beside_a_forbidden_outcome(text, offending):
 def test_refuses_a_transcript_that_never_said_pass():
     text = _report().replace("verify_synth_top: PASS -- decoded I2S periods match\n", "")
     with pytest.raises(ValueError, match="not a clean PASS"):
+        validate_integration_report(text, _HASH)
+
+
+def test_a_schedule_pass_cannot_stand_in_for_the_final_i2s_pass():
+    text = _report().replace(
+        "verify_synth_top: PASS -- decoded I2S periods match",
+        "verify_synth_top: M5A schedule (absolute) against the manifest's timing map: "
+        "PASS -- GATE_ON offsets [0, 0, 0, 0], GATE_OFF offsets [0, 0, 0, 0] frames (permitted 0)")
+    with pytest.raises(ValueError, match="no PASS -- line"):
         validate_integration_report(text, _HASH)
 
 
@@ -181,17 +200,171 @@ def test_main_refuses_a_surplus_write_transcript_before_measuring_anything(
     assert not out.exists()
 
 
-def test_every_committed_m5a_run_that_binds_a_wav_still_passes_with_its_own_digest():
-    """Real board output: every clean M5A/M5B run the repository holds a
-    transcript of, validated with the digest it printed. A gate tightened past
-    what the chip's own passing runs print would go red here, on the files
-    behind the committed rows, before it did on the board.
+def test_main_refuses_the_archived_wav_and_its_actual_transcript(tmp_path, monkeypatch, capsys):
+    def measured(**_):
+        pytest.fail("archived legacy timing reached the measurement")
 
-    A run is found by structure, not by name: the bench's exit-0 line for the
-    mono path, printed on no other path; one simulator line, so one run and
-    not a `run_all` report; and its own controls line and WAV digest, which is
-    what this scorer reads. Mutation controls are not clean runs and are
-    excluded rather than expected to pass."""
+    monkeypatch.setattr(scorer.m5a, "measure", measured)
+    base = scorer.m5a.MANIFEST.parent
+    wav = base / "saw-cutoff-20khz-i2s.wav"
+    report = base / "saw-cutoff-20khz-i2s.txt"
+    assert hashlib.sha256(wav.read_bytes()).hexdigest() in report.read_text()
+    out = tmp_path / "M5A.json"
+    assert scorer.main(["--wav", str(wav), "--verification", str(report),
+                        "--out", str(out)]) == 2
+    assert "REFUSED -- report lacks a verified absolute M5A schedule" in capsys.readouterr().out
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["LF", "CRLF"])
+def test_scorer_accepts_logical_lines_and_hashes_the_original_transcript(tmp_path, newline):
+    wav = scorer.m5a.MANIFEST.parent / "saw-cutoff-20khz-i2s.wav"
+    reference_sha = json.loads(scorer.m5a.MANIFEST.read_text())["audio"]["sha256"]
+    text = _report().replace(_HASH, hashlib.sha256(wav.read_bytes()).hexdigest())
+    text += f"\nverify_synth_top: reference sha256 {reference_sha}\n"
+    payload = text.encode().replace(b"\n", newline)
+    report = tmp_path / "report.txt"
+    report.write_bytes(payload)
+    out = tmp_path / "score.json"
+    builds = scorer.ROOT / "build"
+    builds.mkdir(exist_ok=True)
+    with TemporaryDirectory(dir=builds) as output_dir:
+        audio = pathlib.Path(output_dir) / "scored.wav"
+        assert scorer.main(["--wav", str(wav), "--verification", str(report),
+                            "--out", str(out), "--audio", str(audio)]) == 0
+
+    record = json.loads(out.read_text())
+    digest = hashlib.sha256(payload).hexdigest()
+    assert record["diagnostics"]["spi_i2s_report_sha256"] == digest
+    assert record["provenance"]["inputs"]["verification:SPI-I2S"] == "sha256:" + digest
+
+
+@pytest.mark.parametrize("replace", [False, True], ids=["clean", "replaced"])
+def test_verifier_does_not_attest_a_wav_replaced_after_publish(tmp_path, monkeypatch, capsys, replace):
+    import builtins
+
+    import numpy as np
+
+    monkeypatch.syspath_prepend(str(scorer.ROOT / "rtl-sketch"))
+    import verify_synth_top as top
+
+    source = scorer.m5a.MANIFEST.parent / "saw-cutoff-20khz-i2s.wav"
+    receipt = scorer.ROOT / "docs/scorecard/m5-schedule-372/m5a-absolute"
+    pin_log = receipt / "top_wrs_VOICE_OSC_2X.txt"
+    wire, core = tmp_path / "wire.txt", tmp_path / "core.txt"
+    wire.write_text("0 123 123 32 32\n")
+    core.write_text("0 123\n")
+    sim = {"sources": top.resolve_sources(None), "wrs": pin_log, "i2s": wire, "samp": core,
+           "report": ["datapath busy at a tick: 0; overrun 0; overflow 0",
+                      "sample strobed in 1 frames, MISSING in 0, worst strobe cycle 100"]}
+    monkeypatch.setattr(top, "simulate", lambda *_args, **_kw: sim)
+    sample = np.array([123])
+    zero = np.array([0])
+    model = {"i2s": sample, "sample": sample, "dmix": zero, "body": zero, "route": zero}
+    monkeypatch.setattr(top.stm.SynthTopModel, "run", lambda *_args: model)
+
+    wav = tmp_path / "current.wav"
+    swap = tmp_path / "swap.wav"
+    swap.write_bytes(source.read_bytes())
+    published = []
+
+    def swap_at_publication(message):
+        if message == f"verify_synth_top: decoded I2S WAV written to {wav}":
+            published.append(hashlib.sha256(wav.read_bytes()).hexdigest())
+            if replace:
+                swap.replace(wav)
+        builtins.print(message)
+
+    monkeypatch.setattr(top, "print", swap_at_publication, raising=False)
+    assert top.main(["--m5a", "--filter2x", "--frames", "1", "--outdir", str(tmp_path),
+                     "--wav-out", str(wav)]) == 0
+    transcript = capsys.readouterr().out
+    report = tmp_path / "report.txt"
+    report.write_text(transcript)
+    assert len(published) == 1
+    if replace:
+        assert wav.read_bytes() == source.read_bytes()
+    builds = scorer.ROOT / "build"
+    builds.mkdir(exist_ok=True)
+    with TemporaryDirectory(dir=builds) as output_dir:
+        out = tmp_path / "M5A.json"
+        audio = pathlib.Path(output_dir) / "scored.wav"
+        assert scorer.main(["--wav", str(wav), "--verification", str(report),
+                            "--out", str(out), "--audio", str(audio)]) == 2
+        assert not audio.exists() and not out.exists()
+    assert _schedule_record("M5A", published[0]) in transcript
+    diagnostic = capsys.readouterr().out
+    assert ("does not bind" if replace else "WAV is short") in diagnostic
+
+
+@pytest.mark.parametrize("replacement_target", ["candidate", "scored"])
+def test_scorer_binds_the_bytes_it_measures_and_publishes(
+        tmp_path, monkeypatch, replacement_target):
+    archive = scorer.m5a.MANIFEST.parent
+    source = archive / "saw-cutoff-20khz-i2s.wav"
+    candidate = tmp_path / "candidate.wav"
+    candidate.write_bytes(source.read_bytes())
+    source_sha = hashlib.sha256(candidate.read_bytes()).hexdigest()
+    reference_sha = json.loads(scorer.m5a.MANIFEST.read_text())["audio"]["sha256"]
+    report = tmp_path / "report.txt"
+    report.write_text(_report().replace(_HASH, source_sha)
+                      + f"\nverify_synth_top: reference sha256 {reference_sha}\n")
+    out = tmp_path / "score.json"
+    builds = scorer.ROOT / "build"
+    builds.mkdir(exist_ok=True)
+    load_reference = scorer.m5a.load_reference
+    measure = scorer.m5a.measure
+
+    with TemporaryDirectory(dir=builds) as output_dir:
+        audio = pathlib.Path(output_dir) / "scored.wav"
+        replaced = candidate if replacement_target == "candidate" else audio
+        swap = replaced.with_suffix(".replacement")
+        swap.write_bytes(b"replacement")
+
+        def load_and_swap(*args, **kwargs):
+            swap.replace(candidate)
+            return load_reference(*args, **kwargs)
+
+        def measure_and_swap(**kwargs):
+            result = measure(**kwargs)
+            swap.replace(audio)
+            return result
+
+        if replacement_target == "candidate":
+            monkeypatch.setattr(scorer.m5a, "load_reference", load_and_swap)
+        else:
+            monkeypatch.setattr(scorer.m5a, "measure", measure_and_swap)
+        assert scorer.main(["--wav", str(candidate), "--verification", str(report),
+                            "--out", str(out), "--audio", str(audio)]) == 0
+        assert replaced.read_bytes() == b"replacement"
+
+    record = json.loads(out.read_text())
+    expected = hashlib.sha256((archive / "saw-cutoff-20khz-scored.wav").read_bytes()).hexdigest()
+    assert record["diagnostics"]["decoded_i2s_sha256"] == source_sha
+    assert record["diagnostics"]["scored_audio_artifact_sha256"] == expected
+    assert record["provenance"]["config"]["scored_audio_artifact_sha256"] == expected
+
+
+@pytest.mark.parametrize("change,reason", [
+    (lambda record: record.replace(f"and WAV sha256 {_HASH}", f"and WAV sha256 {'b' * 64}"),
+     "schedule is bound to a different decoded I2S WAV"),
+    (lambda record: re.sub(r"(?<=manifest sha256 )[0-9a-f]{64}", "b" * 64, record),
+     "schedule is bound to a different timing manifest"),
+    (lambda record: record.replace("M5A", "M5B"), "lacks a verified absolute M5A schedule"),
+    (lambda record: record + "\n" + record, "lacks a verified absolute M5A schedule"),
+    (lambda record: record + "\r\n" + record, "lacks a verified absolute M5A schedule"),
+    (lambda record: "verify_synth_top: WAV written to /tmp/" + record,
+     "lacks a verified absolute M5A schedule"),
+])
+def test_absolute_schedule_evidence_must_match_the_case_wav_and_manifest(change, reason):
+    record = _schedule_record("M5A", _HASH)
+    with pytest.raises(ValueError, match=reason):
+        validate_integration_report(_report().replace(record, change(record)), _HASH)
+
+
+def test_committed_m5_run_transcripts_without_schedule_evidence_are_stale():
+    """An archived transcript must clear the original capture checks before
+    reaching the new absolute-schedule gate."""
     root = pathlib.Path(scorer.ROOT)
     listed = _committed_files_containing(root, "-F", VERIFIED_LINE)
     bound = []
@@ -206,9 +379,11 @@ def test_every_committed_m5a_run_that_binds_a_wav_still_passes_with_its_own_dige
         if not (digest and controls_line and single_run) or "INJECT_BUG_" in text:
             continue
         bound.append(rel)
-        controls = validate_integration_report(text, digest.group(1),
-                                               case_id=controls_line.group(1))
-        assert controls["simulator"] in ("verilator", "iverilog"), rel
+        if " absolute schedule verified for manifest sha256 " in text:
+            validate_integration_report(text, digest.group(1), case_id=controls_line.group(1))
+        else:
+            with pytest.raises(ValueError, match="lacks a verified absolute"):
+                validate_integration_report(text, digest.group(1), case_id=controls_line.group(1))
     assert len(bound) >= 16, bound
 
 
@@ -299,8 +474,10 @@ def test_two_committed_m5a_captures_score_alone_and_refuse_concatenated():
     sha_a = re.search(r"decoded I2S WAV sha256 ([0-9a-f]{64})", a).group(1)
     sha_b = re.search(r"decoded I2S WAV sha256 ([0-9a-f]{64})", b).group(1)
     assert sha_a != sha_b
-    alone_a = validate_integration_report(a, sha_a)
-    alone_b = validate_integration_report(b, sha_b)
+    # Supply test-only schedule records when checking each capture's other
+    # controls. The archived transcripts themselves are refused as stale.
+    alone_a = validate_integration_report(a + "\n" + _schedule_record("M5A", sha_a), sha_a)
+    alone_b = validate_integration_report(b + "\n" + _schedule_record("M5A", sha_b), sha_b)
     assert alone_a["saw_volume_correction_db"] == pytest.approx(-0.45428, abs=1e-5)
     assert alone_b["saw_volume_correction_db"] == pytest.approx(5.22576, abs=1e-5)
     for text, reason in ((a + b, TWO_RUNS), (a + _without_backend(b), WITHOUT_A_BACKEND)):
@@ -324,6 +501,6 @@ def test_committed_m5a_capture_accepts_marker_text_in_the_printed_wav_path(wav_p
     sha = re.search(r"decoded I2S WAV sha256 ([0-9a-f]{64})", text).group(1)
     replaced = text.replace("build/repro/rtl-M5A/M5A-i2s.wav", wav_path)
     assert replaced != text
-    controls = validate_integration_report(replaced, sha)
+    controls = validate_integration_report(replaced + "\n" + _schedule_record("M5A", sha), sha)
     assert controls["simulator"] == "verilator"
     assert controls["saw_volume_correction_db"] == pytest.approx(-0.45428, abs=1e-5)
