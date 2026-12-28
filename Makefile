@@ -728,7 +728,7 @@ controls:
 	  "@after=top-default $(PY) rtl-sketch/verify_synth_top.py --inject DRUM_DONE_NOWAIT --expect-fail --outdir build/top-nowait" \
 	  "@after=top-voice-only $(PY) rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --inject DRUM_READY_STALL --expect-fail --outdir build/top-voice-only-stall" \
 	  "@after=top-voice-only $(PY) rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --inject VOICE_SILENT --expect-fail --outdir build/top-voice-only-silent" \
-	  "@after=top-voice-only $(PY) rtl-sketch/verify_synth_top.py --voice-only --expect-fail --outdir build/top-voice-only-kit-gone" \
+	  "@after=top-default $(PY) rtl-sketch/verify_synth_top.py --inject DRUMS_ABSENT --expect-fail --outdir build/top-voice-only-kit-gone" \
 	  "$(PY) tools/run_case.py --inject MONO_PITCH_UP_25_CENTS M5B --results build/case-m5b-pitch --expect changed" \
 	  "@after=fixture $(PY) fpga/verify_fixture.py --wrong no-coef-seq --expect-fail --outdir build/fx-nocoef" \
 	  "@after=fixture $(PY) fpga/verify_fixture.py --wrong drop-restore --expect-fail --outdir build/fx-droprest" \

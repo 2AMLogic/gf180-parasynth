@@ -224,7 +224,7 @@ def test_live_recipe_parses_and_validates():
     run_controls.validate(specs)
     base = [s for s in specs if s["role"] == "baseline"]
     mut = [s for s in specs if s["role"] == "mutant"]
-    assert len(base) == 16 and len(mut) == 48
+    assert len(base) == 17 and len(mut) == 51
 
 
 VERIFIERS = ("verify_voice.py", "verify_ctl.py", "verify_synth_top.py", "verify_drums.py",

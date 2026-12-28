@@ -12,7 +12,7 @@ WIRE = dict(MET, wire_mismatch=5, swap=0, width=0)
 OUTCOMES = {
     "DRUM_READY_STALL": dict(MET, frames_no_sample=3),
     "VOICE_SILENT": dict(WIRE, wire_peak=0, expected_peak=900),
-    None: dict(WIRE, wire_peak=700, expected_peak=900, wire_vs_voice_model=0),
+    "DRUMS_ABSENT": dict(WIRE, wire_peak=700, expected_peak=900, wire_vs_voice_model=0),
 }
 
 

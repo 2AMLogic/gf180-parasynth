@@ -96,9 +96,10 @@ is a broken instrument, and is reported as one rather than as a pass.
                   synthesises with VOICE_ONLY=1. No drum source is compiled; the
                   two drum buses are zero and the drum input is always ready.
                   Outputs go to their own files (*_voice_only.txt). A stimulus
-                  that writes the drum page is REFUSED unless --expect-fail is
-                  given, because the voice alone cannot play it: run that way it
-                  is the negative control for "the kit is gone". Two further
+                  that writes the drum page is REFUSED, because the voice alone
+                  cannot play it. The negative control for "the kit is gone" is
+                  --inject DRUMS_ABSENT: it selects this top under a stimulus the
+                  joined chip passes, and so sits behind that clean run. Two further
                   controls live in synth_top_voice.v: DRUM_READY_STALL (the drum
                   input never ready: the master mix waits for a section that is
                   not there -- must fail the frame budget) and VOICE_SILENT (a
@@ -1302,6 +1303,7 @@ RE_STRB = re.compile(r"sample strobed in (\d+) frames, MISSING in (\d+), worst s
 # simulate the joined chip and call it the voice alone.
 RE_TOPSEL = re.compile(r"tb_top_bx: top selection (synth_top_voice|synth_top) ")
 TOPS = {True: "synth_top_voice", False: "synth_top"}
+KIT_ABSENT = "DRUMS_ABSENT"   # --inject name: the voice-only top under a drum stimulus
 
 
 def simulate(defines, outdir, frames, timeout_s=5400.0, rtl_dir=None,
@@ -1439,6 +1441,11 @@ def main(argv=None) -> int:
                          "window that is not the case's full SOLO_SECONDS, so a short run "
                          "cannot be scored as the case")
     a = ap.parse_args(argv)
+    # The "kit is gone" control. It is spelled as an injection, not as
+    # --voice-only, so that its clean baseline is the SAME command without it:
+    # the joined chip passing the same drum-bearing stimulus (tools/run_controls.py).
+    if a.inject == KIT_ABSENT:
+        a.voice_only = True
     if a.drum_solo and (a.m5a or a.m5a_smoke or a.f1cal_smoke or a.clap_phrase or a.ensemble):
         ap.error("--drum-solo is its own stimulus")
     if a.f1cal_fault and not a.f1cal_smoke:
@@ -1536,10 +1543,10 @@ def main(argv=None) -> int:
         # pass, so it is refused rather than run as a verification -- unless the
         # caller asked for a negative control, in which case it must go red.
         drum_writes = sum(1 for c in cmds if c[2] == SEC_D)
-        if drum_writes and not a.expect_fail:
+        if drum_writes and a.inject != KIT_ABSENT:
             print(f"verify_synth_top: REFUSED -- --voice-only has no drum page and this stimulus "
-                  f"writes {drum_writes} drum register(s); pass --expect-fail to run it as the "
-                  f"control for a chip that cannot play the kit"); return 2
+                  f"writes {drum_writes} drum register(s); the control for a chip that cannot play "
+                  f"the kit is --inject {KIT_ABSENT} --expect-fail"); return 2
     write_cmds(os.path.join(a.outdir, "top_bx_cmds.txt"), cmds)
     print(f"verify_synth_top: {len(cmds)} writes over the pins "
           f"({sum(1 for c in cmds if c[2] == SEC_V)} voice, {sum(1 for c in cmds if c[2] == SEC_D)} drum), "
@@ -1807,7 +1814,7 @@ def main(argv=None) -> int:
     wav_samples = np.asarray([int(r[1]) for r in i2s[:nper]], dtype=np.int64)
     LAST.update(wire_peak=int(np.abs(wav_samples).max()),
                 expected_peak=int(np.abs(np.asarray(exp_i2s[:nper], dtype=np.int64)).max()))
-    if a.voice_only and a.expect_fail and not a.inject:
+    if a.expect_fail and a.inject == KIT_ABSENT:
         # The kit control's own question: is the wire exactly the model WITHOUT
         # the drum section's writes? Any other difference is a different failure.
         alone = stm.SynthTopModel(oversample_2x=a.osc2x, filter_2x=a.filter2x,
@@ -1969,7 +1976,7 @@ def voice_only_control_reason(inject: str | None, last: dict) -> str | None:
             return (f"not a silent wire against a sounding model (wire peak {last['wire_peak']}, "
                     f"model peak {last['expected_peak']})")
         return None
-    if inject is None:
+    if inject == KIT_ABSENT:
         if last.get("wire_vs_voice_model") != 0:
             return (f"the wire is not the model minus the drum writes "
                     f"({last.get('wire_vs_voice_model')} periods differ)")
@@ -1982,8 +1989,8 @@ if __name__ == "__main__":
     ap_fail = "--expect-fail" in sys.argv
     if ap_fail:
         inj = sys.argv[sys.argv.index("--inject") + 1] if "--inject" in sys.argv else "?"
-        if st == 1 and "--voice-only" in sys.argv:
-            why = voice_only_control_reason(None if inj == "?" else inj, LAST)
+        if st == 1 and ("--voice-only" in sys.argv or inj == KIT_ABSENT):
+            why = voice_only_control_reason(inj, LAST)
             if why:
                 print(f"verify_synth_top: NEGATIVE CONTROL NOT CAUGHT ({why})"); sys.exit(1)
         if st == 1:

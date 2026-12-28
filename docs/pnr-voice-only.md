@@ -145,7 +145,7 @@ for sample with the model.
 |---|---|
 | `--m5a-smoke --filter2x --voice-only --inject DRUM_READY_STALL --expect-fail` | **CAUGHT for its reason**: `FAIL -- the frame budget was not met: a datapath was busy at 4837 tick(s), overrun 1, 4838 frame(s) with no sample` |
 | `… --voice-only --inject VOICE_SILENT --expect-fail` | **CAUGHT for its reason**: 4,541 of 4,837 periods differ from the model (the wire carries silence) |
-| `… --voice-only --expect-fail` (the default, drum-bearing stimulus) | **CAUGHT for its reason**: 2,245 of 2,851 periods differ — the kit is gone |
+| `… --inject DRUMS_ABSENT --expect-fail` (voice-only top, the default drum-bearing stimulus) | **CAUGHT for its reason**: 2,245 of 2,851 periods differ — the kit is gone |
 | `… --m5a-smoke --filter2x --voice-only` | **PASS**: 61 writes, 4,837 periods, every one identical to the model; sample strobed in every frame, worst cycle 171 of 256; busy at 0 ticks; overrun 0; overflow 0 |
 | `… --m5a-smoke --filter2x` (default selection, the joined chip) | **PASS**, 4,837 periods identical — the default did not move |
 
@@ -321,7 +321,7 @@ The voice alone through the pins, from a clean checkout at `23287058`:
 python3 rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only
 python3 rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --inject DRUM_READY_STALL --expect-fail
 python3 rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --inject VOICE_SILENT --expect-fail
-python3 rtl-sketch/verify_synth_top.py --voice-only --expect-fail
+python3 rtl-sketch/verify_synth_top.py --voice-only --expect-fail   # later commits: --inject DRUMS_ABSENT --expect-fail
 python3 rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x        # the joined default
 ```
 
