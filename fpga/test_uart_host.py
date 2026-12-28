@@ -591,14 +591,15 @@ def test_control_the_two_pass_available_loses_acks_on_a_moving_clock(monkeypatch
     assert any("not acknowledged" in why for why in failed.values()), failed
 
 
-@pytest.mark.parametrize("k", [3.5, 4.0, 4.5, 5.0])
+@pytest.mark.parametrize("k", [1.5, 3.5, 4.0, 4.5, 5.0])
 def test_read_returns_a_reply_that_arrives_mid_iteration_at_once(k):
     """`read()` judges one iteration at one instant: a reply due after it is
     the next thing to wait for. The candidate filter re-read the clock, so a
     reply due between the two reads was no longer a candidate and the read
     slept to its deadline before answering it. The reply is due `k` steps
     after the read that set the deadline; the deadline is a thousand steps
-    past that read."""
+    past that read. k=1.5 is the one that catches the filter re-reading the
+    clock on its own; the later offsets catch the whole two-pass read."""
     step = 1e-3
     clock = _SteppingClock(step)
     ser = dev.SimSerial(dev.UartDeviceSim(clock=clock), boot=False)
