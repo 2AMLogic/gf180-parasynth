@@ -478,3 +478,133 @@ def test_r1_quickstart_dry_run_works_without_scipy(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert "FEASIBLE" in result.stdout
+
+
+# ---- #2398: a reply arriving between two reads of a moving clock -------------
+#
+# `WallClock` (measure_mac_midi_latency.measure's real clock) answers every
+# read of `t` anew. `SimSerial._available` read it once per pass, so a reply
+# whose arrival fell between the two was returned by neither and kept by
+# neither: lost, and `MidiSession.start` refused on its deadline (m5a-fast:
+# `192 of 193 ACKs`). A clock that moves between reads by construction stands
+# in for the real one, deterministically.
+
+import uart_device_sim as dev                                 # noqa: E402
+
+
+class _SteppingClock(dev.SimClock):
+    """Every read of `t` moves it `step` forward: a real clock, between reads.
+    `peek(k)` is what the k-th read from now will return, without reading it.
+    Setting `t` never moves it back, which is what a sleep on a real clock
+    does."""
+
+    def __init__(self, step: float):
+        self._t = 0.0
+        self._step = step
+        super().__init__()
+
+    @property
+    def t(self) -> float:
+        self._t += self._step
+        return self._t
+
+    @t.setter
+    def t(self, value: float) -> None:
+        self._t = max(self._t, value)
+
+    def peek(self, k: int = 0) -> float:
+        return self._t + k * self._step
+
+
+@pytest.mark.parametrize("where", [-0.5, 0.25, 0.5, 0.75, 1.0, 1.5])
+def test_a_reply_due_between_two_clock_reads_is_returned_or_kept(where):
+    """One `_available()`, one reply due `where` steps around its first read
+    of the clock (the constructor's read is behind it): a reply due by that
+    read is returned and one due after it is still queued, whichever way the
+    clock moved in between. As shipped, a reply due between the two passes'
+    reads (0 < where <= 1) was returned by neither and kept by neither -- the
+    script 9.9 then 10.1 with a reply due at 10.0 left `outbox == []`."""
+    step = 0.2
+    clock = _SteppingClock(step)
+    ser = dev.SimSerial(dev.UartDeviceSim(clock=clock), boot=False)
+    first = clock.peek(1)
+    due = first + where * step
+    reply = bytes([uh.RSP_ACK, 7])
+    ser.sim.outbox.append((due, reply))
+    out = ser._available()
+    kept = b"".join(b for _t, b in ser.sim.outbox)
+    assert out + kept == reply, (out, ser.sim.outbox)
+    assert out == (reply if due <= first else b""), out
+
+
+def _start_on_a_moving_clock(step_s: float, *, tx_delay_s: float = 0.0):
+    """measure()'s own construction -- SimSerial on a clock, MidiSession on
+    both, the R1 image -- with the clock moving `step_s` per read. None when
+    the known-state image was acknowledged in full, else why it was not."""
+    import midi_session as ms
+    import verify_live_midi as vlm
+    clock = _SteppingClock(step_s)
+    ser = dev.SimSerial(dev.UartDeviceSim(clock=clock), tx_delay_s=tx_delay_s)
+    s = ms.MidiSession(ser, clock=clock, image=vlm.HARNESS_IMAGE)
+    try:
+        s.start()
+    except (uh.Refused, SystemExit) as exc:
+        return f"{type(exc).__name__}: {exc}"
+    if s.bridge.acks_seen != s.stats["init_writes"] or s.bridge.device_errors:
+        return (f"{s.bridge.acks_seen} of {s.stats['init_writes']} ACKs, "
+                f"errors {s.bridge.device_errors}")
+    return None
+
+
+_STEPS_US = range(1, 201)
+
+
+def _failed_steps(tx_delay_s: float = 0.0) -> dict:
+    return {us: why for us in _STEPS_US
+            if (why := _start_on_a_moving_clock(us * 1e-6, tx_delay_s=tx_delay_s))}
+
+
+@pytest.mark.parametrize("tx_delay_s", [0.0, 50e-6])
+def test_start_is_acknowledged_in_full_on_a_clock_that_moves_between_reads(tx_delay_s):
+    """1 to 200 us per read, on the wire as measure() drives it and once with
+    the transport delayed (bytes in flight when the clock is read). As
+    shipped, 108 of the 200 refused at tx_delay 0 (117 at 50 us), the first
+    at 11 us (9 us); at tx_delay 0, `192 of 193 ACKs` 32 times and 27 times
+    exit 2 from the anchoring STATUS reply never arriving."""
+    failed = _failed_steps(tx_delay_s)
+    assert not failed, failed
+
+
+def test_control_the_two_pass_available_loses_acks_on_a_moving_clock(monkeypatch):
+    """The defect as it shipped, put back: `_available` reading the clock once
+    per pass. The sweep above must see it; a sweep that cannot is blind, and
+    green there would say nothing about a clock that moves between reads.
+    With the two passes back, a quarter of the sweep at least refuses with
+    the ACK count short (121 of 200 measured, `192 of 193 ACKs` among them)."""
+    def two_passes(self, now=None):
+        out = b"".join(b for t, b in self.sim.outbox if t <= self.clock.t)
+        self.sim.outbox = [(t, b) for t, b in self.sim.outbox if t > self.clock.t]
+        return out
+    monkeypatch.setattr(dev.SimSerial, "_available", two_passes)
+    failed = _failed_steps()
+    assert len(failed) >= len(_STEPS_US) // 4, len(failed)
+    assert any("not acknowledged" in why for why in failed.values()), failed
+
+
+@pytest.mark.parametrize("k", [3.5, 4.0, 4.5, 5.0])
+def test_read_returns_a_reply_that_arrives_mid_iteration_at_once(k):
+    """`read()` judges one iteration at one instant: a reply due after it is
+    the next thing to wait for. The candidate filter re-read the clock, so a
+    reply due between the two reads was no longer a candidate and the read
+    slept to its deadline before answering it. The reply is due `k` steps
+    after the read that set the deadline; the deadline is a thousand steps
+    past that read."""
+    step = 1e-3
+    clock = _SteppingClock(step)
+    ser = dev.SimSerial(dev.UartDeviceSim(clock=clock), boot=False)
+    ser.timeout = 1.0
+    deadline = clock.peek(1) + ser.timeout
+    reply = bytes([uh.RSP_ACK, 7])
+    ser.sim.outbox.append((clock.peek(1) + k * step, reply))
+    assert ser.read(8) == reply
+    assert clock.peek() < deadline, (clock.peek(), deadline)
