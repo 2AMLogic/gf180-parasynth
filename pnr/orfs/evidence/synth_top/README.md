@@ -22,5 +22,8 @@ b5ce1c8e5852fb46cce20f09b469664e  i2s_tx.v
 d58e26131548422d2230333e1367ee00  modal_coef_rom_p8.v
 ```
 
+The voice alone (`synth_top` with `WITH_DRUMS = 0`), at `afe54f98`, has uncontrolled stage files in `../voice_only/`. Its fit verdict is REFUSED. See
+`docs/pnr-voice-only.md`.
+
 Nothing in here is evidence that the chip computes anything (`docs/verification-rules.md` rule 3).
 It is area, timing and DRC.

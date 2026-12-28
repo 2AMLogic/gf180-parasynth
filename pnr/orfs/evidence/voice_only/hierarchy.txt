@@ -1,0 +1,133 @@
+# Structure checks for the voice-only selection (issue #1049), as run on 2026-12-27.
+# Each block: the command, its exit status, and voice_only_fit.py's own line.
+# `--drums` is the negative control: the absence assertion must REJECT, naming the drums.
+
+## tools inside openroad/orfs:26Q3-296-gda37dce1c@sha256:ebc8142da6d65d1a1e9a528aa2cedcde356243465dd859af8d3ade51075f8cb2
+Yosys 0.68+post (git sha1 UNKNOWN, Release, GNU /usr/local/bin/wrapped-cc/g++ 11.4.0)
+26Q3-1260-g06a5a02279
+
+## inputs (sha256 of the sources and config at the commit the runs read)
+2aaa51be0a0c332e7b06d66997412644cf5d7a8ebe8493373889f25f6ff74e03  rtl-sketch/synth_top.v
+8892b72cde65c2ac52cd577fdefb0cf9d9e50c3b2fef5676745a07750eafe815  rtl-sketch/spi_ctl.v
+1282ebc944eea40fbd33349faa8452905f76cac000a76ce69c7879d3f6578195  rtl-sketch/drum_regs.v
+23e97ff6e0e4cd79b050d89df0ac374029dae0d7d574940e4f4c4ce3a994c5f1  rtl-sketch/drum_kit.v
+2ad7e5cec5b32f26d001b08e246fd03f3e70d120d870395915b0daaf73b4c38a  rtl-sketch/drum_dp.v
+dd49066179195961504a726dbb952ecac4fe27983d1a986c2c64d10e03400ec8  rtl-sketch/modal_dp.v
+c1d21f5b8e0c616960e5626bdb76a0ce3fa2379de3670f89408b6e94c17acc59  rtl-sketch/voice_dp.v
+bf081a1b780d047d8ebc7a66a22db55d997de57507b3907a117f13fec2fc4388  rtl-sketch/recip_div.v
+2276e89d112bd24d6384f3deed427bcabb9525d3df68ded8c61d2c681a3a8373  rtl-sketch/ladder_dp_n.v
+2cdb2112a11e1cff855ae1d2dc99e06032b3ef4efab8fdff29ca061802326202  rtl-sketch/i2s_tx.v
+05869337f593b23e61d1e9cca3b1f3061de7aeb038fc100de54a831b6cf5d0fa  rtl-sketch/osc_2x_saw_bank.v
+9e61079d40fa7539b12c6af2a3937c04e86bde0e761b323e6522aca779b88461  rtl-sketch/osc_2x_saw_path.v
+cac599b32b23227827dbf3f3b7225a4d1fa8843e1d90d6877ad5916be6d3c886  rtl-sketch/polyblep_saw_pair.v
+6dc5cfb922cbce10e155b67b755d72b8684954a80475592bb66ae8deae20ef0d  rtl-sketch/osc_substep_pair.v
+0575e80ef33cd156d269a6ff09e4395e2046c8b2b527ef4cedf7c20bdee175f4  rtl-sketch/decimate_2x_tm_sym.v
+0e28468820bddbf9924d9216256e3c6548da53c3d3a7f85d13cf72ae2d6d2bd3  rtl-sketch/rate_conv_2x.v
+
+## A. the checkpoints ORFS synthesised (1_1_yosys_canonicalize.rtlil)
+
+$ (image) python3 pnr/orfs/voice_only_fit.py hierarchy --drums --rtlil /home/ubuntu/GitHub/gf180-parasynth/.loom/worktrees/issue-1049/pnr/orfs/work/results/gf180/synth_top/joined_legacy/1_1_yosys_canonicalize.rtlil
+exit 0
+voice_only_fit: hierarchy control OK -- the absence assertion rejected exactly synth_top/g_drums.u_drums, synth_top/g_drums.u_dregs; voice_dp, ladder_dp_n, spi_ctl and i2s_tx present (ORFS checkpoint 1_1_yosys_canonicalize.rtlil)
+
+$ (image) python3 pnr/orfs/voice_only_fit.py hierarchy --drums --rtlil /home/ubuntu/GitHub/gf180-parasynth/.loom/worktrees/issue-1049/pnr/orfs/work/results/gf180/synth_top/joined_ship/1_1_yosys_canonicalize.rtlil
+exit 0
+voice_only_fit: hierarchy control OK -- the absence assertion rejected exactly synth_top/g_drums.u_drums, synth_top/g_drums.u_dregs; voice_dp, ladder_dp_n, spi_ctl and i2s_tx present (ORFS checkpoint 1_1_yosys_canonicalize.rtlil)
+
+$ (image) python3 pnr/orfs/voice_only_fit.py hierarchy --no-drums --rtlil /home/ubuntu/GitHub/gf180-parasynth/.loom/worktrees/issue-1049/pnr/orfs/work/results/gf180/synth_top/voice_legacy/1_1_yosys_canonicalize.rtlil
+exit 0
+voice_only_fit: hierarchy OK -- voice_dp, ladder_dp_n, spi_ctl and i2s_tx present exactly once, no drum_regs or drum_kit cell (ORFS checkpoint 1_1_yosys_canonicalize.rtlil)
+
+$ (image) python3 pnr/orfs/voice_only_fit.py hierarchy --no-drums --rtlil /home/ubuntu/GitHub/gf180-parasynth/.loom/worktrees/issue-1049/pnr/orfs/work/results/gf180/synth_top/voice_ship/1_1_yosys_canonicalize.rtlil
+exit 0
+voice_only_fit: hierarchy OK -- voice_dp, ladder_dp_n, spi_ctl and i2s_tx present exactly once, no drum_regs or drum_kit cell (ORFS checkpoint 1_1_yosys_canonicalize.rtlil)
+
+$ (image) python3 pnr/orfs/voice_only_fit.py hierarchy --no-drums --rtlil /home/ubuntu/GitHub/gf180-parasynth/.loom/worktrees/issue-1049/pnr/orfs/work/results/gf180/synth_top/voice_legacy_hier/1_1_yosys_canonicalize.rtlil
+exit 0
+voice_only_fit: hierarchy OK -- voice_dp, ladder_dp_n, spi_ctl and i2s_tx present exactly once, no drum_regs or drum_kit cell (ORFS checkpoint 1_1_yosys_canonicalize.rtlil)
+
+$ (image) python3 pnr/orfs/voice_only_fit.py hierarchy --no-drums --rtlil /home/ubuntu/GitHub/gf180-parasynth/.loom/worktrees/issue-1049/pnr/orfs/work/results/gf180/synth_top/voice_ship_hier/1_1_yosys_canonicalize.rtlil
+exit 0
+voice_only_fit: hierarchy OK -- voice_dp, ladder_dp_n, spi_ctl and i2s_tx present exactly once, no drum_regs or drum_kit cell (ORFS checkpoint 1_1_yosys_canonicalize.rtlil)
+
+## B. the sources, both selections, both define sets (image Yosys)
+
+$ (image) python3 pnr/orfs/voice_only_fit.py hierarchy --no-drums --top synth_top rtl-sketch/synth_top.v rtl-sketch/spi_ctl.v rtl-sketch/drum_regs.v rtl-sketch/drum_kit.v rtl-sketch/drum_dp.v rtl-sketch/modal_dp.v rtl-sketch/voice_dp.v rtl-sketch/recip_div.v rtl-sketch/ladder_dp_n.v rtl-sketch/i2s_tx.v rtl-sketch/osc_2x_saw_bank.v rtl-sketch/osc_2x_saw_path.v rtl-sketch/polyblep_saw_pair.v rtl-sketch/osc_substep_pair.v rtl-sketch/decimate_2x_tm_sym.v rtl-sketch/rate_conv_2x.v --chparam WITH_DRUMS=0
+exit 0
+voice_only_fit: hierarchy OK -- voice_dp, ladder_dp_n, spi_ctl and i2s_tx present exactly once, no drum_regs or drum_kit cell (sources with WITH_DRUMS=0, no defines)
+
+$ (image) python3 pnr/orfs/voice_only_fit.py hierarchy --no-drums --top synth_top rtl-sketch/synth_top.v rtl-sketch/spi_ctl.v rtl-sketch/drum_regs.v rtl-sketch/drum_kit.v rtl-sketch/drum_dp.v rtl-sketch/modal_dp.v rtl-sketch/voice_dp.v rtl-sketch/recip_div.v rtl-sketch/ladder_dp_n.v rtl-sketch/i2s_tx.v rtl-sketch/osc_2x_saw_bank.v rtl-sketch/osc_2x_saw_path.v rtl-sketch/polyblep_saw_pair.v rtl-sketch/osc_substep_pair.v rtl-sketch/decimate_2x_tm_sym.v rtl-sketch/rate_conv_2x.v --chparam WITH_DRUMS=0 -DVOICE_OSC_2X -DVOICE_FILTER_2X
+exit 0
+voice_only_fit: hierarchy OK -- voice_dp, ladder_dp_n, spi_ctl and i2s_tx present exactly once, no drum_regs or drum_kit cell (sources with WITH_DRUMS=0, defines VOICE_OSC_2X VOICE_FILTER_2X)
+
+$ (image) python3 pnr/orfs/voice_only_fit.py hierarchy --drums --top synth_top rtl-sketch/synth_top.v rtl-sketch/spi_ctl.v rtl-sketch/drum_regs.v rtl-sketch/drum_kit.v rtl-sketch/drum_dp.v rtl-sketch/modal_dp.v rtl-sketch/voice_dp.v rtl-sketch/recip_div.v rtl-sketch/ladder_dp_n.v rtl-sketch/i2s_tx.v rtl-sketch/osc_2x_saw_bank.v rtl-sketch/osc_2x_saw_path.v rtl-sketch/polyblep_saw_pair.v rtl-sketch/osc_substep_pair.v rtl-sketch/decimate_2x_tm_sym.v rtl-sketch/rate_conv_2x.v
+exit 0
+voice_only_fit: hierarchy control OK -- the absence assertion rejected exactly synth_top/g_drums.u_drums, synth_top/g_drums.u_dregs; voice_dp, ladder_dp_n, spi_ctl and i2s_tx present (sources, no defines)
+
+$ (image) python3 pnr/orfs/voice_only_fit.py hierarchy --drums --top synth_top rtl-sketch/synth_top.v rtl-sketch/spi_ctl.v rtl-sketch/drum_regs.v rtl-sketch/drum_kit.v rtl-sketch/drum_dp.v rtl-sketch/modal_dp.v rtl-sketch/voice_dp.v rtl-sketch/recip_div.v rtl-sketch/ladder_dp_n.v rtl-sketch/i2s_tx.v rtl-sketch/osc_2x_saw_bank.v rtl-sketch/osc_2x_saw_path.v rtl-sketch/polyblep_saw_pair.v rtl-sketch/osc_substep_pair.v rtl-sketch/decimate_2x_tm_sym.v rtl-sketch/rate_conv_2x.v -DVOICE_OSC_2X -DVOICE_FILTER_2X
+exit 0
+voice_only_fit: hierarchy control OK -- the absence assertion rejected exactly synth_top/g_drums.u_drums, synth_top/g_drums.u_dregs; voice_dp, ladder_dp_n, spi_ctl and i2s_tx present (sources, defines VOICE_OSC_2X VOICE_FILTER_2X)
+
+## C. the six 2x modules in the shipping-voice checkpoint, by name
+exit 0
+module \osc_2x_saw_path
+module \osc_substep_pair
+module \polyblep_saw_pair
+module \decimate_2x_tm_sym
+module \synth_top
+module \i2s_tx
+module \spi_ctl
+module \osc_2x_saw_bank
+module $paramod$48f9cf6fa071f8ec133f664d53ce178a997da653\ladder_dp_n
+module \rate_conv_2x
+module \voice_dp
+
+## D. the selector the previous revision of docs/pnr-voice-only.md specified,
+##    on the real joined sources, with the HOST's yosys: does `t:*drum_regs t:*drum_kit` see them?
+host yosys: Yosys 0.67+post (git sha1 b8e7da6f40ae8f552c116bf6c359b07c6533e159, Release, GNU /usr/bin/c++ 13.3.0)
+$ yosys -q -p 'read_verilog -sv rtl-sketch/synth_top.v rtl-sketch/spi_ctl.v rtl-sketch/drum_regs.v rtl-sketch/drum_kit.v rtl-sketch/drum_dp.v rtl-sketch/modal_dp.v rtl-sketch/voice_dp.v rtl-sketch/recip_div.v rtl-sketch/ladder_dp_n.v rtl-sketch/i2s_tx.v rtl-sketch/osc_2x_saw_bank.v rtl-sketch/osc_2x_saw_path.v rtl-sketch/polyblep_saw_pair.v rtl-sketch/osc_substep_pair.v rtl-sketch/decimate_2x_tm_sym.v rtl-sketch/rate_conv_2x.v; hierarchy -check -top synth_top; select -assert-count 1 t:voice_dp; select -assert-count 1 t:*ladder_dp_n; select -assert-count 1 t:spi_ctl; select -assert-count 1 t:i2s_tx; select -assert-none t:*drum_regs t:*drum_kit'
+exit 1
+Warning: Replacing memory \phase with list of registers. See rtl-sketch/drum_dp.v:264
+Warning: Replacing memory \drift_acc with list of registers. See rtl-sketch/voice_dp.v:636
+Warning: Replacing memory \x with list of registers. See rtl-sketch/decimate_2x_tm_sym.v:14
+Warning: Replacing memory \y1hist with list of registers. See rtl-sketch/rate_conv_2x.v:161
+Warning: Replacing memory \y0hist with list of registers. See rtl-sketch/rate_conv_2x.v:160
+Warning: Replacing memory \xhist with list of registers. See rtl-sketch/rate_conv_2x.v:159
+ERROR: Assertion failed: selection is not empty: t:*drum_regs t:*drum_kit
+Selection contains:
+synth_top/g_drums.u_drums
+synth_top/g_drums.u_dregs
+exit 0 means the JOINED design passed the absence assertion: the selector did not see the drums
+
+$ same design, the tool's selectors (trailing *): the drum cells it lists
+exit 0
+synth_top/g_drums.u_dregs
+synth_top/g_drums.u_drums
+
+
+## E. the same previous selector with plain read_verilog (no -sv), host yosys
+host yosys: Yosys 0.67+post (git sha1 b8e7da6f40ae8f552c116bf6c359b07c6533e159, Release, GNU /usr/bin/c++ 13.3.0)
+$ fixture, joined: yosys -q -p 'read_verilog <fixture>; hierarchy -check -top synth_top; select -assert-none t:*drum_regs t:*drum_kit'
+exit 0   (0 = the joined design passed the absence assertion)
+$ real sources, joined: yosys -q -p 'read_verilog <rtl-sketch sources>; hierarchy -check -top synth_top; select -assert-none t:*drum_regs t:*drum_kit'
+exit 1   (0 = the joined design passed the absence assertion)
+$ real sources, joined, plain read: the drum cells the tool's selectors list
+  $paramod$2d8a179c86b0419c79a94f199712223f5467dce0\drum_regs
+  $paramod$347696af2f0778524bfe1a6f8850f4adc09e72e1\drum_kit
+-- Running command `read_verilog rtl-sketch/synth_top.v rtl-sketch/spi_ctl.v rtl-sketch/drum_regs.v rtl-sketch
+11.2. Executing AST frontend in derive mode using pre-parsed AST for module `\drum_kit'.
+11.3. Executing AST frontend in derive mode using pre-parsed AST for module `\drum_regs'.
+3. Executing Verilog-2005 frontend: rtl-sketch/drum_regs.v
+4. Executing Verilog-2005 frontend: rtl-sketch/drum_kit.v
+Generating RTLIL representation for module `$paramod$2d8a179c86b0419c79a94f199712223f5467dce0\drum_regs'.
+Generating RTLIL representation for module `$paramod$347696af2f0778524bfe1a6f8850f4adc09e72e1\drum_kit'.
+Generating RTLIL representation for module `\drum_kit'.
+Generating RTLIL representation for module `\drum_regs'.
+Parsing Verilog input from `rtl-sketch/drum_kit.v' to AST representation.
+Parsing Verilog input from `rtl-sketch/drum_regs.v' to AST representation.
+Removing unused module `\drum_kit'.
+Removing unused module `\drum_regs'.
+Used module:     $paramod$2d8a179c86b0419c79a94f199712223f5467dce0\drum_regs
+Used module:     $paramod$347696af2f0778524bfe1a6f8850f4adc09e72e1\drum_kit
+Used module:     \drum_kit
+Used module:     \drum_regs

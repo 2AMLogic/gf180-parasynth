@@ -66,14 +66,18 @@ CENSUS_MODULES = [
 #
 # A checker that cries collapse at a healthy design is not "safely conservative": it
 # is the thing that trains a reader to skip the check.
+# With synth_top's WITH_DRUMS change (#1049, docs/pnr-voice-only.md section 6) the
+# drum instances sit inside a `g_drums` generate block and flattened net names carry
+# that scope: `i_chip_core.u_synth.g_drums.u_drums....`. Both spellings bucket the same.
+DRUMS = r"(?:g_drums\.)?u_drums"
 DEF_TOP = r"i_chip_core\.u_synth\."
 BUCKETS = [
     (DEF_TOP + r"u_voice\.u_ladder\b", "u_voice.u_ladder (ladder_dp_n, NCH=2)"),
     (DEF_TOP + r"u_voice\.u_div\b",    "u_voice.u_div    (recip_div)"),
     (DEF_TOP + r"u_voice\b",           "u_voice          (voice_dp + submodules)"),
-    (DEF_TOP + r"u_drums\.src\b",      "u_drums.src      (drum_dp)"),
-    (DEF_TOP + r"u_drums\.bank\b",     "u_drums.bank     (modal_dp)"),
-    (DEF_TOP + r"u_drums\b",           "u_drums          (drum_kit)"),
+    (DEF_TOP + DRUMS + r"\.src\b",     "u_drums.src      (drum_dp)"),
+    (DEF_TOP + DRUMS + r"\.bank\b",    "u_drums.bank     (modal_dp)"),
+    (DEF_TOP + DRUMS + r"\b",           "u_drums          (drum_kit)"),
     (DEF_TOP + r"u_spi\b",             "u_spi            (spi_ctl)"),
     (DEF_TOP + r"u_i2s\b",             "u_i2s            (i2s_tx)"),
 ]

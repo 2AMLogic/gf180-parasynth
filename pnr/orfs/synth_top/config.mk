@@ -44,8 +44,19 @@ RTL := $(abspath $(DESIGN_DIR)/../../../rtl-sketch)
 # voice_dp (recip_div + ladder_dp_n), i2s_tx.  There is no drum_section_placeholder any more,
 # so this is the FIRST floorplan of the joined design (docs/integration-area.md section 4.2
 # projected it and said plainly that nobody had synthesised it).
-export VERILOG_FILES   = $(RTL)/synth_top.v $(RTL)/spi_ctl.v $(RTL)/drum_regs.v $(RTL)/drum_kit.v $(RTL)/drum_dp.v $(RTL)/modal_dp.v $(RTL)/voice_dp.v $(RTL)/recip_div.v $(RTL)/ladder_dp_n.v $(RTL)/i2s_tx.v
+# The six osc_2x_* / polyblep_saw_pair / osc_substep_pair / decimate_2x_* / rate_conv_2x files
+# are voice_dp's 2x saw and 2x filter chains: elaborated only under VOICE_OSC_2X and
+# VOICE_FILTER_2X, and dropped by the hierarchy check otherwise, so listing them here changes
+# nothing for the default defines (issue #1049).
+export VERILOG_FILES   = $(RTL)/synth_top.v $(RTL)/spi_ctl.v $(RTL)/drum_regs.v $(RTL)/drum_kit.v $(RTL)/drum_dp.v $(RTL)/modal_dp.v $(RTL)/voice_dp.v $(RTL)/recip_div.v $(RTL)/ladder_dp_n.v $(RTL)/i2s_tx.v $(RTL)/osc_2x_saw_bank.v $(RTL)/osc_2x_saw_path.v $(RTL)/polyblep_saw_pair.v $(RTL)/osc_substep_pair.v $(RTL)/decimate_2x_tm_sym.v $(RTL)/rate_conv_2x.v
 export VERILOG_INCLUDE_DIRS = $(RTL)
+# READ THIS BEFORE QUOTING A VOICE AREA. No defines here means voice_dp's LEGACY single-rate
+# oscillator and filter. The voice the Arty image builds with, and the one `make verify` runs
+# through the pins (--m5a-smoke --filter2x), is the 2x saw + 2x filter:
+#     VERILOG_DEFINES='-DVOICE_OSC_2X -DVOICE_FILTER_2X'
+# Pass it on the make command line and record it with the number. The two differ in area.
+# The voice-alone runs of issue #1049 also used a synth_top parameter, WITH_DRUMS, that is not
+# on main yet (docs/pnr-voice-only.md section 6).
 export SDC_FILE        = $(DESIGN_DIR)/constraint.sdc
 # voice_dp's sine (256 x 16) / g (129 x 16) / kc (33 x 16) tables and the ladder's tanh16 are
 # $readmemh'd reg arrays; yosys folds them into $mem and the default SYNTH_MEMORY_MAX_BITS=4096

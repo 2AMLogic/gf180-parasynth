@@ -34,6 +34,10 @@ design was arithmetic on separately-measured cell areas. Two things came out of 
    setup and hold slack at all three corners (`ss_125C_4v50`: setup **+10.17 ns**, hold **+1.14 ns**).
    Section 4.1.
 
+The voice-only quarter-slot verdict is **REFUSED** for both the shipping and legacy
+configurations. The archived synthesis control failed for that batch. The original
+joined-chip measurements above belong to a separate run. [Voice-only evidence](pnr-voice-only.md)
+
 "It fits in a keychain" was true of the chip with a placeholder where the drums go. It is not true of
 the chip with the drums in it: **that chip needs about twice the silicon that was budgeted.** The gap
 is not subtle and it is not a routing effect — it is 1.05 mm² of extra standard cells, of which

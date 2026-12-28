@@ -1,0 +1,51 @@
+{
+ "collected_utc": "2026-12-27T16:36:22Z",
+ "command": "pnr/orfs/run-orfs.sh synth_top FLOW_VARIANT=joined_ship VERILOG_DEFINES=-DVOICE_OSC_2X\\ -DVOICE_FILTER_2X DIE_AREA=0\\ 0\\ 1314.88\\ 1317.12 CORE_AREA=10.64\\ 11.76\\ 1304.24\\ 1305.36 synth",
+ "exit_code": 0,
+ "files_sha256": {
+  "1_2_yosys.log": "16fe37c5845e1670d20ba136176f5ce093b300497e81b71672d4a7c3ffb470c5",
+  "1_synth.json": "9c5fe7127b33fc12b5749c97ea639ceb8ade6ef8c6b2b433475bce23bf4639b5"
+ },
+ "flow_variant": "joined_ship",
+ "host": {
+  "machine": "x86_64",
+  "nproc": 16,
+  "platform": "Linux-7.0.0-1021-aws-x86_64-with-glibc2.39"
+ },
+ "image": "openroad/orfs:26Q3-296-gda37dce1c@sha256:ebc8142da6d65d1a1e9a528aa2cedcde356243465dd859af8d3ade51075f8cb2",
+ "image_id": "sha256:ebc8142da6d65d1a1e9a528aa2cedcde356243465dd859af8d3ade51075f8cb2",
+ "inputs_sha256": {
+  "pnr/orfs/gf180_7t/cells_adders.v": "686fc8100a3d5e69f07e573422611eee9ff509e3a44848bc6f8936f7bc203d98",
+  "pnr/orfs/gf180_7t/cells_latch.v": "bd21a88f1ce3ad8087cba16dab01f8cb5b34ce5c8f0dae8b7a7b7fb8daec68d5",
+  "pnr/orfs/gf180_7t/synth_unsigned.tcl": "e0c4e78ceee4ee7387a8609efbb46fc72b8f99c2d5c6ef556bb79a5f2549034f",
+  "pnr/orfs/synth_top/config.mk": "74f5f27817ed19d98f5ade23c1db72d26afa439880eff6b8030c5e9e3e7976b3",
+  "pnr/orfs/synth_top/constraint.sdc": "e426ffa4cb5d5a13bb368fa797eedc96500b543f98a5256401b28bd70faa74ba",
+  "rtl-sketch/decimate_2x_tm_sym.v": "0575e80ef33cd156d269a6ff09e4395e2046c8b2b527ef4cedf7c20bdee175f4",
+  "rtl-sketch/drum_dp.v": "2ad7e5cec5b32f26d001b08e246fd03f3e70d120d870395915b0daaf73b4c38a",
+  "rtl-sketch/drum_kit.v": "23e97ff6e0e4cd79b050d89df0ac374029dae0d7d574940e4f4c4ce3a994c5f1",
+  "rtl-sketch/drum_regs.v": "1282ebc944eea40fbd33349faa8452905f76cac000a76ce69c7879d3f6578195",
+  "rtl-sketch/i2s_tx.v": "2cdb2112a11e1cff855ae1d2dc99e06032b3ef4efab8fdff29ca061802326202",
+  "rtl-sketch/ladder_dp_n.v": "2276e89d112bd24d6384f3deed427bcabb9525d3df68ded8c61d2c681a3a8373",
+  "rtl-sketch/modal_dp.v": "dd49066179195961504a726dbb952ecac4fe27983d1a986c2c64d10e03400ec8",
+  "rtl-sketch/osc_2x_saw_bank.v": "05869337f593b23e61d1e9cca3b1f3061de7aeb038fc100de54a831b6cf5d0fa",
+  "rtl-sketch/osc_2x_saw_path.v": "9e61079d40fa7539b12c6af2a3937c04e86bde0e761b323e6522aca779b88461",
+  "rtl-sketch/osc_substep_pair.v": "6dc5cfb922cbce10e155b67b755d72b8684954a80475592bb66ae8deae20ef0d",
+  "rtl-sketch/polyblep_saw_pair.v": "cac599b32b23227827dbf3f3b7225a4d1fa8843e1d90d6877ad5916be6d3c886",
+  "rtl-sketch/rate_conv_2x.v": "0e28468820bddbf9924d9216256e3c6548da53c3d3a7f85d13cf72ae2d6d2bd3",
+  "rtl-sketch/recip_div.v": "bf081a1b780d047d8ebc7a66a22db55d997de57507b3907a117f13fec2fc4388",
+  "rtl-sketch/spi_ctl.v": "8892b72cde65c2ac52cd577fdefb0cf9d9e50c3b2fef5676745a07750eafe815",
+  "rtl-sketch/synth_top.v": "2aaa51be0a0c332e7b06d66997412644cf5d7a8ebe8493373889f25f6ff74e03",
+  "rtl-sketch/voice_dp.v": "c1d21f5b8e0c616960e5626bdb76a0ce3fa2379de3670f89408b6e94c17acc59"
+ },
+ "log_receipts": {},
+ "name": "joined-ship-afe54f98",
+ "seconds": 259.6,
+ "source_commit": "afe54f98ee12eb8f116c805224b3de8e608c69f0",
+ "source_tree": "this checkout, verified byte-identical to the commit",
+ "state": "PASS",
+ "tools": {
+  "openroad": "26Q3-1260-g06a5a02279 ",
+  "rc": 0,
+  "yosys": "Yosys 0.68+post (git sha1 UNKNOWN, Release, GNU /usr/local/bin/wrapped-cc/g++ 11.4.0)"
+ }
+}
