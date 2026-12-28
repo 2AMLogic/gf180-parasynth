@@ -477,6 +477,20 @@ SITE_VERDICTS = {
            ("integer, and the one shape-B site: evq_peak is uart_device_sim's event-queue "
            'high-water mark, initialised to 0 and raised by max() over a count '
            '(uart_device_sim.py:146, L328).')),
+    ('fpga/verify_rolling_playback.py', 'A',
+     'if abs(out["hold_delivered"] - requested) > lim:'):
+        _v(UNREACHABLE,
+           ('integer: hold_delivered is the difference of two device frame indices from '
+           'sim.write_frames (uart_device_sim.py L426); requested is the int literal 1920 '
+           'default at the one call, check(), which no fixture overrides; lim is '
+           'min(host bound, HOLD_BOUND_MAX_FRAMES) only if isinstance(bound, int), else '
+           'HOLD_BOUND_MAX_FRAMES.')),
+    ('tools/r0_capture.py', 'A',
+     'if rtl.get("requested") != requested or abs(hold - requested) > bound:'):
+        _v(UNREACHABLE,
+           ('integer: reference_hold_problems returns before this line unless requested, '
+            'bound, hold and tol all pass _is_int; a NaN is a float and is refused there. '
+            'A NaN rtl["requested"] is != requested, which also refuses.')),
     ('fpga/verify_pads_top.py', 'A', 'elif abs(got_ready - exp["ready"]) > 4:'):
         _v(UNREACHABLE,
            ("integer: got_ready is int(m.group(3)) (L401) and exp['ready'] is "
@@ -1231,6 +1245,9 @@ def aggregate_sites(sources: dict[str, str],
 #: turned the gate green by dropping the two STALE keys, which un-triaged the
 #: four sites rather than answering for them; this puts both back.
 AGGREGATE_VERDICTS: dict[tuple, tuple] = {
+    ('tools/r0_capture.py', 'max', 'hold_timing_problems', 'max(est - b[0], b[1] - est)'):
+        ("UNREACHABLE", "`est` and both ends of `b` are isinstance-checked ints: the function "
+         "returns its problems before this line otherwise, so no operand can be a NaN.", None),
     # --- REACHABLE, repaired here: a reader refuses before anything aggregates
     ('tools/cymbal_band_balance.py', 'min', 'rebalance', 'min(ceiling[b] / want[b] for b in BANDS)'):
         _v(REACHABLE,

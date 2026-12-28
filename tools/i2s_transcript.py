@@ -24,7 +24,7 @@ WHAT IS REFUSED, in the order `validate_clean_pass` asks it:
   * `REFUSED`, `FAIL --` or `NO-VERDICT` anywhere. The bench states a defect it
     can count with `FAIL --` and still ends the run in `PASS --` when the wire
     matches (#1376), so "it says PASS" has never meant "it says only PASS".
-  * no `PASS --` at all.
+  * no final `verify_synth_top: PASS --` record.
   * more than one of a record the bench prints once per run: its backend
     declaration, its final PASS verdict, its decoded-WAV digest (#1562). Two
     clean runs cleared every check above, and the scorer then read the FIRST
@@ -135,10 +135,11 @@ def validate_clean_pass(text: str, *, wav_sha256: str | None = None,
     if offending is not None:
         raise refuse(f"{prefix}the report is not a clean PASS of the whole-chip comparison: "
                      f"it contains {offending}")
-    if "PASS --" not in text:
+    counts = record_counts(text)
+    if counts["PASS verdict"] == 0:
         raise refuse(f"{prefix}the report is not a clean PASS of the whole-chip comparison: "
                      "no PASS -- line")
-    repeated = {name: count for name, count in record_counts(text).items() if count > 1}
+    repeated = {name: count for name, count in counts.items() if count > 1}
     if repeated:
         raise refuse(f"{prefix}ambiguous transcript: it holds "
                      f"{', '.join(f'{count} {name}s' for name, count in repeated.items())}, "
