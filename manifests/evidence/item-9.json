@@ -143,7 +143,7 @@
         "role": "testbench",
         "path": "rtl-sketch/verify_synth_top.py",
         "passed": true,
-        "content_hash": "sha256:f9f583737e29b284e98e75dacc764a788360fbc6d4a43d6a28bf6cac009f3b69"
+        "content_hash": "sha256:6c2c04f7f16d95fda55d2f8ed3f3890f010c00e69c3fcb8d84dd18d1d957e476"
       },
       {
         "check": "present",
