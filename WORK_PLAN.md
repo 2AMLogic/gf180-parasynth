@@ -3,7 +3,7 @@
 Forge lifecycle snapshot maintained by Guide. The current finishing scope is the voice-only silicon target and Mini V4 reference suite described in #1048 and #2375. The drum section remains a simulation-verified block in the repository. Lifecycle labels describe workflow, and acoustic acceptance requires qualified evidence on untouched conditions. The generated region below carries its own snapshot date. See [the roadmap](docs/ROADMAP.md) for the project's direction.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-28T21:18:25Z (snapshot; compare against live labels)_
+_Generated: 2026-12-29T07:36:58Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -40,13 +40,13 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#2394**: Use the declared Mini V4 case velocity for MIDI dispatch
+_None._
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#2397**: tools: send the Mini V4 case's declared velocity, not the rig default (#2394) *(held)*
+_None._
 
 ## Approved (Awaiting Merge)
 
@@ -71,7 +71,6 @@ Issues carrying `loom:curated`.
 - **#337**: Sound: mono character — oscillator mixtures, drift, drive/resonance, envelope response; M1A as a phase-aware question *(curated)* *(held)*
 - **#353**: Harvest the finished half-slot route: one command, four files, one DAG node *(curated)* *(held)*
 - **#1085**: Probe klt drc, klt lvs (power_connectivity) and klt erc on the committed ladder_dp route, and file each klt gap upstream (tool probe; no T1 credit) *(curated)* *(held)*
-- **#1088**: T1 item 8 evidence gap: no ss/ff power or machine-readable per-corner Fmax in joined-d1e5068; re-attest after a voice-only top is routed *(curated)* *(held)*
 - **#1148**: rtl-full step 8 is red on main: M5A filter2x SPI-to-I2S diverges from the model in 815424 of 1305549 frames (62%) *(curated)* *(held)*
 
 ## Proposed (Architect / Hermit)
@@ -90,11 +89,11 @@ Issues carrying `loom:curated`.
 | Very important | 0 |
 | Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 1 |
+| In Progress (`loom:building`) | 0 |
 | Held, no other bucket | 8 |
-| PRs awaiting review | 1 |
+| PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 15 |
+| Curated | 14 |
 | Architect / Hermit proposals | 1 |
 | Active epics | 1 |
 <!-- guide:plan-body:end -->
