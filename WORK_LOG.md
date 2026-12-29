@@ -8,8 +8,32 @@ Recorded forge events; merge or closure alone does not establish sound qualifica
 
 ## Entries
 
+### 2026-12-29
+
+- **Issue #2394** (closed): Use the declared Mini V4 case velocity for MIDI dispatch
+- **PR #2397**: tools: send the Mini V4 case's declared velocity, not the rig default (#2394)
+- **Issue #1088** (closed as not planned): T1 item 8 evidence gap: no ss/ff power or machine-readable per-corner Fmax in joined-d1e5068; re-attest after a voice-only top is routed
+
+### 2026-12-28
+
+- **Issue #2398** (closed): SimSerial._available drops replies on a real clock: flaky 'not acknowledged: 192 of 193 ACKs' on m5a-fast
+- **PR #2400**: SimSerial judges each read at one instant: a reply arriving between two clock reads was lost (#2398)
+- **Issue #1049** (closed): [voice-only] Measure synthesized+placed area of a voice-only top against one quarter slot
+- **PR #2396**: Voice-only quarter-slot fit: control replay passes; legacy voice fits, the 2x voice does not (#1049)
+- **Issue #2393** (closed): Remove nine unreferenced helper defs (and the one regex only they use) from model/ and tools/
+- **PR #2399**: refactor: remove nine unreferenced helper defs (and the one regex only they use) from model/ and tools/
+- **Issue #2392** (closed): Make the fold read profiler regression control independent of runner timing
+- **PR #2395**: tools: make the fold read profiler's controls count reads instead of timing them (#2392)
+- **Issue #372** (closed): M5 phrase stimulus lands later notes up to 0.56 ms early (with or without override)
+- **PR #2386**: M5 phrase stimulus: place every gate on the scorer's timing map; full M5A/M5B real-RTL receipts (#372)
+- **PR #2387**: [#306] held-note hold: bracket the gate on the device timeline; bind release comparison to a live schedule
+- **PR #2385**: Withhold the voice-only quarter-slot verdict after a failed archive replay (#1049)
+- **Issue #1416** (closed): Stop Mini V4 case renders before a failed calibration overwrites the reference
+- **PR #2382**: fix: stop Mini V4 case renders before a failed calibration overwrites the reference
+
 ### 2026-12-27
 
+- **PR #2390**: ladder_dp route re-run: klt 0.10.0 did not finish the route; bind the failed receipt and refuse the probes (Part of #1085)
 - **Issue #2383** (closed): refusal_exit_census: TooShort, Unbindable and Unverifiable are listed in REFUSAL_CLASSES with no DECISIONS entry, so they have no revert control
 - **PR #2388**: test(refusal_exit_census): give the five #2375 names a revert control
 - **Issue #1363** (closed): Remove duplicate environment_tuple builder in tools/render_miniv4_suite.py so Mini V4 manifests enforce refprofile's binary-hash and block-rate checks
