@@ -869,6 +869,12 @@ class _NoteEngine(_DawEngine):
     def __init__(self, log):
         super().__init__(log, None)
 
+    def make_plugin_processor(self, name, path):
+        return _DawProcessor(self.log)
+
+    def load_graph(self, graph):
+        self.log.append(("load_graph", graph))
+
     def get_audio(self):
         self.log.append(("get_audio",))
         _, note, velocity, _, _ = next(e for e in reversed(self.log)
@@ -879,20 +885,15 @@ class _NoteEngine(_DawEngine):
                 * np.sin(2 * np.pi * dsp.note_hz(note) * t)).reshape(1, -1)
 
 
-def real_rig_over_fake_host(monkeypatch, log) -> None:
-    """`main()` builds the REAL `_Rig` over a stand-in `dawdreamer` whose
-    engine hands it the logging processor, so the real shared adapter
-    delivers every note to a processor that records each MIDI call."""
-    class Engine(_NoteEngine):
-        def make_plugin_processor(self, name, path):
-            return _DawProcessor(self.log)
-
-        def load_graph(self, graph):
-            self.log.append(("load_graph", graph))
-
+def install_daw_engine(monkeypatch, engine) -> None:
     fake = types.ModuleType("dawdreamer")
-    fake.RenderEngine = lambda sr, block: Engine(log)
+    fake.RenderEngine = lambda sr, block: engine
     monkeypatch.setitem(sys.modules, "dawdreamer", fake)
+
+
+def real_rig_over_fake_host(monkeypatch, log) -> None:
+    """Exercise the real adapter and record each MIDI call at the processor."""
+    install_daw_engine(monkeypatch, _NoteEngine(log))
     fake_identity(monkeypatch)
 
 
@@ -902,6 +903,57 @@ M1B_ARGV = ["--render", "M1B", "--licence-established", GOOD_LICENCE]
 def midi_notes(log) -> list:
     """Every `add_midi_note` the host received, without the method name."""
     return [e[1:] for e in log if e[0] == "add_midi_note"]
+
+
+@pytest.mark.parametrize("replace_at", ["never", "load", "calibration"])
+def test_case_manifests_identify_the_executable_opened_by_the_host(
+        monkeypatch, tmp_path, capsys, replace_at):
+    bundle = declared_bundle(tmp_path, {"Mini V4": b"executable A"})
+    executable = bundle / "Contents" / "MacOS" / "Mini V4"
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"executable B")
+    monkeypatch.setattr(rv, "PATH_MINIV4", str(bundle))
+
+    class Engine(_NoteEngine):
+        def make_plugin_processor(self, name, path):
+            self.loaded = (pathlib.Path(path) / "Contents/MacOS/Mini V4").read_bytes()
+            if replace_at == "load":
+                replacement.replace(executable)
+            return super().make_plugin_processor(name, path)
+
+        def render(self, seconds):
+            if replace_at == "calibration" and len(midi_notes(self.log)) == 1:
+                replacement.replace(executable)
+            super().render(seconds)
+
+    log = []
+    engine = Engine(log)
+    install_daw_engine(monkeypatch, engine)
+    hashed = []
+    file_sha256 = refprofile.file_sha256
+
+    def count_hash(path):
+        hashed.append(path)
+        return file_sha256(path)
+
+    monkeypatch.setattr(refprofile, "file_sha256", count_hash)
+    out = tmp_path / "renders"
+    code = rv.main([*M1B_ARGV, "--render", "M1C", "--out", str(out)])
+    assert engine.loaded == b"executable A"
+    assert executable.read_bytes() == (engine.loaded if replace_at == "never" else b"executable B")
+    if replace_at == "load":
+        assert code == rv.REFUSED
+        assert "identity" in capsys.readouterr().out
+        assert midi_notes(log) == []
+        assert case_files(out) == []
+    else:
+        assert code == rv.OK, capsys.readouterr().out
+        expected_hash = hashlib.sha256(engine.loaded).hexdigest()
+        for cid in ("M1B", "M1C"):
+            record = json.loads((out / f"{cid}-miniv4-manifest.json").read_text())
+            assert record["environment"]["plugin"]["binary_sha256"] == expected_hash
+            assert (out / record["audio"]["file"]).is_file()
+    assert hashed == [executable, executable]
 
 
 def require_velocity_sent(log, rec, velocity) -> None:
