@@ -421,3 +421,40 @@ def test_a_widened_record_does_not_widen_the_rolling_verifiers_tolerance():
     run = vrp.run_cli("bar808", note=45, inject="HOLD_ACK_DRAIN")
     run["h"].bridge.hold_timing = {"hold_bound_frames": 65535}
     assert not vrp.check(run)["ok"]
+
+
+# ---- #306: the order, queue and release verdicts of the RTL replay ------------
+def _sent_and_executed():
+    on, off = ht._gate_addrs()
+    sent = [(0, 0, 5, 7), (0, 0, on, 1), (0, 0, off, 0)]
+    rows = [{"kind": k, "expect": dict(zip(("flag", "sec", "addr", "data"), w))}
+            for k, w in zip(("write", "write", "event"), sent)]
+    rows.insert(1, {"kind": "status", "expect": None})
+    wrs = [[str(100 + i), *map(str, w), "0"] for i, w in enumerate(sent)]
+    return rows, wrs
+
+
+def test_rtl_order_verdict_catches_a_reordered_or_lost_write():
+    rows, wrs = _sent_and_executed()
+    assert ht.rtl_order_verdict(rows, wrs)["verdict"] == ht.PASS
+    assert ht.rtl_order_verdict(rows, [wrs[1], wrs[0], wrs[2]])["verdict"] == ht.FAIL
+    assert ht.rtl_order_verdict(rows, wrs[:2])["verdict"] == ht.FAIL
+    assert ht.rtl_order_verdict(rows, wrs + [wrs[-1]])["verdict"] == ht.FAIL
+    assert ht.rtl_order_verdict(rows, [["x"] * 6])["verdict"] == ht.REFUSED
+
+
+def test_rtl_queue_verdict_refuses_a_missing_counter():
+    clean = {k: 0 for k in ht.QUEUE_COUNTERS}
+    assert ht.rtl_queue_verdict(clean)["verdict"] == ht.PASS
+    for k in ht.QUEUE_COUNTERS:
+        assert ht.rtl_queue_verdict({**clean, k: 1})["verdict"] == ht.FAIL, k
+        partial = {j: v for j, v in clean.items() if j != k}
+        assert ht.rtl_queue_verdict(partial)["verdict"] == ht.REFUSED, k
+
+
+def test_rtl_release_identity_reads_the_executed_gate_off():
+    _, wrs = _sent_and_executed()
+    assert ht.rtl_release_identity(wrs)["verdict"] == ht.PASS
+    wrong = wrs[:2] + [[*wrs[2][:4], "1", "0"]]
+    assert ht.rtl_release_identity(wrong)["verdict"] == ht.FAIL
+    assert ht.rtl_release_identity(wrs[:2])["verdict"] == ht.FAIL

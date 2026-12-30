@@ -540,6 +540,62 @@ def rtl_hold_verdict(write_rows: list, requested: int, bound: int) -> dict:
             "reason": f"the RTL held {hold} frames for {requested} (bound +-{bound})"}
 
 
+def _write_tuple(r) -> tuple | None:
+    """(flag, sec, addr, data) of one executed-write row, or None if unreadable."""
+    try:
+        return int(r[1]), int(r[2]), int(r[3]), int(r[4]) & 0xFFFFFFFF
+    except (ValueError, IndexError):
+        return None
+
+
+def rtl_order_verdict(plan_rows: list, write_rows: list) -> dict:
+    """The phrase/packet order (#306): the RTL executed exactly the writes the
+    host put on the wire, in the order it sent them (STATUS queries write
+    nothing). BLIND to a swap of two identical writes, which changes nothing."""
+    want = [(e["flag"], e["sec"], e["addr"], e["data"] & 0xFFFFFFFF)
+            for e in (r["expect"] for r in plan_rows if r["kind"] != "status")]
+    got = [_write_tuple(r) for r in write_rows]
+    if not want or None in got:
+        return {"verdict": REFUSED, "reason": "no sent writes, or an unreadable write row"}
+    if got != want:
+        i = next((i for i, (a, b) in enumerate(zip(want, got)) if a != b),
+                 min(len(want), len(got)))
+        return {"verdict": FAIL, "reason": f"executed order differs from send order at "
+                f"write {i} ({len(want)} sent, {len(got)} executed)"}
+    return {"verdict": PASS, "writes": len(got), "reason": "executed in send order"}
+
+
+QUEUE_COUNTERS = ("errs_seen", "ack_missing", "status_bad", "overrun", "x_bad",
+                  "writes_bad", "frame_no_pred")
+
+
+def rtl_queue_verdict(comparison: dict) -> dict:
+    """Queue and error checks on their own (#306): no ERR packet, every write
+    ACKed, STATUS frames right, no overrun, no X, nothing lost or altered.
+    A counter the bench did not report is REFUSED, never read as zero."""
+    missing = [k for k in QUEUE_COUNTERS if not isinstance(comparison.get(k), int)]
+    if missing:
+        return {"verdict": REFUSED, "reason": f"counters not reported: {missing}"}
+    counts = {k: comparison[k] for k in QUEUE_COUNTERS}
+    bad = {k: v for k, v in counts.items() if v}
+    return {"verdict": FAIL if bad else PASS, "counters": counts,
+            "err_codes": comparison.get("err_codes", {}),
+            "reason": f"nonzero: {bad}" if bad else "all zero"}
+
+
+def rtl_release_identity(write_rows: list) -> dict:
+    """The release the RTL EXECUTED, not the one the host planned: one voice
+    GATE_OFF write, flag 0 and data 0."""
+    off_addr = _gate_addrs()[1]
+    got = [_write_tuple(r) for r in write_rows]
+    if None in got:
+        return {"verdict": REFUSED, "reason": "an unreadable write row"}
+    offs = [w for w in got if w[1] == SEC_VOICE and w[2] == off_addr]
+    ok = offs == [(0, SEC_VOICE, off_addr, 0)]
+    return {"verdict": PASS if ok else FAIL, "gate_off_writes": offs,
+            "reason": f"executed GATE_OFF writes: {offs}"}
+
+
 def rtl_replay(key: str, outdir: Path, *, tail_s: float = 1.0) -> dict:
     """The build-box run. Returns the three verdicts; never raises for them."""
     import verify_uart_bridge as vub
@@ -556,19 +612,14 @@ def rtl_replay(key: str, outdir: Path, *, tail_s: float = 1.0) -> dict:
     ok, comp, detail = vub.analyze(run)
     hold = rtl_hold_verdict(vub._rows(run["files"]["wrs"]), m["requested_hold"],
                             m["host_record"]["hold_bound_frames"])
-    errs = {k: comp.get(k) for k in ("writes_bad", "frame_pred_bad", "frame_no_pred",
-                                     "overrun", "wire_mismatch") if k in comp}
-    off_rows = [r for r in json.loads(Path(f"{outdir / key}.plan.json").read_text())["rows"]
-                if r["kind"] == "event"]
-    release_identity = {"verdict": PASS if (len(off_rows) == 1 and off_rows[0]["expect"]
-                                   == {"flag": 0, "sec": 0, "addr": _gate_addrs()[1],
-                                       "data": 0}) else FAIL,
-               "gate_off_row": off_rows}
+    wrs = vub._rows(run["files"]["wrs"])
+    plan_rows = json.loads(Path(f"{outdir / key}.plan.json").read_text())["rows"]
     return {"state": "COMPLETE", "capture": cap,
             "model": {"verdict": PASS if ok else FAIL, "comparison": comp,
                       "detail": list(detail)[:10]},
-            "hold": hold, "release_identity": release_identity,
-            "queue_and_errors": errs,
+            "hold": hold, "release_identity": rtl_release_identity(wrs),
+            "queue_and_errors": rtl_queue_verdict(comp),
+            "order": rtl_order_verdict(plan_rows, wrs),
             "host_record": m["host_record"],
             "live_cmds_sha256": __import__("hashlib").sha256(
                 Path(f"{outdir / key}.cmds").read_bytes()).hexdigest(),
@@ -610,11 +661,10 @@ def main(argv=None) -> int:
                 print(f"{key}: {r['state']} -- {r['reason']}")
                 worst = max(worst, 2)
                 continue
-            print(f"{key}: model {r['model']['verdict']}, hold {r['hold']['verdict']} "
-                  f"({r['hold']['reason']}), release identity "
-                  f"{r['release_identity']['verdict']}")
-            if (r["model"]["verdict"], r["hold"]["verdict"],
-                    r["release_identity"]["verdict"]) != (PASS, PASS, PASS):
+            names = ("model", "hold", "release_identity", "queue_and_errors", "order")
+            print(f"{key}: " + ", ".join(f"{n} {r[n]['verdict']}" for n in names)
+                  + f" ({r['hold']['reason']})")
+            if any(r[n]["verdict"] != PASS for n in names):
                 worst = max(worst, 1)
         return worst
     if a.cmd == "report":
