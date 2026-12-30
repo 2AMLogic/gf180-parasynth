@@ -922,6 +922,7 @@ def _live_refs(tmp_path, *, requested=1920, tolerance=8, keys=("held-default",))
                          "hold_timing": host_record,
                          "rtl_hold": _rtl_hold(host_record),
                          "release_tolerance_frames": tolerance}
+        r["release_resolution"] = _resolution(r)
         p.write_text(json.dumps(r))
     return d
 
@@ -1014,7 +1015,14 @@ def _qual_inputs(tmp_path):
     rec["replayed_stimulus_sha256"] = sha
     rec["schedule"] = {"kind": "live", "live_cmds_sha256": sha, "hold_timing": host_record,
                        "release_tolerance_frames": 8, "rtl_hold": _rtl_hold(host_record)}
+    rec["release_resolution"] = _resolution(rec)
     return rec, host
+
+
+def _resolution(rec):
+    """A passing sweep result for the fixture (the sweep is NOT run here)."""
+    return {"caught_from_frames": 96, "largest_tested_frames": 1440,
+            "wav_sha256": rec["wav_sha256"]}
 
 
 def _rtl_hold(host_record):
@@ -1072,6 +1080,10 @@ def test_the_identity_gate_is_blind_to_genuine_hashes_on_dry_run_audio(tmp_path)
     (lambda r, h: r["schedule"].pop("rtl_hold"), "RTL hold"),
     (lambda r, h: r["schedule"]["hold_timing"].update(verdict="REFUSED"), "not WITHIN_BOUND"),
     (lambda r, h: r["schedule"].update(release_tolerance_frames=65535), "protocol"),
+    (lambda r, h: r.pop("release_resolution"), "no release-displacement sweep"),
+    (lambda r, h: r["release_resolution"].update(wav_sha256="2" * 64), "bound to this"),
+    (lambda r, h: r["release_resolution"].update(caught_from_frames=None),
+     "no tested displacement"),
     # a validly checksummed GATE_ON at the gate-off's due
     (lambda r, h: _as_gate_on(h), "opcode, payload or checksum"),
 ])
@@ -1536,3 +1548,71 @@ def test_a_live_render_never_enters_a_frozen_set(image, frozen, capsys):
     assert rc.rr.main(["--image", image, "render", "--schedule", "live",
                        "--out", str(out)]) == 2
     assert "may not overwrite" in capsys.readouterr().out + capsys.readouterr().err
+
+
+# ---- #306: the release comparison against the RENDERED live references --------
+# fpga/release/evidence/r0-reference-live/ was rendered from each held command's
+# live bytes through the R0 image's UART RTL, and the displaced captures are the
+# same RTL with the gate-off due moved (fpga/hold_rtl_batch.py). The capture is
+# DIGITAL (RTL I2S with the synthetic interface's delay, gain, clock and noise),
+# never a board. PRODUCTION path: allow_synthetic stays False.
+_ROOT = pathlib.Path(__file__).resolve().parents[1]
+_LIVE_DIR = _ROOT / "fpga" / "release" / "evidence" / "r0-reference-live"
+_DISPLACED = _ROOT / "fpga" / "reports" / "hold-rtl-306-displaced"
+_HELD_TAKE = {"held-default": "held-1", "held-m5a-saw": "tone-1",
+              "held-m5a-pulse": "pulse-1"}
+
+
+@pytest.fixture(scope="module")
+def rendered_live(tmp_path_factory):
+    """(reference dir, synthetic capture of it) with the three held references
+    replaced by the rendered live ones."""
+    base = tmp_path_factory.mktemp("live306")
+    refs = base / "refs"
+    shutil.copytree(rc.REFERENCES, refs)
+    for f in _LIVE_DIR.iterdir():
+        shutil.copyfile(f, refs / f.name)
+    return refs, rc.synth_session(base / "clean", refdir=refs)
+
+
+def test_only_a_resolving_release_is_compared(rendered_live, tmp_path):
+    """held-default's release is compared and the clean session passes. The
+    M5A presets' is NOT: no tested displacement fails there, and the record
+    names the missing observation."""
+    refs, clean = rendered_live
+    rec = rc.analyse(_held_live_session(clean, tmp_path), refdir=refs)
+    assert rec["verdict"] == rc.PASS, rec["reasons"]
+    cov = rec["coverage"]["release_compared"]
+    assert cov["held-1"] is True and cov["held-2"] is True
+    takes = {t["id"]: t["metrics"] for t in rec["takes"]}
+    for take in ("tone-1", "pulse-1"):
+        assert cov[take] is False, take
+        assert "missing observation" in takes[take]["coverage"]["excluded_why"]
+
+
+@pytest.mark.parametrize("way", ["early", "late"])
+@pytest.mark.parametrize("key", sorted(_HELD_TAKE))
+def test_a_release_displaced_in_the_rtl(rendered_live, tmp_path, key, way):
+    """NEGATIVE CONTROL: the host log is clean and claims the right hold; only
+    the audio's release is 96 frames (2 ms) out, rendered by the image's RTL.
+    held-default: CAUGHT. M5A: recorded BLIND -- and therefore never counted
+    as compared."""
+    refs, clean = rendered_live
+    d = _held_live_session(clean, tmp_path)
+    take = _HELD_TAKE[key]
+    s = json.loads((d / "session.json").read_text())
+    i = next(k for k, t in enumerate(s["takes"]) if t["id"] == take)
+    _, x = rc.read_capture(_DISPLACED / f"{key}-{way}.wav")
+    y = rc.synth_take(x[:, 0], delay=rc.CLEAN["delays"][i % len(rc.CLEAN["delays"])],
+                      gain=rc.CLEAN["gain"], ppm=rc.CLEAN["ppm"],
+                      noise_dbfs=rc.CLEAN["noise_dbfs"], hpf_hz=rc.CLEAN["hpf_hz"],
+                      rng=np.random.default_rng(99))
+    rc.write_capture_wav(d / s["takes"][i]["wav"], y)
+    rec = rc.analyse(d, refdir=refs)
+    got = {t["id"]: t for t in rec["takes"]}[take]
+    if key == "held-default":
+        assert got["metrics"]["release_compared"] is True, got["metrics"]
+        assert rec["verdict"] == rc.FAIL and got["fails"], (rec["verdict"], got["fails"])
+    else:
+        assert got["metrics"]["release_compared"] is False, got["metrics"]
+        assert not got["fails"], got["fails"]

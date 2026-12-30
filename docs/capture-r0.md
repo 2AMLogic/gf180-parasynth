@@ -420,9 +420,10 @@ on both channels), so a left/right swap is **unobservable**. The record reports
 `channel-identity: UNOBSERVABLE` rather than PASS. A missing, inverted or
 foreign channel *is* seen.
 
-**Held notes: the release is NOT compared** unless a live-schedule reference
-binds it, and none exists yet. The committed reference was rendered from the
-CLI's dry-run schedule, which holds the note for 1,920 frames (40 ms).
+**Held notes: the release is compared on `held-default` only, and only against
+the live-schedule references** (`fpga/release/evidence/r0-reference-live/`).
+The committed R0 set (`r0-reference/`, rendered from the CLI's dry-run
+schedule) is unchanged and qualifies no release.
 
 *History (legacy logs).* Before #306 the live CLI anchored the note-off to an
 *estimated* gate frame -- the ACK read from a 20 ms read loop, then a STATUS
@@ -491,19 +492,41 @@ offset:
 - the stuck-output check still runs over the whole take. It shows that the note
   **ended**. It does not show that the release timing or shape matches.
 
-A passing session therefore does not claim that any release was compared. The
-comparison itself is tested on synthetic captures (`tools/test_r0_capture.py`)
-against a reference that carries the hash of the CLI's real live bytes in both
-identity fields but still holds the dry-run render's audio. It is marked
-`synthetic`, so the production path refuses it. That is also the gate's
-defeating input, kept as a test that records it as BLIND: the identity is
-hashes in a JSON record, and nothing re-derives the audio from the bytes. Only
-a re-render closes that gap. A release moved 96 frames (2 ms) late fails
-there, and passes unnoticed against the dry-run references, which is what the
-binding buys. **NOT EVALUATED, and why:** no live-schedule reference has been rendered.
-Rendering one replays the live bytes through the UART RTL on the build box
-(`fpga/hold_timing.py rtl`). Until it exists, and until #208's physical
-acquisition, held-note release timing and shape on hardware are unverified.
+A session analysed against the committed R0 set therefore claims no release.
+
+**The live-schedule references (#306).** Each held command's live bytes were
+replayed through the R0 image's UART RTL (`fpga/hold_rtl_batch.py`, Spot batch;
+Icarus 14.0 devel from the pinned OSS CAD Suite). The record is
+`fpga/reports/hold-rtl-306.json`: it names the tree, the image commit, the
+simulator and `live_cmds_sha256`. For all three commands, model equivalence,
+hold (1,920 frames for 1,920), executed release identity, queue/error counters
+and packet order each PASS.
+
+Being live is not enough: a release counts as compared only when a displaced
+release has been shown to fail against that audio
+(`release_resolution`, written by `tools/r0_release_resolution.py`, record
+`fpga/reports/release-resolution-306.json`):
+
+| command | 2 ms (96 frames) | 30 ms (1,440 frames) | release compared |
+|---|---|---|---|
+| `held-default` | FAIL (timing) | FAIL | yes: every tested shift from 96 frames fails |
+| `held-m5a-saw` | pass, residual −40 dB | pass, residual −25 dB | **no** |
+| `held-m5a-pulse` | pass, residual −40 dB | pass, residual −25 dB | **no** |
+
+The M5A presets release slowly, so even 30 ms of displacement stays under the
+−20 dB residual limit. The limit was not tightened to force a catch: no
+physical capture exists to calibrate a tighter one. **Missing observation:** a
+release-specific timing measurement, validated on a signal with a known
+answer, that resolves a slow release's onset. Until then those takes record
+`release_compared: false`.
+
+Evidence limits. The captures are DIGITAL: RTL or integer-model I2S with a
+synthetic interface's delay, gain, clock offset and noise. A physical chain can
+only resolve less. Displacements smaller than 96 frames were not tested. The
+identity is hashes and numbers in a JSON record; nothing re-derives the audio
+from the bytes or re-runs the sweep, so a hand-edited record would pass (kept as
+a BLIND test). Until #208's physical acquisition, held-note release timing and
+shape on hardware are unverified.
 
 **What a PASS can and cannot mean.** Neither a WAV file nor a programmer log
 proves where it came from. The claim T-PHYSICAL can support is narrower: an
