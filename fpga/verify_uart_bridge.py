@@ -791,10 +791,13 @@ def analyze(run):
 
     acks = errs = boots = 0
     err_codes = Counter()
-    status_bad = 0
-    status_rows = [r for rows in planned for r in rows if r.kind == "status"]
-    status_k = 0
+    status_expected = status_seen = status_bad = 0
+    status_drops = status_errs = status_flags = 0
+    sc = run["scenario"]
+    expects_errors = sc in ("overflow", "drop-byte", "corrupt-byte")
     for s in range(len(origins)):
+        polls = [r for r in planned[s] if r.kind == "status"]
+        replies = []
         for pkt in uh.parse_device_stream(seg_bytes(s)):
             if pkt.kind == "ack":
                 acks += 1
@@ -804,30 +807,40 @@ def analyze(run):
             elif pkt.kind == "boot":
                 boots += 1
             elif pkt.kind == "status":
-                # the device frame must match the contract's clock, ±0
-                # replies pair with the polls IN ORDER (a replayed host
-                # capture polls many times); a lone poll pairs with itself
-                acc = status_rows[min(status_k, len(status_rows) - 1)] \
-                    if status_rows else None
-                status_k += 1
-                if acc is not None:
-                    # the STATUS reply carries the device's frame REGISTER,
-                    # which reads audio_frame+1 during the frame; 16 bits
-                    want = ((acc.accept_frame - origins[s]) + 1)
-                    d = (pkt.frame - want) & 0xFFFF
-                    if min(d, 0x10000 - d) > 1:
-                        status_bad += 1
-                        detail.append(f"STATUS frame {pkt.frame}, contract {want}")
+                replies.append(pkt)
+                status_drops = max(status_drops, pkt.drops)
+                status_errs = max(status_errs, pkt.errs)
+                status_flags |= pkt.flags
+                if not expects_errors and (pkt.drops or pkt.errs or pkt.flags):
+                    status_bad += 1
+                    detail.append(pkt.describe())
+        status_expected += len(polls)
+        status_seen += len(replies)
+        if len(polls) != len(replies):
+            status_bad += abs(len(polls) - len(replies))
+            detail.append(f"segment {s}: {len(replies)} STATUS replies for {len(polls)} polls")
+        # Pair in wire order, separately for each reset segment. The register
+        # reads audio_frame+1, wrapping at 16 bits, with one frame of phase slack.
+        for poll, reply in zip(polls, replies):
+            want = (poll.accept_frame - origins[s] + 1) & 0xFFFF
+            distance = (reply.frame - want + 1) & 0xFFFF
+            if distance > 2:
+                status_bad += 1
+                detail.append(f"STATUS frame {reply.frame}, contract {want}")
     comp["acks_seen"] = acks
     comp["errs_seen"] = errs
     comp["err_codes"] = dict(err_codes)
     comp["boots_seen"] = boots
     comp["ack_missing"] = max(0, len(expected) + len(killed) - acks)
     comp["status_bad"] = status_bad
+    comp["status_expected"] = status_expected
+    comp["status_seen"] = status_seen
+    comp["status_drops_max"] = status_drops
+    comp["status_errs_max"] = status_errs
+    comp["status_flags_or"] = status_flags
 
     # scenario-specific expectations ----------------------------------------
     ok_specific = True
-    sc = run["scenario"]
     if sc == "overflow":
         want_drops = 6
         if err_codes[uh.ERR_EVQ_FULL] != want_drops:
@@ -860,7 +873,7 @@ def analyze(run):
         if not gate_offs:
             ok_specific = False
             detail.append("scenario bug: no gate-off in the expected list")
-    if errs and sc not in ("overflow", "drop-byte", "corrupt-byte"):
+    if errs and not expects_errors:
         ok_specific = False
         detail.append(f"unexpected device errors: {dict(err_codes)}")
 

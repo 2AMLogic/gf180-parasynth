@@ -444,12 +444,16 @@ def test_rtl_order_verdict_catches_a_reordered_or_lost_write():
 
 
 def test_rtl_queue_verdict_refuses_a_missing_counter():
-    clean = {k: 0 for k in ht.QUEUE_COUNTERS}
+    clean = dict.fromkeys(ht.QUEUE_COUNTERS + ht.STATUS_COUNTS, 0)
+    clean.update(status_expected=2, status_seen=2)
     assert ht.rtl_queue_verdict(clean)["verdict"] == ht.PASS
     for k in ht.QUEUE_COUNTERS:
         assert ht.rtl_queue_verdict({**clean, k: 1})["verdict"] == ht.FAIL, k
         partial = {j: v for j, v in clean.items() if j != k}
         assert ht.rtl_queue_verdict(partial)["verdict"] == ht.REFUSED, k
+    assert ht.rtl_queue_verdict({**clean, "status_expected": 0,
+                                 "status_seen": 0})["verdict"] == ht.REFUSED
+    assert ht.rtl_queue_verdict({**clean, "status_seen": 0})["verdict"] == ht.FAIL
 
 
 def test_rtl_release_identity_reads_the_executed_gate_off():
@@ -458,3 +462,58 @@ def test_rtl_release_identity_reads_the_executed_gate_off():
     wrong = wrs[:2] + [[*wrs[2][:4], "1", "0"]]
     assert ht.rtl_release_identity(wrong)["verdict"] == ht.FAIL
     assert ht.rtl_release_identity(wrs[:2])["verdict"] == ht.FAIL
+
+
+@pytest.mark.parametrize("defect", ["missing", "extra", "reordered", "drops",
+                                    "errors", "flags", "overflow"])
+def test_held_queue_checks_uart_tx_and_link_budget(tmp_path, defect):
+    """Use serialized TX replies and the real replay verdict, as on the bench."""
+    import verify_uart_bridge as vub
+
+    items = [("write", 0, 0, 5, 0), ("status",), ("wait", 50), ("status",)]
+    rows = uh.plan(items, start_frame=14)
+    (write,) = [r for r in rows if r.kind == "write"]
+    statuses = [
+        [uh.RSP_STATUS, frame >> 8, frame & 255, 0, 0, 0, 0, 0]
+        for frame in (r.accept_frame + 1 for r in rows if r.kind == "status")
+    ]
+    run = {"planned": [rows], "reset_frames": [], "bodies": [items],
+           "scenario": "replay", "inject": None, "model_tail": 2}
+    run["files"] = {n: tmp_path / n for n in ("wrs", "txd", "i2s", "samp")}
+    run["files"]["wrs"].write_text(f"{write.apply_frame} 0 0 5 0 0\n")
+    run["files"]["i2s"].write_text("".join(
+        f"{n} 0 0 32 32\n" for n in range(write.apply_frame + 2)))
+    run["files"]["samp"].write_text("")
+
+    def report(overflow, tx_bytes):
+        return ["SEG 0 origin_tcc 0 periods 0 strobes 0",
+                "writes drained 1, spi+uart slot collisions 0",
+                "sample strobed in 20 frames, MISSING in 0, worst strobe cycle 8 of 256",
+                f"busy at a tick: 0; core overrun 0; link overflow {overflow}",
+                f"TX bytes captured {tx_bytes}"]
+
+    def compare(packets, overflow=0):
+        stream = [uh.RSP_ACK, 0, *(byte for packet in packets for byte in packet)]
+        run["report"] = report(overflow, len(stream))
+        run["files"]["txd"].write_text("".join(
+            f"{100 + n} {byte}\n" for n, byte in enumerate(stream)))
+        ok, comp, _ = vub.analyze(run)
+        return ok, ht.rtl_queue_verdict(comp)
+
+    clean, queue = compare(statuses)
+    assert clean and queue["verdict"] == ht.PASS, queue
+
+    if defect == "missing":
+        statuses.pop()
+    elif defect == "extra":
+        statuses.append(statuses[-1][:])
+    elif defect == "reordered":
+        statuses.reverse()
+    elif defect in ("drops", "errors", "flags"):
+        statuses[0][{"drops": 5, "errors": 6, "flags": 7}[defect]] = 1
+
+    ok, queue = compare(statuses, overflow=int(defect == "overflow"))
+    assert not ok
+    assert queue["verdict"] == ht.FAIL, queue
+    counter = "overflow" if defect == "overflow" else "status_bad"
+    assert queue["counters"][counter] > 0, queue

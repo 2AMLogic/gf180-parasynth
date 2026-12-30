@@ -38,6 +38,7 @@ for _p in ("fpga", "model", "rtl-sketch", "audition", "tools", "fpga/release"):
 import hold_timing as ht                    # noqa: E402
 import r0_capture as rc                     # noqa: E402
 import r0_reference as rr                   # noqa: E402
+import refusal                              # noqa: E402
 import synth_top_model as stm               # noqa: E402
 import verify_uart_bridge as vub            # noqa: E402
 
@@ -47,7 +48,7 @@ TAKES = {"held-default": "held-1", "held-m5a-saw": "tone-1", "held-m5a-pulse": "
 STEPS = (96, 240, 480, 960, 1440)   # an early shift of the whole hold is no note
 
 
-class Refused(Exception):
+class Refused(refusal.Refused):
     pass
 
 
@@ -166,7 +167,7 @@ def main(argv=None) -> int:
     try:
         with tempfile.TemporaryDirectory() as td:
             res = sweep(pathlib.Path(td))
-    except Refused as exc:
+    except refusal.Refused as exc:
         print(f"REFUSED: {exc}")
         return 2
     # bind each result to the audio it was measured on, in the reference record

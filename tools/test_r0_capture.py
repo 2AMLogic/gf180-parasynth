@@ -1550,6 +1550,25 @@ def test_a_live_render_never_enters_a_frozen_set(image, frozen, capsys):
     assert "may not overwrite" in capsys.readouterr().out + capsys.readouterr().err
 
 
+def test_live_render_refuses_the_simulators_wrong_stimulus(tmp_path, monkeypatch):
+    import verify_uart_bridge as vub
+
+    def replay(_prefix, outdir, **_):
+        outdir.mkdir(parents=True)
+        (outdir / "run_identity.json").write_text(json.dumps(
+            {"identity": {"stimulus": "f" * 64}}))
+        return {}
+
+    monkeypatch.setattr(vub, "simulate_replay", replay)
+    monkeypatch.setattr(rc.rr, "identity_problems", lambda *_: [])
+    manifest = rc.rr.load_manifest()
+    with pytest.raises(rc.rr.Refused, match="consumed a different stimulus"):
+        rc.rr.render_one("held-default", manifest["commands"]["held-default"],
+                         manifest, tmp_path, 0.1, schedule="live")
+    assert not (tmp_path / "held-default.json").exists()
+    assert not (tmp_path / "held-default.wav").exists()
+
+
 # ---- #306: the release comparison against the RENDERED live references --------
 # fpga/release/evidence/r0-reference-live/ was rendered from each held command's
 # live bytes through the R0 image's UART RTL, and the displaced captures are the
@@ -1580,7 +1599,10 @@ def test_only_a_resolving_release_is_compared(rendered_live, tmp_path):
     M5A presets' is NOT: no tested displacement fails there, and the record
     names the missing observation."""
     refs, clean = rendered_live
-    rec = rc.analyse(_held_live_session(clean, tmp_path), refdir=refs)
+    bundle = _held_live_session(clean, tmp_path)
+    assert rc.main(["analyse", "--image", "r0", "--bundle", str(bundle),
+                    "--references", str(refs)]) == 0
+    rec = json.loads((bundle / "analysis.json").read_text())
     assert rec["verdict"] == rc.PASS, rec["reasons"]
     cov = rec["coverage"]["release_compared"]
     assert cov["held-1"] is True and cov["held-2"] is True
@@ -1616,3 +1638,16 @@ def test_a_release_displaced_in_the_rtl(rendered_live, tmp_path, key, way):
     else:
         assert got["metrics"]["release_compared"] is False, got["metrics"]
         assert not got["fails"], got["fails"]
+
+
+def test_release_resolution_cli_handles_a_reference_refusal(tmp_path, monkeypatch, capsys):
+    import r0_release_resolution as resolution
+
+    def refuse_reference(_):
+        raise rc.rr.Refused("displaced reference is unreadable")
+
+    monkeypatch.setattr(resolution, "sweep", refuse_reference)
+    out = tmp_path / "resolution.json"
+    assert resolution.main(["--out", str(out)]) == 2
+    assert "REFUSED: displaced reference is unreadable" in capsys.readouterr().out
+    assert not out.exists()

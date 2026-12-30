@@ -425,6 +425,18 @@ the live-schedule references** (`fpga/release/evidence/r0-reference-live/`).
 The committed R0 set (`r0-reference/`, rendered from the CLI's dry-run
 schedule) is unchanged and qualifies no release.
 
+To opt in for an R0 capture, make a temporary copy of the complete frozen set
+and overlay the three live held-command references. This keeps the phrase,
+drum and silence references available to the session analyser. Run from the
+repository root with the capture bundle path in place of `captures/r0`.
+
+```sh
+refs="$(mktemp -d)"
+cp -R fpga/release/evidence/r0-reference/. "$refs/"
+cp -R fpga/release/evidence/r0-reference-live/. "$refs/"
+python tools/r0_capture.py analyse --image r0 --bundle captures/r0 --references "$refs"
+```
+
 *History (legacy logs).* Before #306 the live CLI anchored the note-off to an
 *estimated* gate frame -- the ACK read from a 20 ms read loop, then a STATUS
 minus its round trip -- and added 500 frames of planning slack to it. Driven
@@ -498,9 +510,13 @@ A session analysed against the committed R0 set therefore claims no release.
 replayed through the R0 image's UART RTL (`fpga/hold_rtl_batch.py`, Spot batch;
 Icarus 14.0 devel from the pinned OSS CAD Suite). The record is
 `fpga/reports/hold-rtl-306.json`: it names the tree, the image commit, the
-simulator and `live_cmds_sha256`. For all three commands, model equivalence,
-hold (1,920 frames for 1,920), executed release identity, queue/error counters
-and packet order each PASS.
+simulator and `live_cmds_sha256`. The historical replay measured model
+equivalence, hold (1,920 frames for 1,920), executed release identity and
+packet order on all three commands. The stricter queue and stimulus checks
+have **NO VERDICT** for that run. The original batch driver put the hold
+replay's TX trace and simulator identity outside its documented shard output.
+The refreshed batch needs those files for all three commands. The current
+driver retains them under `rtl/replay/` in each shard.
 
 Being live is not enough: a release counts as compared only when a displaced
 release has been shown to fail against that audio

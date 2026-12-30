@@ -2,7 +2,7 @@
  "what": "#306: the three held commands through the R0 image's UART RTL",
  "keys": {
   "held-default": {
-   "state": "COMPLETE",
+   "state": "NO VERDICT",
    "tree": "d15dc190ff0f9d35360ed5298a17f3f966e14c3b",
    "image_source_commit": "d089c678e661d8ba7cf54841036fea89d864aaf9",
    "taken_from_image_commit": {
@@ -23,7 +23,7 @@
     }
    },
    "live_cmds_sha256": "8b4e4b1d31b4dc2a752831a832d300a745d532f106401eef48e590ed70fa2164",
-   "reference_render_replayed_the_same_bytes": true,
+   "reference_render_replayed_the_same_bytes": null,
    "model": {
     "verdict": "PASS",
     "comparison": {
@@ -79,8 +79,9 @@
     "reason": "executed GATE_OFF writes: [(0, 0, 33, 0)]"
    },
    "queue_and_errors": {
-    "verdict": "PASS",
-    "counters": {
+    "verdict": "REFUSED",
+    "reason": "UART TX trace unavailable for STATUS reply coverage, counters and flags",
+    "historical_counters": {
      "errs_seen": 0,
      "ack_missing": 0,
      "status_bad": 0,
@@ -88,9 +89,7 @@
      "x_bad": 0,
      "writes_bad": 0,
      "frame_no_pred": 0
-    },
-    "err_codes": {},
-    "reason": "all zero"
+    }
    },
    "order": {
     "verdict": "PASS",
@@ -161,10 +160,11 @@
     "render": 0,
     "late": 0,
     "early": 0
-   }
+   },
+   "stimulus_binding_reason": "hold replay simulator stimulus identity unavailable"
   },
   "held-m5a-saw": {
-   "state": "COMPLETE",
+   "state": "NO VERDICT",
    "tree": "d15dc190ff0f9d35360ed5298a17f3f966e14c3b",
    "image_source_commit": "d089c678e661d8ba7cf54841036fea89d864aaf9",
    "taken_from_image_commit": {
@@ -185,7 +185,7 @@
     }
    },
    "live_cmds_sha256": "9f6be4de61b05bbe432f972230cd77e85153116a157f481c6ca1d449a167fd94",
-   "reference_render_replayed_the_same_bytes": true,
+   "reference_render_replayed_the_same_bytes": null,
    "model": {
     "verdict": "PASS",
     "comparison": {
@@ -241,8 +241,9 @@
     "reason": "executed GATE_OFF writes: [(0, 0, 33, 0)]"
    },
    "queue_and_errors": {
-    "verdict": "PASS",
-    "counters": {
+    "verdict": "REFUSED",
+    "reason": "UART TX trace unavailable for STATUS reply coverage, counters and flags",
+    "historical_counters": {
      "errs_seen": 0,
      "ack_missing": 0,
      "status_bad": 0,
@@ -250,9 +251,7 @@
      "x_bad": 0,
      "writes_bad": 0,
      "frame_no_pred": 0
-    },
-    "err_codes": {},
-    "reason": "all zero"
+    }
    },
    "order": {
     "verdict": "PASS",
@@ -323,10 +322,11 @@
     "render": 0,
     "late": 0,
     "early": 0
-   }
+   },
+   "stimulus_binding_reason": "hold replay simulator stimulus identity unavailable"
   },
   "held-m5a-pulse": {
-   "state": "COMPLETE",
+   "state": "NO VERDICT",
    "tree": "d15dc190ff0f9d35360ed5298a17f3f966e14c3b",
    "image_source_commit": "d089c678e661d8ba7cf54841036fea89d864aaf9",
    "taken_from_image_commit": {
@@ -347,7 +347,7 @@
     }
    },
    "live_cmds_sha256": "e88e5ff660f1c9a5a0dcd0f21e0e4258304b1505e22d4bc339f233410c15c46b",
-   "reference_render_replayed_the_same_bytes": true,
+   "reference_render_replayed_the_same_bytes": null,
    "model": {
     "verdict": "PASS",
     "comparison": {
@@ -403,8 +403,9 @@
     "reason": "executed GATE_OFF writes: [(0, 0, 33, 0)]"
    },
    "queue_and_errors": {
-    "verdict": "PASS",
-    "counters": {
+    "verdict": "REFUSED",
+    "reason": "UART TX trace unavailable for STATUS reply coverage, counters and flags",
+    "historical_counters": {
      "errs_seen": 0,
      "ack_missing": 0,
      "status_bad": 0,
@@ -412,9 +413,7 @@
      "x_bad": 0,
      "writes_bad": 0,
      "frame_no_pred": 0
-    },
-    "err_codes": {},
-    "reason": "all zero"
+    }
    },
    "order": {
     "verdict": "PASS",
@@ -485,7 +484,9 @@
     "render": 0,
     "late": 0,
     "early": 0
-   }
+   },
+   "stimulus_binding_reason": "hold replay simulator stimulus identity unavailable"
   }
- }
+ },
+ "coverage_note": "Historical Spot replay. The original batch driver wrote the hold replay's UART TX trace and simulator run identity outside its documented shard output. The aggregate and wire-level queue verdicts require a refresh with the current driver."
 }

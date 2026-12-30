@@ -42,6 +42,7 @@ RECORD = ROOT / "fpga" / "reports" / "hold-rtl-306.json"
 LIVE_REFS = ROOT / "fpga" / "release" / "evidence" / "r0-reference-live"
 DISPLACED = ROOT / "fpga" / "reports" / "hold-rtl-306-displaced"
 VERDICTS = ("model", "hold", "release_identity", "queue_and_errors", "order")
+JOBS = ("rtl", "render", "early", "late")
 
 
 def sha256(path) -> str:
@@ -185,54 +186,118 @@ def run(key: str, out: Path, *, toolchain: bool = True) -> int:
     return 1 if any(status.values()) else 0
 
 
+def read_json(path: Path) -> dict:
+    rec = json.loads(path.read_text())
+    if not isinstance(rec, dict):
+        raise ValueError(f"{path}: expected a JSON object")
+    return rec
+
+
+def shard_record(d: Path, key: str, entry: dict) -> dict[Path, bytes]:
+    """Read one shard's diagnostics before deciding whether it can publish."""
+    jobs = read_json(d / "jobs.json")
+    codes = jobs["exit"]
+    entry["jobs"] = codes
+    entry.update({n: jobs["source"][n] for n in
+                  ("tree", "image_source_commit", "taken_from_image_commit")})
+    if (jobs["key"] != key or set(codes) != set(JOBS)
+            or any(type(code) is not int for code in codes.values())):
+        raise ValueError("shard key or job list differs from the requested replay")
+
+    rtl_dir = d / "rtl"
+    rtl = read_json(rtl_dir / f"{key}.hold-rtl.json")
+    entry.update({n: rtl[n] for n in (*VERDICTS, "host_record") if n in rtl})
+    if rtl["state"] != "COMPLETE":
+        raise ValueError(f"RTL replay incomplete: {rtl.get('reason', rtl['state'])}")
+    rtl_id = read_json(rtl_dir / "replay" / key / "run_identity.json")["identity"]
+    captured = sha256(rtl_dir / f"{key}.cmds")
+    entry["live_cmds_sha256"] = captured
+    entry["simulator"] = rtl_id["simulator"]
+    entry["rtl_stimulus_sha256"] = rtl_id["stimulus"]
+    if rtl_id["stimulus"] != captured or rtl["live_cmds_sha256"] != captured:
+        entry["reference_render_replayed_the_same_bytes"] = False
+        raise ValueError("RTL stimulus digest differs from the captured host bytes")
+    rtl_verdicts = {rtl[n]["verdict"] for n in VERDICTS}
+    if codes["rtl"] == 1 and "FAIL" in rtl_verdicts:
+        entry["state"] = "FAIL"
+
+    live = d / "live"
+    ref = read_json(live / f"{key}.json")
+    render = live / "work" / key
+    rid = read_json(render / "replay" / "run_identity.json")["identity"]
+    entry["render_stimulus_sha256"] = rid["stimulus"]
+    same = (captured == rid["stimulus"] == sha256(render / "live.cmds")
+            == ref["schedule"]["live_cmds_sha256"] == ref["replayed_stimulus_sha256"])
+    entry["reference_render_replayed_the_same_bytes"] = same
+    if not same:
+        raise ValueError("reference render stimulus digest differs from the captured host bytes")
+    entry["reference_render"] = {n: ref[n] for n in ("verdict", "replay") if n in ref}
+    if "rtl_hold" in ref["schedule"]:
+        entry["reference_render"]["hold"] = ref["schedule"]["rtl_hold"]
+    if codes["render"] == 1 and ref["verdict"] == "FAIL":
+        entry["state"] = "FAIL"
+
+    displaced = {}
+    entry["displaced"] = displaced
+    for direction in ("early", "late"):
+        control = read_json(d / direction / "displaced.json")
+        displaced[direction] = control
+        if codes[direction] == 1:
+            entry["state"] = "FAIL"
+
+    if entry["state"] == "FAIL":
+        entry["reason"] = "a completed replay or displacement control failed"
+        return {}
+    if any(codes.values()) or rtl_verdicts != {"PASS"} or ref["verdict"] != "PASS":
+        raise ValueError("a job did not establish its required verdict")
+
+    files = {LIVE_REFS / f"{key}{suffix}": (live / f"{key}{suffix}").read_bytes()
+             for suffix in (".json", ".plan.json", ".wav")}
+    if hashlib.sha256(files[LIVE_REFS / f"{key}.wav"]).hexdigest() != ref["wav_sha256"]:
+        raise ValueError("reference WAV differs from the render record")
+    for direction in ("early", "late"):
+        wav = (d / direction / "displaced.wav").read_bytes()
+        if hashlib.sha256(wav).hexdigest() != displaced[direction]["wav_sha256"]:
+            raise ValueError(f"{direction} displacement WAV differs from its replay record")
+        files[DISPLACED / f"{key}-{direction}.wav"] = wav
+    entry["state"] = "PASS"
+    return files
+
+
 def assemble(results: Path) -> int:
-    """<results>/sNN/files/hold-rtl-out/<key> -> the committed record, the live
-    reference set and the displaced-release captures."""
+    """Read and verify every shard before installing any of the references."""
     record = {"what": "#306: the three held commands through the R0 image's UART RTL",
               "keys": {}}
-    worst = 0
-    LIVE_REFS.mkdir(parents=True, exist_ok=True)
-    DISPLACED.mkdir(parents=True, exist_ok=True)
+    payload = {}
     for key in KEYS:
+        entry = {"state": "NO VERDICT", "reference_render_replayed_the_same_bytes": None}
+        record["keys"][key] = entry
         found = sorted(results.glob(f"*/files/hold-rtl-out/{key}"))
-        if len(found) != 1 or not (found[0] / "jobs.json").is_file():
-            record["keys"][key] = {"state": "NO VERDICT", "reason": "the job did not complete"}
-            worst = 3
+        if len(found) != 1:
+            entry["reason"] = f"expected one shard for {key}, found {len(found)}"
             continue
-        d = found[0]
-        jobs = json.loads((d / "jobs.json").read_text())
-        if any(jobs["exit"].values()):
-            record["keys"][key] = {"state": "NO VERDICT", "jobs": jobs}
-            worst = 3
-            continue
-        rtl = json.loads((d / "rtl" / f"{key}.hold-rtl.json").read_text())
-        ref = json.loads((d / "live" / f"{key}.json").read_text())
-        rid = json.loads((d / "live" / "work" / key / "replay"
-                          / "run_identity.json").read_text())
-        same = rtl["live_cmds_sha256"] == ref["schedule"]["live_cmds_sha256"]
-        if not same or any(rtl[n]["verdict"] != "PASS" for n in VERDICTS) \
-                or ref["verdict"] != "PASS":
-            worst = max(worst, 1)
-        record["keys"][key] = {
-            "state": rtl["state"], "tree": jobs["source"]["tree"],
-            "image_source_commit": jobs["source"]["image_source_commit"],
-            "taken_from_image_commit": jobs["source"]["taken_from_image_commit"],
-            "simulator": rid["identity"]["simulator"],
-            "live_cmds_sha256": rtl["live_cmds_sha256"],
-            "reference_render_replayed_the_same_bytes": same,
-            **{n: rtl[n] for n in VERDICTS},
-            "host_record": rtl["host_record"],
-            "displaced": {w: json.loads((d / w / "displaced.json").read_text())
-                          for w in ("early", "late")},
-            "jobs": jobs["exit"]}
-        for suffix in (".json", ".plan.json", ".wav"):
-            shutil.copyfile(d / "live" / f"{key}{suffix}", LIVE_REFS / f"{key}{suffix}")
-        for w in ("early", "late"):
-            shutil.copyfile(d / w / "displaced.wav", DISPLACED / f"{key}-{w}.wav")
+        try:
+            payload.update(shard_record(found[0], key, entry))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            gap = f"incomplete or inconsistent shard: {exc}"
+            if entry["state"] == "FAIL":
+                entry["reason"] = f"a completed replay failed; {gap}"
+            else:
+                entry["reason"] = gap
+
+    states = {entry["state"] for entry in record["keys"].values()}
+    if states == {"PASS"}:
+        LIVE_REFS.mkdir(parents=True, exist_ok=True)
+        DISPLACED.mkdir(parents=True, exist_ok=True)
+        for path, data in payload.items():
+            path.write_bytes(data)
+
     RECORD.write_text(json.dumps(record, indent=1) + "\n")
-    for key, k in record["keys"].items():
-        print(key, {n: k[n]["verdict"] for n in VERDICTS} if "model" in k else k["state"])
-    return worst
+    for key, entry in record["keys"].items():
+        verdicts = {n: entry[n].get("verdict") for n in VERDICTS
+                    if isinstance(entry.get(n), dict)}
+        print(key, entry["state"], verdicts, entry.get("reason", ""))
+    return 1 if "FAIL" in states else 3 if "NO VERDICT" in states else 0
 
 
 def main(argv=None) -> int:
