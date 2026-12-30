@@ -58,6 +58,7 @@ for _p in ("fpga", "model", "audition", "tools", "fpga/release"):
 
 import uart_host as uh                            # noqa: E402
 import verify_rolling_playback as vrp             # noqa: E402
+import verify_uart_bridge as vub                   # noqa: E402
 
 PASS, FAIL, REFUSED, NO_VERDICT = "PASS", "FAIL", "REFUSED", "NO VERDICT"
 SEC_VOICE = 0
@@ -447,16 +448,17 @@ def _row(m: dict) -> str:
 # `rtl` replays the host's ACTUAL bytes -- the SimSerial transmit log, the
 # bracket's STATUS queries included, at the frames the host wrote them --
 # through fpga/verify_uart_bridge.py's wrapper bench (UART pins in, I2S out),
-# and reports three verdicts SEPARATELY:
+# and reports the properties separately:
 #   model    the bench's own comparison: every write executed on its predicted
 #            frame (events exactly at their due), the I2S wire bit-exact with
-#            the integer model driven by the same schedule, no X, no overrun;
+#            the integer model driven by the same schedule, no X;
 #   hold     the RTL's own write log, by register identity: the one voice
 #            GATE_ON to the one voice GATE_OFF, against the request and the
 #            host's per-run bound -- the bracket's derivation tested against
 #            the real receiver, not against the Python sim it was written with;
-#   release  the gate-off's identity (section, address, data) and that nothing
-#            the queue reported went wrong (drops, late, resync).
+#   release  the executed gate-off's identity (section, address, data);
+#   queue    the ACK and STATUS streams and the bench's frame budget;
+#   order    the executed writes match send order.
 # A heavy run (the whole wrapper, ~15 min for a held note plus 1 s of tail).
 # It runs on the build box, never on a dispatch worker.
 
@@ -565,16 +567,17 @@ def rtl_order_verdict(plan_rows: list, write_rows: list) -> dict:
     return {"verdict": PASS, "writes": len(got), "reason": "executed in send order"}
 
 
-QUEUE_COUNTERS = ("errs_seen", "ack_missing", "status_bad", "overrun", "overflow", "x_bad",
-                  "writes_bad", "frame_no_pred", "status_drops_max",
-                  "status_errs_max", "status_flags_or")
+QUEUE_COUNTERS = (
+    "errs_seen", "ack_missing", "ack_bad", "status_bad", "x_bad", "writes_bad",
+    "frame_no_pred", "status_drops_max", "status_errs_max", "status_flags_or",
+) + vub.FRAME_BUDGET_COUNTERS
 STATUS_COUNTS = ("status_expected", "status_seen")
 
 
 def rtl_queue_verdict(comparison: dict) -> dict:
     """Queue and error checks on their own (#306): no ERR packet, every write
-    ACKed, every STATUS poll answered in order with clean counters and flags,
-    no overrun or overflow, no X, nothing lost or altered.
+    ACKed in sequence, every STATUS poll answered in order with clean counters
+    and flags, clean frame budget, no X, nothing lost or altered.
     A counter the bench did not report is REFUSED, never read as zero."""
     missing = [k for k in QUEUE_COUNTERS + STATUS_COUNTS
                if type(comparison.get(k)) is not int]
@@ -607,7 +610,6 @@ def rtl_release_identity(write_rows: list) -> dict:
 def rtl_replay(key: str, outdir: Path, *, tail_s: float = 1.0) -> dict:
     """The build-box run, with replay provenance and the property verdicts."""
     import r0_reference as rr
-    import verify_uart_bridge as vub
     m = measure(HELD_COMMANDS[key])
     v, why = hold_verdict(m)
     if v != PASS:
@@ -624,12 +626,10 @@ def rtl_replay(key: str, outdir: Path, *, tail_s: float = 1.0) -> dict:
         probs.append("the RTL replay consumed a different stimulus from the host capture")
     if probs:
         return {"state": REFUSED, "reason": "; ".join(probs), "capture": cap}
-    ok, comp, detail = vub.analyze(run)
+    _, comp, detail = vub.analyze(run)
     wrs = vub._rows(run["files"]["wrs"])
     plan_rows = json.loads(Path(f"{outdir / key}.plan.json").read_text())["rows"]
-    model = (REFUSED if any(comp.get(k) for k in
-                           ("i2s_incomplete", "report_missing", "segment_mismatch"))
-             else PASS if ok else FAIL)
+    model = {None: REFUSED, True: PASS, False: FAIL}[vub.model_equivalence(comp)]
     return {"state": "COMPLETE", "capture": cap,
             "model": {"verdict": model, "comparison": comp,
                       "detail": list(detail)[:10]},

@@ -695,6 +695,21 @@ def _int_or_none(v):
         return None
 
 
+MODEL_COUNTERS = ("writes_bad", "frame_pred_bad", "frame_no_pred", "x_bad",
+                  "wire_mismatch", "swap", "width", "core_bad")
+FRAME_BUDGET_COUNTERS = ("collisions", "busy_at_tick", "overrun", "overflow",
+                         "frames_no_sample", "strobe_outside_budget")
+
+
+def model_equivalence(comp: dict) -> bool | None:
+    """The executed writes and decoded audio agree with the model, or lack coverage."""
+    required = comp.get("periods_required", 0)
+    if (comp.get("i2s_incomplete") is not False or required <= 0
+            or comp.get("periods") != required):
+        return None
+    return not any(comp[k] for k in MODEL_COUNTERS)
+
+
 def analyze(run):
     """Check a run against the contract. Returns (ok, comparison, detail)."""
     planned, reset_frames = run["planned"], run["reset_frames"]
@@ -789,18 +804,22 @@ def analyze(run):
         hi = origins[seg + 1] if seg + 1 < len(origins) else 1 << 30
         return bytes(int(b[1]) for b in tx if lo <= int(b[0]) < hi)
 
-    acks = errs = boots = 0
+    acks = errs = boots = ack_bad = ack_missing = 0
     err_codes = Counter()
     status_expected = status_seen = status_bad = 0
     status_drops = status_errs = status_flags = 0
     sc = run["scenario"]
     expects_errors = sc in ("overflow", "drop-byte", "corrupt-byte")
-    for s in range(len(origins)):
-        polls = [r for r in planned[s] if r.kind == "status"]
-        replies = []
+    # Accepted writes/events include events that a later reset cancels. The
+    # intentionally dropped overflow events never increment the device sequence.
+    accepted = {e[6] for e in expected + killed}
+    offset = 0
+    for s, rows in enumerate(planned):
+        polls = [r for r in rows if r.kind == "status"]
+        replies, ack_seq = [], []
         for pkt in uh.parse_device_stream(seg_bytes(s)):
             if pkt.kind == "ack":
-                acks += 1
+                ack_seq.append(pkt.seq)
             elif pkt.kind == "err":
                 errs += 1
                 err_codes[pkt.code] += 1
@@ -814,6 +833,20 @@ def analyze(run):
                 if not expects_errors and (pkt.drops or pkt.errs or pkt.flags):
                     status_bad += 1
                     detail.append(pkt.describe())
+        n_accepted = sum(i in accepted for i in range(offset, offset + len(rows)))
+        offset += len(rows)
+        # The RTL resets seq to zero and ACKs each accepted write/event with
+        # the incremented 8-bit sequence. STATUS leaves it alone.
+        want_seq = [i & 0xFF for i in range(1, n_accepted + 1)]
+        acks += len(ack_seq)
+        ack_missing += max(0, n_accepted - len(ack_seq))
+        if ack_seq != want_seq:
+            ack_bad += abs(n_accepted - len(ack_seq)) + sum(
+                got != want for got, want in zip(ack_seq, want_seq))
+            at = next((i for i, (got, want) in enumerate(zip(ack_seq, want_seq))
+                       if got != want), min(len(ack_seq), n_accepted))
+            detail.append(f"segment {s}: ACK sequence differs at reply {at + 1} "
+                          f"({len(ack_seq)} replies for {n_accepted} accepted packets)")
         status_expected += len(polls)
         status_seen += len(replies)
         if len(polls) != len(replies):
@@ -831,7 +864,8 @@ def analyze(run):
     comp["errs_seen"] = errs
     comp["err_codes"] = dict(err_codes)
     comp["boots_seen"] = boots
-    comp["ack_missing"] = max(0, len(expected) + len(killed) - acks)
+    comp["ack_missing"] = ack_missing
+    comp["ack_bad"] = ack_bad
     comp["status_bad"] = status_bad
     comp["status_expected"] = status_expected
     comp["status_seen"] = status_seen
@@ -966,6 +1000,7 @@ def analyze(run):
     comp["overflow"] = int(mb.group(3))
     comp["frames_no_sample"] = int(ms.group(2))
     comp["worst_strobe_cycle"] = int(ms.group(3))
+    comp["strobe_outside_budget"] = int(not 0 < comp["worst_strobe_cycle"] < uh.CYC_PER_FRAME)
 
     # envelope floor: after the release the model must actually reach it
     if sc == "held":
@@ -982,16 +1017,9 @@ def analyze(run):
             detail.append(f"release tail peak {tail_peak} LSB: the envelope "
                           f"did not decay to its floor; the floor claim is unmet")
 
-    clean = (comp["writes_bad"] == 0 and comp["frame_pred_bad"] == 0
-             and comp["frame_no_pred"] == 0 and comp["x_bad"] == 0
-             and comp["wire_mismatch"] == 0 and comp["swap"] == 0
-             and comp["width"] == 0 and comp["core_bad"] == 0
-             and comp["collisions"] == 0 and comp["busy_at_tick"] == 0
-             and comp["overrun"] == 0 and comp["overflow"] == 0
-             and comp["frames_no_sample"] == 0
-             and 0 < comp["worst_strobe_cycle"] < 256
-             and comp["ack_missing"] == 0 and comp["status_bad"] == 0
-             and ok_specific and not comp["i2s_incomplete"])
+    clean = (model_equivalence(comp) is True
+             and not any(comp[k] for k in FRAME_BUDGET_COUNTERS)
+             and comp["ack_bad"] == 0 and comp["status_bad"] == 0 and ok_specific)
     if not clean:
         for d in detail:
             print("    " + d)

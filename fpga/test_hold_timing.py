@@ -7,8 +7,10 @@ timeline (fpga/hold_timing.py), through the shipped CLI
 (`uart_host.main(..., bridge_factory=Harness.factory)`). Never the planner's
 numbers, never the host's own timing record.
 """
+import json
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -465,14 +467,19 @@ def test_rtl_release_identity_reads_the_executed_gate_off():
 
 
 @pytest.mark.parametrize("defect", ["missing", "extra", "reordered", "drops",
-                                    "errors", "flags", "overflow"])
-def test_held_queue_checks_uart_tx_and_link_budget(tmp_path, defect):
+                                    "errors", "flags", "overflow", "duplicate-ack",
+                                    "extra-ack", "wire-mismatch", "partial-i2s"])
+def test_held_queue_checks_uart_tx_and_link_budget(tmp_path, monkeypatch, defect):
     """Use serialized TX replies and the real replay verdict, as on the bench."""
+    import r0_reference as rr
     import verify_uart_bridge as vub
 
-    items = [("write", 0, 0, 5, 0), ("status",), ("wait", 50), ("status",)]
+    on, off = ht._gate_addrs()
+    items = [("write", 0, 0, on, 1), ("status",), ("wait", 50),
+             ("write", 0, 0, off, 0), ("status",)]
     rows = uh.plan(items, start_frame=14)
-    (write,) = [r for r in rows if r.kind == "write"]
+    writes = [(r.apply_frame, *items[r.index][1:]) for r in rows if r.kind == "write"]
+    requested = writes[-1][0] - writes[0][0]
     statuses = [
         [uh.RSP_STATUS, frame >> 8, frame & 255, 0, 0, 0, 0, 0]
         for frame in (r.accept_frame + 1 for r in rows if r.kind == "status")
@@ -480,29 +487,54 @@ def test_held_queue_checks_uart_tx_and_link_budget(tmp_path, defect):
     run = {"planned": [rows], "reset_frames": [], "bodies": [items],
            "scenario": "replay", "inject": None, "model_tail": 2}
     run["files"] = {n: tmp_path / n for n in ("wrs", "txd", "i2s", "samp")}
-    run["files"]["wrs"].write_text(f"{write.apply_frame} 0 0 5 0 0\n")
+    run["files"]["wrs"].write_text("".join(f"{' '.join(map(str, w))} 0\n" for w in writes))
     run["files"]["i2s"].write_text("".join(
-        f"{n} 0 0 32 32\n" for n in range(write.apply_frame + 2)))
+        f"{n} 0 0 32 32\n" for n in range(writes[-1][0] + 2)))
     run["files"]["samp"].write_text("")
+
+    host_record = {"hold_bound_frames": 2}
+    monkeypatch.setattr(ht, "measure", lambda _: {"_harness": None, "host_record": host_record,
+                                                "requested_hold": requested})
+    monkeypatch.setattr(ht, "hold_verdict", lambda _: (ht.PASS, "scripted capture"))
+
+    def capture(_, prefix):
+        vub.build_cmd_file([rows], [], Path(f"{prefix}.cmds"))
+        plan = [{"kind": "write", "expect": dict(zip(("flag", "sec", "addr", "data"), w[1:]))}
+                for w in writes]
+        Path(f"{prefix}.plan.json").write_text(json.dumps({"rows": plan}))
+        return {}
+
+    def replay(prefix, *_args, **_kwargs):
+        return {**run, "identity": {"stimulus": rr.sha256_file(f"{prefix}.cmds")}}
+
+    monkeypatch.setattr(ht, "write_held_rtl_capture", capture)
+    monkeypatch.setattr(vub, "simulate_replay", replay)
+    monkeypatch.setattr(rr, "identity_problems", lambda *_: [])
 
     def report(overflow, tx_bytes):
         return ["SEG 0 origin_tcc 0 periods 0 strobes 0",
-                "writes drained 1, spi+uart slot collisions 0",
-                "sample strobed in 20 frames, MISSING in 0, worst strobe cycle 8 of 256",
+                "writes drained 2, spi+uart slot collisions 0",
+                f"sample strobed in {writes[-1][0] + 2} frames, MISSING in 0, "
+                "worst strobe cycle 8 of 256",
                 f"busy at a tick: 0; core overrun 0; link overflow {overflow}",
                 f"TX bytes captured {tx_bytes}"]
 
-    def compare(packets, overflow=0):
-        stream = [uh.RSP_ACK, 0, *(byte for packet in packets for byte in packet)]
+    def compare(packets, acks=(1, 2), overflow=0):
+        stream = [byte for seq in acks for byte in (uh.RSP_ACK, seq)]
+        stream.extend(byte for packet in packets for byte in packet)
         run["report"] = report(overflow, len(stream))
         run["files"]["txd"].write_text("".join(
             f"{100 + n} {byte}\n" for n, byte in enumerate(stream)))
-        ok, comp, _ = vub.analyze(run)
-        return ok, ht.rtl_queue_verdict(comp)
+        ok, _, _ = vub.analyze(run)
+        rc = ht.main(["rtl", "--key", "held-default", "--outdir", str(tmp_path)])
+        result = json.loads((tmp_path / "held-default.hold-rtl.json").read_text())
+        return ok, rc, result
 
-    clean, queue = compare(statuses)
-    assert clean and queue["verdict"] == ht.PASS, queue
+    clean, rc, result = compare(statuses)
+    assert clean and rc == 0, result
+    assert result["model"]["verdict"] == result["queue_and_errors"]["verdict"] == ht.PASS
 
+    acks = (1, 2)
     if defect == "missing":
         statuses.pop()
     elif defect == "extra":
@@ -511,9 +543,73 @@ def test_held_queue_checks_uart_tx_and_link_budget(tmp_path, defect):
         statuses.reverse()
     elif defect in ("drops", "errors", "flags"):
         statuses[0][{"drops": 5, "errors": 6, "flags": 7}[defect]] = 1
+    elif defect == "duplicate-ack":
+        acks = (1, 1)
+    elif defect == "extra-ack":
+        acks = (1, 2, 3)
+    elif defect in ("wire-mismatch", "partial-i2s"):
+        wire = run["files"]["i2s"]
+        wire_rows = wire.read_text().splitlines()
+        if defect == "wire-mismatch":
+            wire_rows[1] = "1 1 1 32 32"
+        else:
+            wire_rows.pop()
+        wire.write_text("\n".join(wire_rows) + "\n")
 
-    ok, queue = compare(statuses, overflow=int(defect == "overflow"))
+    ok, rc, result = compare(statuses, acks, overflow=int(defect == "overflow"))
     assert not ok
+    model, queue = result["model"], result["queue_and_errors"]
+    if defect in ("wire-mismatch", "partial-i2s"):
+        assert queue["verdict"] == ht.PASS, queue
+        assert (rc, model["verdict"]) == ((1, ht.FAIL) if defect == "wire-mismatch"
+                                          else (2, ht.REFUSED)), model
+        return
+    assert rc == 1
     assert queue["verdict"] == ht.FAIL, queue
-    counter = "overflow" if defect == "overflow" else "status_bad"
+    counter = {"overflow": "overflow", "duplicate-ack": "ack_bad",
+               "extra-ack": "ack_bad"}.get(defect, "status_bad")
     assert queue["counters"][counter] > 0, queue
+    assert model["verdict"] == ht.PASS, model
+
+
+def test_ack_sequence_counts_cancelled_events_and_restarts_at_reset(tmp_path):
+    import verify_uart_bridge as vub
+
+    write = ("write", 0, 0, 5, 0)
+    pending = ("event", 30_000, 0, 0, 5, 0)
+    items = [write] * 256 + [pending, ("wait", 20), ("reset",), write, write]
+    bodies, planned, resets = vub._lay_out(items)
+    (reset,) = resets
+    origin = reset + 2
+    writes = [[r.apply_frame for r in segment if r.kind == "write"] for segment in planned]
+    assert planned[0][-1].due > reset
+    files = {n: tmp_path / n for n in ("wrs", "txd", "i2s", "samp")}
+    files["wrs"].write_text("".join(f"{f} 0 0 5 0 0\n" for segment in writes for f in segment))
+    periods = [*range(writes[0][-1] + 2), *range(origin, writes[1][-1] + 2)]
+    files["i2s"].write_text("".join(f"{f} 0 0 32 32\n" for f in periods))
+    files["samp"].write_text("")
+    run = {"planned": planned, "reset_frames": resets, "bodies": bodies,
+           "scenario": "reset-mid", "inject": None, "model_tail": 2, "files": files}
+
+    def analyze(before, after):
+        stream = [[0xA5] + [b for s in seq for b in (uh.RSP_ACK, s)]  # BOOT, then ACKs
+                  for seq in (before, after)]
+        files["txd"].write_text("".join(f"{f} {byte}\n" for f, data in zip((0, origin), stream)
+                                       for byte in data))
+        run["report"] = ["SEG 0 origin_tcc 0 periods 0 strobes 0",
+                         f"SEG 1 origin_tcc {origin << 8} periods {origin} strobes 0",
+                         "writes drained 258, spi+uart slot collisions 0",
+                         f"sample strobed in {len(periods)} frames, MISSING in 0, "
+                         "worst strobe cycle 8 of 256",
+                         "busy at a tick: 0; core overrun 0; link overflow 0",
+                         f"TX bytes captured {sum(map(len, stream))}"]
+        return vub.analyze(run)
+
+    first = [*range(1, 256), 0, 1]
+    ok, comp, detail = analyze(first, [1, 2])
+    assert ok, detail
+    assert comp["acks_seen"] == 259 and comp["ack_bad"] == 0
+    for before, after in ((first[:-2] + [255, 1], [1, 2]), (first, [2, 3])):
+        ok, comp, detail = analyze(before, after)
+        assert not ok and comp["ack_bad"] > 0, detail
+        assert comp["ack_missing"] == 0

@@ -37,12 +37,13 @@ for _p in ("fpga", "model", "rtl-sketch", "audition", "tools", "fpga/release"):
 
 SOURCE_NAME = "hold_rtl_source.json"
 DISPLACE = 96                       # frames (2 ms): the displaced releases
+DISPLACEMENTS = {"early": -DISPLACE, "late": DISPLACE}
 KEYS = ("held-default", "held-m5a-saw", "held-m5a-pulse")
 RECORD = ROOT / "fpga" / "reports" / "hold-rtl-306.json"
 LIVE_REFS = ROOT / "fpga" / "release" / "evidence" / "r0-reference-live"
 DISPLACED = ROOT / "fpga" / "reports" / "hold-rtl-306-displaced"
 VERDICTS = ("model", "hold", "release_identity", "queue_and_errors", "order")
-JOBS = ("rtl", "render", "early", "late")
+JOBS = ("rtl", "render", *DISPLACEMENTS)
 
 
 def sha256(path) -> str:
@@ -123,18 +124,21 @@ def displaced(key: str, frames: int, out: Path) -> int:
     if probs:
         print(f"REFUSED: not the image's sources: {probs[:4]}")
         return 3
-    ok, comp, _ = vub.analyze(run)
+    replay_ok, comp, _ = vub.analyze(run)
+    model_ok = vub.model_equivalence(comp)
     hold = ht.rtl_hold_verdict(vub._rows(run["files"]["wrs"]), m["requested_hold"],
                                m["host_record"]["hold_bound_frames"])
+    if model_ok is None or comp.get("report_missing") or hold["verdict"] == ht.REFUSED:
+        print(f"REFUSED: incomplete replay or hold measurement: {hold['reason']}")
+        return 3
     wav = out / "displaced.wav"
     rr.write_wav(wav, rr.read_i2s(run["files"]["i2s"])[:, 0])
-    (out / "displaced.json").write_text(json.dumps(
-        {"key": key, "displaced_frames": frames, "model_ok": bool(ok),
-         "rtl_hold": hold, "live_cmds_sha256": sha256(f"{prefix}.cmds"),
-         "wav_sha256": sha256(wav)}, indent=1) + "\n")
-    # the control: the model agrees with the RTL, and the HOLD assertion fails
-    good = ok and hold["verdict"] == ht.FAIL and hold["hold"] - hold["requested"] == frames
-    print(f"displaced {key} {frames:+d}: model ok {ok}, {hold['reason']}")
+    control = {"key": key, "displaced_frames": frames, "model_ok": model_ok, "replay_ok": replay_ok,
+               "rtl_hold": hold, "live_cmds_sha256": sha256(f"{prefix}.cmds"),
+               "wav_sha256": sha256(wav)}
+    (out / "displaced.json").write_text(json.dumps(control, indent=1) + "\n")
+    good = displacement_verdict(control, key, frames) == "PASS"
+    print(f"displaced {key} {frames:+d}: model ok {model_ok}, replay ok {replay_ok}, {hold['reason']}")
     return 0 if good else 1
 
 
@@ -157,10 +161,9 @@ def run(key: str, out: Path, *, toolchain: bool = True) -> int:
         "rtl": [py, "fpga/hold_timing.py", "rtl", "--key", key, "--outdir", str(out / "rtl")],
         "render": [py, "tools/r0_reference.py", "render", "--schedule", "live",
                    "--commands", key, "--out", str(out / "live")],
-        "late": [py, me, "displaced", "--key", key, "--frames", str(DISPLACE),
-                 "--out", str(out / "late")],
-        "early": [py, me, "displaced", "--key", key, "--frames", str(-DISPLACE),
-                  "--out", str(out / "early")],
+        **{direction: [py, me, "displaced", "--key", key, "--frames", str(frames),
+                       "--out", str(out / direction)]
+           for direction, frames in DISPLACEMENTS.items()},
     }
     procs, logs = {}, {}
     for name, cmd in jobs.items():
@@ -193,18 +196,25 @@ def read_json(path: Path) -> dict:
     return rec
 
 
-def shard_record(d: Path, key: str, entry: dict) -> dict[Path, bytes]:
-    """Read one shard's diagnostics before deciding whether it can publish."""
-    jobs = read_json(d / "jobs.json")
-    codes = jobs["exit"]
-    entry["jobs"] = codes
-    entry.update({n: jobs["source"][n] for n in
-                  ("tree", "image_source_commit", "taken_from_image_commit")})
-    if (jobs["key"] != key or set(codes) != set(JOBS)
-            or any(type(code) is not int for code in codes.values())):
-        raise ValueError("shard key or job list differs from the requested replay")
+def displacement_verdict(control: dict, key: str, frames: int) -> str:
+    """The control must exercise the requested displacement and fail the hold check."""
+    if (control["key"] != key or type(control["displaced_frames"]) is not int
+            or control["displaced_frames"] != frames):
+        raise ValueError(f"expected {key} at {frames:+d} frames; got "
+                         f"{control['key']} at {control['displaced_frames']} frames")
+    hold = control["rtl_hold"]
+    model_ok = control["model_ok"]
+    # Historical control records used model_ok for the whole replay.
+    replay_ok = control.get("replay_ok", model_ok)
+    if (type(model_ok) is not bool or type(replay_ok) is not bool
+            or hold["verdict"] not in ("PASS", "FAIL")
+            or any(type(hold[k]) is not int for k in ("hold", "requested"))):
+        raise ValueError("the displacement control did not complete its comparison")
+    caught = (model_ok and replay_ok and hold["verdict"] == "FAIL"
+              and hold["hold"] - hold["requested"] == frames)
+    return "PASS" if caught else "FAIL"
 
-    rtl_dir = d / "rtl"
+def record_rtl(rtl_dir: Path, key: str, entry: dict) -> str:
     rtl = read_json(rtl_dir / f"{key}.hold-rtl.json")
     entry.update({n: rtl[n] for n in (*VERDICTS, "host_record") if n in rtl})
     if rtl["state"] != "COMPLETE":
@@ -217,45 +227,86 @@ def shard_record(d: Path, key: str, entry: dict) -> dict[Path, bytes]:
     if rtl_id["stimulus"] != captured or rtl["live_cmds_sha256"] != captured:
         entry["reference_render_replayed_the_same_bytes"] = False
         raise ValueError("RTL stimulus digest differs from the captured host bytes")
-    rtl_verdicts = {rtl[n]["verdict"] for n in VERDICTS}
-    if codes["rtl"] == 1 and "FAIL" in rtl_verdicts:
-        entry["state"] = "FAIL"
+    verdicts = {rtl[n]["verdict"] for n in VERDICTS}
+    if not verdicts <= {"PASS", "FAIL", "REFUSED"}:
+        raise ValueError(f"unrecognized RTL property verdicts: {sorted(verdicts)}")
+    if "FAIL" in verdicts:
+        return "FAIL"
+    if verdicts == {"PASS"}:
+        return "PASS"
+    raise ValueError("an RTL property comparison refused")
 
-    live = d / "live"
+
+def record_render(live: Path, key: str, entry: dict) -> str:
     ref = read_json(live / f"{key}.json")
+    result = {n: ref[n] for n in ("verdict", "replay") if n in ref}
+    if "rtl_hold" in ref["schedule"]:
+        result["hold"] = ref["schedule"]["rtl_hold"]
+    entry["reference_render"] = result
     render = live / "work" / key
     rid = read_json(render / "replay" / "run_identity.json")["identity"]
-    entry["render_stimulus_sha256"] = rid["stimulus"]
-    same = (captured == rid["stimulus"] == sha256(render / "live.cmds")
-            == ref["schedule"]["live_cmds_sha256"] == ref["replayed_stimulus_sha256"])
-    entry["reference_render_replayed_the_same_bytes"] = same
-    if not same:
+    stimulus = entry["render_stimulus_sha256"] = rid["stimulus"]
+    if not (stimulus == sha256(render / "live.cmds") == ref["schedule"]["live_cmds_sha256"]
+            == ref["replayed_stimulus_sha256"]):
+        entry["reference_render_replayed_the_same_bytes"] = False
         raise ValueError("reference render stimulus digest differs from the captured host bytes")
-    entry["reference_render"] = {n: ref[n] for n in ("verdict", "replay") if n in ref}
-    if "rtl_hold" in ref["schedule"]:
-        entry["reference_render"]["hold"] = ref["schedule"]["rtl_hold"]
-    if codes["render"] == 1 and ref["verdict"] == "FAIL":
-        entry["state"] = "FAIL"
+    if ref["verdict"] == "FAIL" and not (
+            result.get("replay", {}).get("state") == "FAIL"
+            or result.get("hold", {}).get("verdict") == "FAIL"):
+        raise ValueError("the render did not report a failed replay or hold comparison")
+    return ref["verdict"]
+
+
+def shard_record(d: Path, key: str, entry: dict) -> dict[Path, bytes]:
+    """Read each job's evidence before deciding whether the shard can publish."""
+    jobs = read_json(d / "jobs.json")
+    codes = jobs["exit"]
+    entry["jobs"] = codes
+    entry.update({n: jobs["source"][n] for n in
+                  ("tree", "image_source_commit", "taken_from_image_commit")})
+    if (jobs["key"] != key or not isinstance(codes, dict) or set(codes) != set(JOBS)
+            or any(type(code) is not int for code in codes.values())):
+        raise ValueError("shard key or job list differs from the requested replay")
 
     displaced = {}
     entry["displaced"] = displaced
-    for direction in ("early", "late"):
-        control = read_json(d / direction / "displaced.json")
-        displaced[direction] = control
-        if codes[direction] == 1:
-            entry["state"] = "FAIL"
+    verdicts, gaps = {}, []
+    for job in JOBS:
+        label = job if job not in DISPLACEMENTS else f"{job} displacement"
+        try:
+            if job == "rtl":
+                verdict = record_rtl(d / "rtl", key, entry)
+            elif job == "render":
+                verdict = record_render(d / "live", key, entry)
+            else:
+                control = displaced[job] = read_json(d / job / "displaced.json")
+                verdict = displacement_verdict(control, key, DISPLACEMENTS[job])
+            if codes[job] != {"PASS": 0, "FAIL": 1}.get(verdict):
+                raise ValueError(f"exit {codes[job]} disagrees with recorded evidence ({verdict})")
+            verdicts[job] = verdict
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            gaps.append(f"{label}: {exc}")
 
-    if entry["state"] == "FAIL":
-        entry["reason"] = "a completed replay or displacement control failed"
+    if "rtl" in verdicts and "render" in verdicts:
+        same = entry["rtl_stimulus_sha256"] == entry["render_stimulus_sha256"]
+        entry["reference_render_replayed_the_same_bytes"] = same
+        if not same:
+            gaps.append("reference render and RTL stimulus digests differ")
+    failed = [job for job, verdict in verdicts.items() if verdict == "FAIL"]
+    if failed:
+        entry["state"] = "FAIL"
+        entry["reason"] = "; ".join([f"completed jobs failed: {', '.join(failed)}", *gaps])
         return {}
-    if any(codes.values()) or rtl_verdicts != {"PASS"} or ref["verdict"] != "PASS":
-        raise ValueError("a job did not establish its required verdict")
+    if gaps:
+        raise ValueError("; ".join(gaps))
 
+    live = d / "live"
     files = {LIVE_REFS / f"{key}{suffix}": (live / f"{key}{suffix}").read_bytes()
              for suffix in (".json", ".plan.json", ".wav")}
+    ref = json.loads(files[LIVE_REFS / f"{key}.json"])
     if hashlib.sha256(files[LIVE_REFS / f"{key}.wav"]).hexdigest() != ref["wav_sha256"]:
         raise ValueError("reference WAV differs from the render record")
-    for direction in ("early", "late"):
+    for direction in DISPLACEMENTS:
         wav = (d / direction / "displaced.wav").read_bytes()
         if hashlib.sha256(wav).hexdigest() != displaced[direction]["wav_sha256"]:
             raise ValueError(f"{direction} displacement WAV differs from its replay record")
@@ -279,11 +330,7 @@ def assemble(results: Path) -> int:
         try:
             payload.update(shard_record(found[0], key, entry))
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            gap = f"incomplete or inconsistent shard: {exc}"
-            if entry["state"] == "FAIL":
-                entry["reason"] = f"a completed replay failed; {gap}"
-            else:
-                entry["reason"] = gap
+            entry["reason"] = f"incomplete or inconsistent shard: {exc}"
 
     states = {entry["state"] for entry in record["keys"].values()}
     if states == {"PASS"}:
