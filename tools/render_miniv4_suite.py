@@ -30,9 +30,9 @@ unmet precondition.
 The three lessons this script asserts rather than assumes, each one a
 precondition that was once silently wrong here:
 
-1.  **Version.** The bundle must be exactly Mini V4 4.0.4.6366. A plugin
-    update is a change of instrument; the suite it feeds must not change
-    silently underneath the expectations (tools/reference_suites.py).
+1.  **Identity.** The bundle must be exactly Mini V4 4.0.4.6366. Its
+    identity, including the executable hash, must match before and after
+    the host opens it. Every case records that session's snapshot.
 2.  **Licence.** There is no licence probe for any plugin in this repository,
     so the operator STATES how the licence was established and the statement
     is recorded in the environment tuple -- the same discipline
@@ -119,7 +119,10 @@ class _Rig:
     name = "miniv4"
     host = "dawdreamer"
 
-    def __init__(self, path: str = PATH_MINIV4, block: int = BLOCK, engine=None):
+    def __init__(self, path: str = PATH_MINIV4, block: int = BLOCK, engine=None,
+                 *, preflight_identity: dict | None = None):
+        if preflight_identity is None:
+            preflight_identity = check_plugin_version(path)
         try:
             import dawdreamer  # noqa: F401
         except ImportError as exc:
@@ -134,10 +137,14 @@ class _Rig:
         except Exception as exc:
             raise Refused(f"the host could not load Mini V4 at {path}: {exc}")
         self.eng.load_graph([(self.p, [])])
+        self._identity = check_plugin_version(path)
+        if self._identity != preflight_identity:
+            raise Refused(f"Mini V4 bundle identity at {path} changed while "
+                          f"the host was opening the rig")
 
     def identity(self) -> dict:
-        import refprofile as rp
-        return rp.plugin_identity(self.path)
+        """The load-time snapshot. Each manifest gets its own copy."""
+        return self._identity.copy()
 
     def set_parameter(self, idx: int, value: float) -> None:
         self.p.set_parameter(int(idx), float(value))
@@ -476,7 +483,7 @@ def main(argv=None) -> int:
     try:
         ident = check_plugin_version(PATH_MINIV4)
         licence = check_licence(args.licence_established)
-        rig = _Rig(PATH_MINIV4)
+        rig = _Rig(PATH_MINIV4, preflight_identity=ident)
         cal = check_calibration(rig)
         run["calibration"] = cal
     except Refused as why:
