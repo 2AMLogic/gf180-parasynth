@@ -8,6 +8,11 @@ Recorded forge events; merge or closure alone does not establish sound qualifica
 
 ## Entries
 
+### 2026-12-30
+
+- **PR #2403**: Bind Mini V4 render manifests to the verified rig identity
+- **Issue #2389** (closed): Record one verified Mini V4 bundle identity per render session
+
 ### 2026-12-29
 
 - **Issue #2394** (closed): Use the declared Mini V4 case velocity for MIDI dispatch
