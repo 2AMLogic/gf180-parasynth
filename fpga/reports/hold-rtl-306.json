@@ -488,5 +488,6 @@
    "stimulus_binding_reason": "hold replay simulator stimulus identity unavailable"
   }
  },
+ "produced_by": "Hand-edited, not emitted by fpga/hold_rtl_batch.py assemble: starting from the record that assemble wrote at commit 2716ee1b, state, queue_and_errors, reference_render_replayed_the_same_bytes, stimulus_binding_reason and coverage_note were changed by hand to withdraw claims the stricter queue and stimulus checks cannot support for that run. assemble cannot regenerate this form; a fresh replay replaces it.",
  "coverage_note": "Historical Spot replay. The original batch driver wrote the hold replay's UART TX trace and simulator run identity outside its documented shard output. The aggregate and wire-level queue verdicts require a refresh with the current driver."
 }
