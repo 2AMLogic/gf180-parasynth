@@ -3,7 +3,7 @@
 Forge lifecycle snapshot maintained by Guide. The current finishing scope is the voice-only silicon target and Mini V4 reference suite described in #1048 and #2375. The drum section remains a simulation-verified block in the repository. Lifecycle labels describe workflow, and acoustic acceptance requires qualified evidence on untouched conditions. The generated region below carries its own snapshot date. See [the roadmap](docs/ROADMAP.md) for the project's direction.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-29T07:36:58Z (snapshot; compare against live labels)_
+_Generated: 2026-12-30T18:12:10Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -40,13 +40,14 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-_None._
+- **#306**: uart_host: live held-note hold overshoots the requested 1920 frames by ~1235 frames (~26 ms)
+- **#2389**: Record one verified Mini V4 bundle identity per render session
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#2403**: Bind Mini V4 render manifests to the verified rig identity
 
 ## Approved (Awaiting Merge)
 
@@ -65,7 +66,6 @@ Issues carrying `loom:curated`.
 - **#247**: Model/RTL mismatch: glide between increments >= 2^23 (register-legal, above Nyquist) diverges after ~7 frames *(curated)* *(held)*
 - **#282**: Epic: great-sounding mono Moog-like synth and complete 808 kit (plan098) *(curated)*
 - **#285**: CLAUDE.md headless rule: say how to wait on jobs longer than one foreground call (10 min cap) *(curated)* *(held)*
-- **#306**: uart_host: live held-note hold overshoots the requested 1920 frames by ~1235 frames (~26 ms) *(curated)*
 - **#324**: R1 capture inputs: R1-bound references and commands for the physical capture procedure *(curated)* *(held)*
 - **#325**: Consolidated physical setup session sheet (R0 first, then R1) *(curated)*
 - **#337**: Sound: mono character — oscillator mixtures, drift, drive/resonance, envelope response; M1A as a phase-aware question *(curated)* *(held)*
@@ -75,7 +75,7 @@ Issues carrying `loom:curated`.
 
 ## Proposed (Architect / Hermit)
 
-- **#2389**: Record one verified Mini V4 bundle identity per render session *(hermit)* *(held)*
+_None._
 
 ## Epics
 
@@ -89,11 +89,11 @@ Issues carrying `loom:curated`.
 | Very important | 0 |
 | Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 0 |
+| In Progress (`loom:building`) | 2 |
 | Held, no other bucket | 8 |
-| PRs awaiting review | 0 |
+| PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 14 |
-| Architect / Hermit proposals | 1 |
+| Curated | 13 |
+| Architect / Hermit proposals | 0 |
 | Active epics | 1 |
 <!-- guide:plan-body:end -->
