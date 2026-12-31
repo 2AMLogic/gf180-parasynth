@@ -804,7 +804,8 @@ def analyze(run):
         hi = origins[seg + 1] if seg + 1 < len(origins) else 1 << 30
         return bytes(int(b[1]) for b in tx if lo <= int(b[0]) < hi)
 
-    acks = errs = boots = ack_bad = ack_missing = 0
+    acks = errs = boots = ack_bad = ack_missing = boots_late = 0
+    anchor_evq = None
     err_codes = Counter()
     status_expected = status_seen = status_bad = 0
     status_drops = status_errs = status_flags = 0
@@ -817,7 +818,16 @@ def analyze(run):
     for s, rows in enumerate(planned):
         polls = [r for r in rows if r.kind == "status"]
         replies, ack_seq = [], []
+        # a STATUS sent before every write and event is the held note's anchor
+        anchored = s == 0 and bool(rows) and rows[0].kind == "status"
+        answered = boot_here = False     # anything but BOOT seen; a BOOT seen
         for pkt in uh.parse_device_stream(seg_bytes(s)):
+            # one BOOT ahead of every reply is power-up; any other is a reset
+            # inside the session, which the live host refuses
+            if pkt.kind == "boot" and (answered or boot_here):
+                boots_late += 1
+            boot_here |= pkt.kind == "boot"
+            answered |= pkt.kind != "boot"
             if pkt.kind == "ack":
                 ack_seq.append(pkt.seq)
             elif pkt.kind == "err":
@@ -833,6 +843,8 @@ def analyze(run):
                 if not expects_errors and (pkt.drops or pkt.errs or pkt.flags):
                     status_bad += 1
                     detail.append(pkt.describe())
+        if anchored and replies:
+            anchor_evq = replies[0].evq
         n_accepted = sum(i in accepted for i in range(offset, offset + len(rows)))
         offset += len(rows)
         # The RTL resets seq to zero and ACKs each accepted write/event with
@@ -865,6 +877,14 @@ def analyze(run):
     comp["err_codes"] = dict(err_codes)
     comp["boots_seen"] = boots
     comp["ack_missing"] = ack_missing
+    if not reset_frames:             # a scenario that resets does so on purpose
+        comp["boots_late"] = boots_late
+    if anchor_evq is not None:
+        comp["anchor_evq"] = anchor_evq
+        if anchor_evq:
+            detail.append(f"the anchor STATUS reports {anchor_evq} queued event(s)")
+    if boots_late:
+        detail.append(f"{boots_late} BOOT packet(s) after power-up")
     comp["ack_bad"] = ack_bad
     comp["status_bad"] = status_bad
     comp["status_expected"] = status_expected
@@ -1019,7 +1039,8 @@ def analyze(run):
 
     clean = (model_equivalence(comp) is True
              and not any(comp[k] for k in FRAME_BUDGET_COUNTERS)
-             and comp["ack_bad"] == 0 and comp["status_bad"] == 0 and ok_specific)
+             and comp["ack_bad"] == 0 and comp["status_bad"] == 0 and ok_specific
+             and not comp.get("boots_late") and not comp.get("anchor_evq"))
     if not clean:
         for d in detail:
             print("    " + d)

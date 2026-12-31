@@ -1640,6 +1640,32 @@ def test_a_release_displaced_in_the_rtl(rendered_live, tmp_path, key, way):
         assert not got["fails"], got["fails"]
 
 
+@pytest.mark.parametrize("key", sorted(_HELD_TAKE))
+def test_release_resolution_controls_are_the_whole_recorded_replays(tmp_path, monkeypatch,
+                                                                    key):
+    """The committed displaced captures bind to their replays; a clean prefix
+    that stops before the early gate-off -- which equals the model sample for
+    sample -- is REFUSED, even if the record is made to name its digest."""
+    import hold_rtl_batch as batch
+    import r0_release_resolution as resolution
+    ref = resolution.wav(_LIVE_DIR / f"{key}.wav")
+    lag = resolution.aligned(resolution.model_audio(key, tmp_path, 0, ref.size), ref)
+    for way in batch.DISPLACEMENTS:
+        resolution.displaced_control(key, way, ref.size, lag, tmp_path)
+
+    prefix = tmp_path / f"{key}-early.wav"
+    rc.rr.write_wav(prefix, ref[:3040])
+    monkeypatch.setattr(resolution, "DISPLACED", tmp_path)
+    with pytest.raises(resolution.Refused, match="not the recorded replay"):
+        resolution.displaced_control(key, "early", ref.size, lag, tmp_path)
+    record = json.loads(batch.RECORD.read_text())
+    record["keys"][key]["displaced"]["early"]["wav_sha256"] = batch.sha256(prefix)
+    monkeypatch.setattr(batch, "RECORD", tmp_path / "record.json")
+    batch.RECORD.write_text(json.dumps(record))
+    with pytest.raises(resolution.Refused, match="3040 frames"):
+        resolution.displaced_control(key, "early", ref.size, lag, tmp_path)
+
+
 def test_release_resolution_cli_handles_a_reference_refusal(tmp_path, monkeypatch, capsys):
     import r0_release_resolution as resolution
 

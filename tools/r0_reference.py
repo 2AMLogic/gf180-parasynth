@@ -357,6 +357,22 @@ def stage(manifest: dict, dest: pathlib.Path) -> list:
     return moved
 
 
+def dry_run_capture(key: str, spec: dict, prefix) -> str:
+    """The pinned command's dry-run capture at `prefix`; REFUSES unless its
+    bytes are the manifest's. Returns their digest."""
+    import uart_host as uh
+    argv = ["--dry-run"] + cli_argv(spec["command"]) + ["--capture", str(prefix)]
+    with contextlib.redirect_stdout(io.StringIO()):
+        rc = uh.main(argv)
+    if rc != 0:
+        raise Refused(f"{key}: the CLI refused its own manifest command (exit {rc})")
+    got = sha256_file(f"{prefix}.cmds")
+    if got != spec["cmds_sha256"]:
+        raise Refused(f"{key}: CLI bytes {got[:12]} differ from the manifest's pinned "
+                      f"{spec['cmds_sha256'][:12]} -- not the released command")
+    return got
+
+
 def render_one(key: str, spec: dict, manifest: dict, out: pathlib.Path,
                tail_s: float, schedule: str = "dry-run") -> dict:
     import uart_host as uh
@@ -365,15 +381,7 @@ def render_one(key: str, spec: dict, manifest: dict, out: pathlib.Path,
     work.mkdir(parents=True, exist_ok=True)
     prefix = work / "capture"
     iid = manifest["image_id"]
-    argv = ["--dry-run"] + cli_argv(spec["command"]) + ["--capture", str(prefix)]
-    with contextlib.redirect_stdout(io.StringIO()) as so:
-        rc = uh.main(argv)
-    if rc != 0:
-        raise Refused(f"{key}: the CLI refused its own manifest command (exit {rc})")
-    got = sha256_file(f"{prefix}.cmds")
-    if got != spec["cmds_sha256"]:
-        raise Refused(f"{key}: CLI bytes {got[:12]} differ from the manifest's pinned "
-                      f"{spec['cmds_sha256'][:12]} -- not the released command")
+    got = dry_run_capture(key, spec, prefix)
     replay_prefix = prefix
     fixture = rolling_fixture(spec["command"])
     live = None

@@ -570,6 +570,7 @@ def rtl_order_verdict(plan_rows: list, write_rows: list) -> dict:
 QUEUE_COUNTERS = (
     "errs_seen", "ack_missing", "ack_bad", "status_bad", "x_bad", "writes_bad",
     "frame_no_pred", "status_drops_max", "status_errs_max", "status_flags_or",
+    "anchor_evq", "boots_late",
 ) + vub.FRAME_BUDGET_COUNTERS
 STATUS_COUNTS = ("status_expected", "status_seen")
 
@@ -577,7 +578,8 @@ STATUS_COUNTS = ("status_expected", "status_seen")
 def rtl_queue_verdict(comparison: dict) -> dict:
     """Queue and error checks on their own (#306): no ERR packet, every write
     ACKed in sequence, every STATUS poll answered in order with clean counters
-    and flags, clean frame budget, no X, nothing lost or altered.
+    and flags, an empty event queue at the hold anchor, no reset after
+    power-up, clean frame budget, no X, nothing lost or altered.
     A counter the bench did not report is REFUSED, never read as zero."""
     missing = [k for k in QUEUE_COUNTERS + STATUS_COUNTS
                if type(comparison.get(k)) is not int]

@@ -86,21 +86,10 @@ def stage(out: Path) -> int:
     return 0
 
 
-def displaced(key: str, frames: int, out: Path) -> int:
-    """The host's bytes with the gate-off's due moved `frames`, replayed
-    through the image's RTL: a REAL displaced release, not a spliced wav."""
-    import hold_timing as ht
-    import r0_reference as rr
+def displace_capture(prefix, frames: int) -> str:
+    """Move the one scheduled event's (the gate-off's) due `frames` in the
+    capture at `prefix`, in place. Returns the digest of the replayed bytes."""
     import uart_host as uh
-    import verify_uart_bridge as vub
-    m = ht.measure(ht.HELD_COMMANDS[key])
-    if ht.hold_verdict(m)[0] != ht.PASS:
-        print("REFUSED: the scripted-device run is not clean")
-        return 3
-    out = out.resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    prefix = out / "capture"
-    ht.write_held_rtl_capture(m["_harness"], prefix)
     plan = json.loads(Path(f"{prefix}.plan.json").read_text())
     (ev,) = [r for r in plan["rows"] if r["kind"] == "event"]
     old = bytes.fromhex(ev["packet"])
@@ -112,6 +101,24 @@ def displaced(key: str, frames: int, out: Path) -> int:
     Path(f"{prefix}.plan.json").write_text(json.dumps(plan, indent=1) + "\n")
     Path(f"{prefix}.cmds").write_text("".join(
         f"S {r['send_frame']} {bytes.fromhex(r['packet']).hex(' ')}\n" for r in plan["rows"]))
+    return sha256(f"{prefix}.cmds")
+
+
+def displaced(key: str, frames: int, out: Path) -> int:
+    """The host's bytes with the gate-off's due moved `frames`, replayed
+    through the image's RTL: a REAL displaced release, not a spliced wav."""
+    import hold_timing as ht
+    import r0_reference as rr
+    import verify_uart_bridge as vub
+    m = ht.measure(ht.HELD_COMMANDS[key])
+    if ht.hold_verdict(m)[0] != ht.PASS:
+        print("REFUSED: the scripted-device run is not clean")
+        return 3
+    out = out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    prefix = out / "capture"
+    ht.write_held_rtl_capture(m["_harness"], prefix)
+    stimulus = displace_capture(prefix, frames)
     man = rr.load_manifest()
     with vub.image_config("release"):
         run = vub.simulate_replay(str(prefix), out / "replay", tail_frames=rr.SR,
@@ -121,6 +128,8 @@ def displaced(key: str, frames: int, out: Path) -> int:
         return 3
     probs = rr.identity_problems(
         json.loads((out / "replay" / "run_identity.json").read_text()), man)
+    if run["identity"].get("stimulus") != stimulus:
+        probs.append("the replay consumed a different stimulus from the displaced capture")
     if probs:
         print(f"REFUSED: not the image's sources: {probs[:4]}")
         return 3
@@ -257,6 +266,16 @@ def record_render(live: Path, key: str, entry: dict) -> str:
     return ref["verdict"]
 
 
+def pinned_plan(key: str) -> dict:
+    """The plan of the manifest's pinned command, regenerated here: the shard's
+    own copy is what is being checked."""
+    import r0_reference as rr
+    with tempfile.TemporaryDirectory() as td:
+        prefix = Path(td) / "capture"
+        rr.dry_run_capture(key, rr.load_manifest()["commands"][key], prefix)
+        return json.loads(Path(f"{prefix}.plan.json").read_text())
+
+
 def shard_record(d: Path, key: str, entry: dict) -> dict[Path, bytes]:
     """Read each job's evidence before deciding whether the shard can publish."""
     jobs = read_json(d / "jobs.json")
@@ -304,6 +323,8 @@ def shard_record(d: Path, key: str, entry: dict) -> dict[Path, bytes]:
     files = {LIVE_REFS / f"{key}{suffix}": (live / f"{key}{suffix}").read_bytes()
              for suffix in (".json", ".plan.json", ".wav")}
     ref = json.loads(files[LIVE_REFS / f"{key}.json"])
+    if json.loads(files[LIVE_REFS / f"{key}.plan.json"]) != pinned_plan(key):
+        raise ValueError("the reference plan differs from the pinned command's dry-run capture")
     if hashlib.sha256(files[LIVE_REFS / f"{key}.wav"]).hexdigest() != ref["wav_sha256"]:
         raise ValueError("reference WAV differs from the render record")
     for direction in DISPLACEMENTS:
@@ -317,6 +338,7 @@ def shard_record(d: Path, key: str, entry: dict) -> dict[Path, bytes]:
 
 def assemble(results: Path) -> int:
     """Read and verify every shard before installing any of the references."""
+    import refusal
     record = {"what": "#306: the three held commands through the R0 image's UART RTL",
               "keys": {}}
     payload = {}
@@ -329,7 +351,7 @@ def assemble(results: Path) -> int:
             continue
         try:
             payload.update(shard_record(found[0], key, entry))
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, refusal.Refused) as exc:
             entry["reason"] = f"incomplete or inconsistent shard: {exc}"
 
     states = {entry["state"] for entry in record["keys"].values()}

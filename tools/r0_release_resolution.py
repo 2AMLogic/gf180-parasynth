@@ -35,6 +35,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 for _p in ("fpga", "model", "rtl-sketch", "audition", "tools", "fpga/release"):
     sys.path.insert(0, str(ROOT / _p))
 
+import hold_rtl_batch as batch              # noqa: E402
 import hold_timing as ht                    # noqa: E402
 import r0_capture as rc                     # noqa: E402
 import r0_reference as rr                   # noqa: E402
@@ -43,7 +44,7 @@ import synth_top_model as stm               # noqa: E402
 import verify_uart_bridge as vub            # noqa: E402
 
 LIVE = ROOT / "fpga" / "release" / "evidence" / "r0-reference-live"
-DISPLACED = ROOT / "fpga" / "reports" / "hold-rtl-306-displaced"
+DISPLACED = batch.DISPLACED
 TAKES = {"held-default": "held-1", "held-m5a-saw": "tone-1", "held-m5a-pulse": "pulse-1"}
 STEPS = (96, 240, 480, 960, 1440)   # an early shift of the whole hold is no note
 
@@ -86,6 +87,36 @@ def aligned(model: np.ndarray, ref: np.ndarray) -> np.ndarray:
 def place(model: np.ndarray, lag: int, n: int) -> np.ndarray:
     y = np.concatenate([np.zeros(max(lag, 0), np.int16), model[max(-lag, 0):]])
     return y[:n]
+
+
+def displaced_control(key: str, way: str, ref_size: int, lag: int,
+                      work: pathlib.Path) -> None:
+    """REFUSE unless the committed `way` capture is the recorded displaced
+    replay, whole. Its length and bytes come from the REPLAY -- the record's
+    digests and the displaced schedule -- never from the WAV being checked: a
+    clean prefix ending before the displaced gate-off equals the model too."""
+    shift = batch.DISPLACEMENTS[way]
+    path = DISPLACED / f"{key}-{way}.wav"
+    try:
+        rec = json.loads(batch.RECORD.read_text())["keys"][key]["displaced"][way]
+        want_wav, want_cmds = rec["wav_sha256"], rec["live_cmds_sha256"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise Refused(f"{key} {way}: no displaced replay on record ({exc!r})")
+    if batch.sha256(path) != want_wav:
+        raise Refused(f"{key} {way}: the capture is not the recorded replay's WAV")
+    m = ht.measure(ht.HELD_COMMANDS[key])
+    prefix = work / f"{key}-{way}" / key
+    ht.write_held_rtl_capture(m["_harness"], prefix)
+    if batch.displace_capture(prefix, shift) != want_cmds:
+        raise Refused(f"{key} {way}: the recorded replay did not send this displaced schedule")
+    rtl = wav(path)
+    # the render keeps a fixed tail after the last write (the gate-off), so
+    # moving it by `shift` moves the end by exactly as much
+    if rtl.size != ref_size + shift:
+        raise Refused(f"{key} {way}: the capture has {rtl.size} frames; the displaced "
+                      f"replay and its scored tail need {ref_size + shift}")
+    if not np.array_equal(place(model_audio(key, work, shift, rtl.size), lag, rtl.size), rtl):
+        raise Refused(f"{key} {shift:+d}: the model is not the RTL's displaced render")
 
 
 def production_calls(clean: pathlib.Path, refs: pathlib.Path) -> dict:
@@ -138,11 +169,8 @@ def sweep(tmp: pathlib.Path, keys=tuple(TAKES), steps=STEPS) -> dict:
     for key in keys:
         ref = wav(LIVE / f"{key}.wav")
         lag = aligned(model_audio(key, tmp, 0, ref.size), ref)
-        for way, n in (("early", -96), ("late", 96)):
-            rtl = wav(DISPLACED / f"{key}-{way}.wav")
-            if not np.array_equal(place(model_audio(key, tmp, n, rtl.size), lag, rtl.size),
-                                  rtl):
-                raise Refused(f"{key} {n:+d}: the model is not the RTL's displaced render")
+        for way in batch.DISPLACEMENTS:
+            displaced_control(key, way, ref.size, lag, tmp)
         rows = {}
         for shift in [0] + [s * step for step in steps for s in (-1, 1)]:
             audio = place(model_audio(key, tmp, shift, ref.size), lag, ref.size)

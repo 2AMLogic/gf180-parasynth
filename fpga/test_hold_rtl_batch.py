@@ -7,6 +7,8 @@ import pytest
 
 import hold_rtl_batch as batch
 
+COMMITTED = batch.LIVE_REFS          # before the fixture redirects it
+
 
 def _write_json(path: Path, rec: dict):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -44,7 +46,8 @@ def staged(tmp_path, monkeypatch):
                     {"verdict": "PASS", "schedule": {"live_cmds_sha256": sha},
                      "replayed_stimulus_sha256": sha,
                      "wav_sha256": hashlib.sha256(wav).hexdigest()})
-        (d / "live" / f"{key}.plan.json").write_text("{}")
+        (d / "live" / f"{key}.plan.json").write_bytes(
+            (COMMITTED / f"{key}.plan.json").read_bytes())
         (d / "live" / f"{key}.wav").write_bytes(wav)
         for direction, frames in (("early", -batch.DISPLACE), ("late", batch.DISPLACE)):
             audio = direction.encode() + stimulus
@@ -89,7 +92,10 @@ def test_assemble_checks_the_stimulus_consumed_by_each_simulator(staged, job):
         _write_json(record, ref)
     # A valid earlier shard has new publishable bytes. A failure in the last
     # shard must leave the whole previous reference set intact.
-    (shards[other] / "live" / f"{other}.plan.json").write_text('{"changed":true}')
+    record = shards[other] / "live" / f"{other}.json"
+    ref = json.loads(record.read_text())
+    ref["changed"] = True
+    _write_json(record, ref)
 
     assert batch.assemble(root) == 3
     report = json.loads(batch.RECORD.read_text())["keys"][key]
@@ -200,7 +206,7 @@ def test_assemble_checks_the_displacement_control_it_is_publishing(staged, defec
     assert _published() == before
 
 
-def test_assemble_checks_the_wav_against_its_render_record(staged):
+def test_assemble_checks_the_plan_and_wav_it_publishes(staged):
     root, shards = staged
     before = _published()
     key = batch.KEYS[-1]
@@ -209,4 +215,15 @@ def test_assemble_checks_the_wav_against_its_render_record(staged):
     assert batch.assemble(root) == 3
     report = json.loads(batch.RECORD.read_text())["keys"][key]
     assert "WAV differs" in report["reason"]
+    assert _published() == before
+
+    # another command's plan beside this command's audio
+    other = batch.KEYS[1]
+    (shards[key] / "live" / f"{key}.wav").write_bytes(
+        b"reference " + (shards[key] / "rtl" / f"{key}.cmds").read_bytes())
+    (shards[key] / "live" / f"{key}.plan.json").write_bytes(
+        (COMMITTED / f"{other}.plan.json").read_bytes())
+    assert batch.assemble(root) == 3
+    report = json.loads(batch.RECORD.read_text())["keys"][key]
+    assert report["state"] == "NO VERDICT" and "plan differs" in report["reason"]
     assert _published() == before

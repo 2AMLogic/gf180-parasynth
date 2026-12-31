@@ -468,14 +468,15 @@ def test_rtl_release_identity_reads_the_executed_gate_off():
 
 @pytest.mark.parametrize("defect", ["missing", "extra", "reordered", "drops",
                                     "errors", "flags", "overflow", "duplicate-ack",
-                                    "extra-ack", "wire-mismatch", "partial-i2s"])
+                                    "extra-ack", "wire-mismatch", "partial-i2s",
+                                    "anchor-queued", "second-boot"])
 def test_held_queue_checks_uart_tx_and_link_budget(tmp_path, monkeypatch, defect):
     """Use serialized TX replies and the real replay verdict, as on the bench."""
     import r0_reference as rr
     import verify_uart_bridge as vub
 
     on, off = ht._gate_addrs()
-    items = [("write", 0, 0, on, 1), ("status",), ("wait", 50),
+    items = [("status",), ("write", 0, 0, on, 1), ("status",), ("wait", 50),
              ("write", 0, 0, off, 0), ("status",)]
     rows = uh.plan(items, start_frame=14)
     writes = [(r.apply_frame, *items[r.index][1:]) for r in rows if r.kind == "write"]
@@ -519,8 +520,10 @@ def test_held_queue_checks_uart_tx_and_link_budget(tmp_path, monkeypatch, defect
                 f"busy at a tick: 0; core overrun 0; link overflow {overflow}",
                 f"TX bytes captured {tx_bytes}"]
 
-    def compare(packets, acks=(1, 2), overflow=0):
-        stream = [byte for seq in acks for byte in (uh.RSP_ACK, seq)]
+    def compare(packets, acks=(1, 2), overflow=0, reboot=False):
+        stream = [0xA5]              # power-up: expected
+        stream.extend(byte for seq in acks for byte in (uh.RSP_ACK, seq))
+        stream.extend([0xA5] if reboot else [])
         stream.extend(byte for packet in packets for byte in packet)
         run["report"] = report(overflow, len(stream))
         run["files"]["txd"].write_text("".join(
@@ -543,6 +546,8 @@ def test_held_queue_checks_uart_tx_and_link_budget(tmp_path, monkeypatch, defect
         statuses.reverse()
     elif defect in ("drops", "errors", "flags"):
         statuses[0][{"drops": 5, "errors": 6, "flags": 7}[defect]] = 1
+    elif defect == "anchor-queued":
+        statuses[0][3] = 1
     elif defect == "duplicate-ack":
         acks = (1, 1)
     elif defect == "extra-ack":
@@ -556,7 +561,8 @@ def test_held_queue_checks_uart_tx_and_link_budget(tmp_path, monkeypatch, defect
             wire_rows.pop()
         wire.write_text("\n".join(wire_rows) + "\n")
 
-    ok, rc, result = compare(statuses, acks, overflow=int(defect == "overflow"))
+    ok, rc, result = compare(statuses, acks, overflow=int(defect == "overflow"),
+                             reboot=defect == "second-boot")
     assert not ok
     model, queue = result["model"], result["queue_and_errors"]
     if defect in ("wire-mismatch", "partial-i2s"):
@@ -567,7 +573,8 @@ def test_held_queue_checks_uart_tx_and_link_budget(tmp_path, monkeypatch, defect
     assert rc == 1
     assert queue["verdict"] == ht.FAIL, queue
     counter = {"overflow": "overflow", "duplicate-ack": "ack_bad",
-               "extra-ack": "ack_bad"}.get(defect, "status_bad")
+               "extra-ack": "ack_bad", "anchor-queued": "anchor_evq",
+               "second-boot": "boots_late"}.get(defect, "status_bad")
     assert queue["counters"][counter] > 0, queue
     assert model["verdict"] == ht.PASS, model
 
