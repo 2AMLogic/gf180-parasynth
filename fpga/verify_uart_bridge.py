@@ -695,6 +695,21 @@ def _int_or_none(v):
         return None
 
 
+MODEL_COUNTERS = ("writes_bad", "frame_pred_bad", "frame_no_pred", "x_bad",
+                  "wire_mismatch", "swap", "width", "core_bad")
+FRAME_BUDGET_COUNTERS = ("collisions", "busy_at_tick", "overrun", "overflow",
+                         "frames_no_sample", "strobe_outside_budget")
+
+
+def model_equivalence(comp: dict) -> bool | None:
+    """The executed writes and decoded audio agree with the model, or lack coverage."""
+    required = comp.get("periods_required", 0)
+    if (comp.get("i2s_incomplete") is not False or required <= 0
+            or comp.get("periods") != required):
+        return None
+    return not any(comp[k] for k in MODEL_COUNTERS)
+
+
 def analyze(run):
     """Check a run against the contract. Returns (ok, comparison, detail)."""
     planned, reset_frames = run["planned"], run["reset_frames"]
@@ -789,45 +804,97 @@ def analyze(run):
         hi = origins[seg + 1] if seg + 1 < len(origins) else 1 << 30
         return bytes(int(b[1]) for b in tx if lo <= int(b[0]) < hi)
 
-    acks = errs = boots = 0
+    acks = errs = boots = ack_bad = ack_missing = boots_late = 0
+    anchor_evq = None
     err_codes = Counter()
-    status_bad = 0
-    status_rows = [r for rows in planned for r in rows if r.kind == "status"]
-    status_k = 0
-    for s in range(len(origins)):
+    status_expected = status_seen = status_bad = 0
+    status_drops = status_errs = status_flags = 0
+    sc = run["scenario"]
+    expects_errors = sc in ("overflow", "drop-byte", "corrupt-byte")
+    # Accepted writes/events include events that a later reset cancels. The
+    # intentionally dropped overflow events never increment the device sequence.
+    accepted = {e[6] for e in expected + killed}
+    offset = 0
+    for s, rows in enumerate(planned):
+        polls = [r for r in rows if r.kind == "status"]
+        replies, ack_seq = [], []
+        # a STATUS sent before every write and event is the held note's anchor
+        anchored = s == 0 and bool(rows) and rows[0].kind == "status"
+        answered = boot_here = False     # anything but BOOT seen; a BOOT seen
         for pkt in uh.parse_device_stream(seg_bytes(s)):
+            # one BOOT ahead of every reply is power-up; any other is a reset
+            # inside the session, which the live host refuses
+            if pkt.kind == "boot" and (answered or boot_here):
+                boots_late += 1
+            boot_here |= pkt.kind == "boot"
+            answered |= pkt.kind != "boot"
             if pkt.kind == "ack":
-                acks += 1
+                ack_seq.append(pkt.seq)
             elif pkt.kind == "err":
                 errs += 1
                 err_codes[pkt.code] += 1
             elif pkt.kind == "boot":
                 boots += 1
             elif pkt.kind == "status":
-                # the device frame must match the contract's clock, ±0
-                # replies pair with the polls IN ORDER (a replayed host
-                # capture polls many times); a lone poll pairs with itself
-                acc = status_rows[min(status_k, len(status_rows) - 1)] \
-                    if status_rows else None
-                status_k += 1
-                if acc is not None:
-                    # the STATUS reply carries the device's frame REGISTER,
-                    # which reads audio_frame+1 during the frame; 16 bits
-                    want = ((acc.accept_frame - origins[s]) + 1)
-                    d = (pkt.frame - want) & 0xFFFF
-                    if min(d, 0x10000 - d) > 1:
-                        status_bad += 1
-                        detail.append(f"STATUS frame {pkt.frame}, contract {want}")
+                replies.append(pkt)
+                status_drops = max(status_drops, pkt.drops)
+                status_errs = max(status_errs, pkt.errs)
+                status_flags |= pkt.flags
+                if not expects_errors and (pkt.drops or pkt.errs or pkt.flags):
+                    status_bad += 1
+                    detail.append(pkt.describe())
+        if anchored and replies:
+            anchor_evq = replies[0].evq
+        n_accepted = sum(i in accepted for i in range(offset, offset + len(rows)))
+        offset += len(rows)
+        # The RTL resets seq to zero and ACKs each accepted write/event with
+        # the incremented 8-bit sequence. STATUS leaves it alone.
+        want_seq = [i & 0xFF for i in range(1, n_accepted + 1)]
+        acks += len(ack_seq)
+        ack_missing += max(0, n_accepted - len(ack_seq))
+        if ack_seq != want_seq:
+            ack_bad += abs(n_accepted - len(ack_seq)) + sum(
+                got != want for got, want in zip(ack_seq, want_seq))
+            at = next((i for i, (got, want) in enumerate(zip(ack_seq, want_seq))
+                       if got != want), min(len(ack_seq), n_accepted))
+            detail.append(f"segment {s}: ACK sequence differs at reply {at + 1} "
+                          f"({len(ack_seq)} replies for {n_accepted} accepted packets)")
+        status_expected += len(polls)
+        status_seen += len(replies)
+        if len(polls) != len(replies):
+            status_bad += abs(len(polls) - len(replies))
+            detail.append(f"segment {s}: {len(replies)} STATUS replies for {len(polls)} polls")
+        # Pair in wire order, separately for each reset segment. The register
+        # reads audio_frame+1, wrapping at 16 bits, with one frame of phase slack.
+        for poll, reply in zip(polls, replies):
+            want = (poll.accept_frame - origins[s] + 1) & 0xFFFF
+            distance = (reply.frame - want + 1) & 0xFFFF
+            if distance > 2:
+                status_bad += 1
+                detail.append(f"STATUS frame {reply.frame}, contract {want}")
     comp["acks_seen"] = acks
     comp["errs_seen"] = errs
     comp["err_codes"] = dict(err_codes)
     comp["boots_seen"] = boots
-    comp["ack_missing"] = max(0, len(expected) + len(killed) - acks)
+    comp["ack_missing"] = ack_missing
+    if not reset_frames:             # a scenario that resets does so on purpose
+        comp["boots_late"] = boots_late
+    if anchor_evq is not None:
+        comp["anchor_evq"] = anchor_evq
+        if anchor_evq:
+            detail.append(f"the anchor STATUS reports {anchor_evq} queued event(s)")
+    if boots_late:
+        detail.append(f"{boots_late} BOOT packet(s) after power-up")
+    comp["ack_bad"] = ack_bad
     comp["status_bad"] = status_bad
+    comp["status_expected"] = status_expected
+    comp["status_seen"] = status_seen
+    comp["status_drops_max"] = status_drops
+    comp["status_errs_max"] = status_errs
+    comp["status_flags_or"] = status_flags
 
     # scenario-specific expectations ----------------------------------------
     ok_specific = True
-    sc = run["scenario"]
     if sc == "overflow":
         want_drops = 6
         if err_codes[uh.ERR_EVQ_FULL] != want_drops:
@@ -860,7 +927,7 @@ def analyze(run):
         if not gate_offs:
             ok_specific = False
             detail.append("scenario bug: no gate-off in the expected list")
-    if errs and sc not in ("overflow", "drop-byte", "corrupt-byte"):
+    if errs and not expects_errors:
         ok_specific = False
         detail.append(f"unexpected device errors: {dict(err_codes)}")
 
@@ -953,6 +1020,7 @@ def analyze(run):
     comp["overflow"] = int(mb.group(3))
     comp["frames_no_sample"] = int(ms.group(2))
     comp["worst_strobe_cycle"] = int(ms.group(3))
+    comp["strobe_outside_budget"] = int(not 0 < comp["worst_strobe_cycle"] < uh.CYC_PER_FRAME)
 
     # envelope floor: after the release the model must actually reach it
     if sc == "held":
@@ -969,16 +1037,10 @@ def analyze(run):
             detail.append(f"release tail peak {tail_peak} LSB: the envelope "
                           f"did not decay to its floor; the floor claim is unmet")
 
-    clean = (comp["writes_bad"] == 0 and comp["frame_pred_bad"] == 0
-             and comp["frame_no_pred"] == 0 and comp["x_bad"] == 0
-             and comp["wire_mismatch"] == 0 and comp["swap"] == 0
-             and comp["width"] == 0 and comp["core_bad"] == 0
-             and comp["collisions"] == 0 and comp["busy_at_tick"] == 0
-             and comp["overrun"] == 0 and comp["overflow"] == 0
-             and comp["frames_no_sample"] == 0
-             and 0 < comp["worst_strobe_cycle"] < 256
-             and comp["ack_missing"] == 0 and comp["status_bad"] == 0
-             and ok_specific and not comp["i2s_incomplete"])
+    clean = (model_equivalence(comp) is True
+             and not any(comp[k] for k in FRAME_BUDGET_COUNTERS)
+             and comp["ack_bad"] == 0 and comp["status_bad"] == 0 and ok_specific
+             and not comp.get("boots_late") and not comp.get("anchor_evq"))
     if not clean:
         for d in detail:
             print("    " + d)

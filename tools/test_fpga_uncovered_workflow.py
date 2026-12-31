@@ -30,6 +30,7 @@ NAMED = (
     "fpga/test_bringup_arty.py",
     "fpga/test_ext_io_extract.py",
     "fpga/test_ext_io_timing.py",
+    "fpga/test_hold_rtl_batch.py",
     "fpga/test_play_song.py",
     "fpga/test_record_compare.py",
     "fpga/test_uart_host_hold_refused.py",

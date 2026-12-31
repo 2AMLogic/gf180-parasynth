@@ -1,0 +1,193 @@
+{
+ "what": "#306: release displacement the capture analysis fails, per held command",
+ "steps_frames": [
+  96,
+  240,
+  480,
+  960,
+  1440
+ ],
+ "commands": {
+  "held-default": {
+   "caught_from_frames": 96,
+   "by_shift": {
+    "-1440": {
+     "fails": [
+      "gain",
+      "residual",
+      "timing"
+     ],
+     "residual_db": -3.54
+    },
+    "-960": {
+     "fails": [
+      "gain",
+      "residual",
+      "timing"
+     ],
+     "residual_db": -5.25
+    },
+    "-480": {
+     "fails": [
+      "gain",
+      "residual",
+      "timing"
+     ],
+     "residual_db": -9.47
+    },
+    "-240": {
+     "fails": [
+      "gain",
+      "residual",
+      "timing"
+     ],
+     "residual_db": -14.03
+    },
+    "-96": {
+     "fails": [
+      "timing"
+     ],
+     "residual_db": -20.41
+    },
+    "0": {
+     "fails": [],
+     "residual_db": -29.7
+    },
+    "96": {
+     "fails": [
+      "timing"
+     ],
+     "residual_db": -20.45
+    },
+    "240": {
+     "fails": [
+      "gain",
+      "residual",
+      "timing"
+     ],
+     "residual_db": -13.92
+    },
+    "480": {
+     "fails": [
+      "gain",
+      "residual",
+      "timing"
+     ],
+     "residual_db": -9.47
+    },
+    "960": {
+     "fails": [
+      "residual"
+     ],
+     "residual_db": -17.97
+    },
+    "1440": {
+     "fails": [
+      "gain",
+      "residual",
+      "timing"
+     ],
+     "residual_db": -11.14
+    }
+   }
+  },
+  "held-m5a-saw": {
+   "caught_from_frames": null,
+   "by_shift": {
+    "-1440": {
+     "fails": [],
+     "residual_db": -25.42
+    },
+    "-960": {
+     "fails": [],
+     "residual_db": -28.81
+    },
+    "-480": {
+     "fails": [],
+     "residual_db": -34.23
+    },
+    "-240": {
+     "fails": [],
+     "residual_db": -38.27
+    },
+    "-96": {
+     "fails": [],
+     "residual_db": -40.46
+    },
+    "0": {
+     "fails": [],
+     "residual_db": -40.79
+    },
+    "96": {
+     "fails": [],
+     "residual_db": -39.87
+    },
+    "240": {
+     "fails": [],
+     "residual_db": -37.4
+    },
+    "480": {
+     "fails": [],
+     "residual_db": -33.54
+    },
+    "960": {
+     "fails": [],
+     "residual_db": -28.4
+    },
+    "1440": {
+     "fails": [],
+     "residual_db": -25.12
+    }
+   }
+  },
+  "held-m5a-pulse": {
+   "caught_from_frames": null,
+   "by_shift": {
+    "-1440": {
+     "fails": [],
+     "residual_db": -25.44
+    },
+    "-960": {
+     "fails": [],
+     "residual_db": -28.83
+    },
+    "-480": {
+     "fails": [],
+     "residual_db": -34.26
+    },
+    "-240": {
+     "fails": [],
+     "residual_db": -38.31
+    },
+    "-96": {
+     "fails": [],
+     "residual_db": -40.52
+    },
+    "0": {
+     "fails": [],
+     "residual_db": -40.86
+    },
+    "96": {
+     "fails": [],
+     "residual_db": -39.93
+    },
+    "240": {
+     "fails": [],
+     "residual_db": -37.45
+    },
+    "480": {
+     "fails": [],
+     "residual_db": -33.57
+    },
+    "960": {
+     "fails": [],
+     "residual_db": -28.42
+    },
+    "1440": {
+     "fails": [],
+     "residual_db": -25.13
+    }
+   }
+  }
+ }
+}

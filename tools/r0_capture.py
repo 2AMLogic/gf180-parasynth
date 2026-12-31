@@ -668,6 +668,30 @@ def live_identity_problems(rec: dict, *, allow_synthetic: bool = False) -> list:
     return probs
 
 
+def release_resolution_problems(rec: dict) -> list:
+    """Has any displaced release been SEEN to fail against this audio?
+
+    A live schedule makes the release comparable; it does not make the
+    comparison able to see an error. The M5A presets' slow release moved 30 ms
+    still passes (-25 dB against the -20 dB residual limit), so "compared"
+    there would claim what was never shown. The sweep
+    (tools/r0_release_resolution.py) records the smallest displacement from
+    which every one fails, bound to the WAV it was measured on.
+
+    Defeating input: a hand-typed frame count beside the right WAV hash
+    passes; only re-running the sweep checks the number."""
+    res = rec.get("release_resolution")
+    if not isinstance(res, dict) or res.get("wav_sha256") != rec.get("wav_sha256") \
+            or not res.get("wav_sha256"):
+        return ["no release-displacement sweep bound to this reference's audio"]
+    frames = res.get("caught_from_frames")
+    if not _is_int(frames) or frames <= 0:
+        return ["no tested displacement of this release fails the comparison (up to "
+                f"{res.get('largest_tested_frames')} frames); missing observation: a "
+                "measurement that resolves this release's timing"]
+    return []
+
+
 def release_qualification(ref: dict, host_plan: dict | None, *,
                           allow_synthetic: bool = False) -> tuple:
     """(qualified, why) -- may this held take's RELEASE be compared?
@@ -696,7 +720,7 @@ def release_qualification(ref: dict, host_plan: dict | None, *,
     if bad:
         return False, "release NOT EVALUATED: " + "; ".join(bad)
     ident = (live_identity_problems(rec, allow_synthetic=allow_synthetic)
-             + reference_hold_problems(sched))
+             + reference_hold_problems(sched) + release_resolution_problems(rec))
     if ident:
         return False, "release NOT EVALUATED: " + "; ".join(ident)
     bind = sched.get("hold_timing") or {}

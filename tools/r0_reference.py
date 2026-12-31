@@ -357,6 +357,22 @@ def stage(manifest: dict, dest: pathlib.Path) -> list:
     return moved
 
 
+def dry_run_capture(key: str, spec: dict, prefix) -> str:
+    """The pinned command's dry-run capture at `prefix`; REFUSES unless its
+    bytes are the manifest's. Returns their digest."""
+    import uart_host as uh
+    argv = ["--dry-run"] + cli_argv(spec["command"]) + ["--capture", str(prefix)]
+    with contextlib.redirect_stdout(io.StringIO()):
+        rc = uh.main(argv)
+    if rc != 0:
+        raise Refused(f"{key}: the CLI refused its own manifest command (exit {rc})")
+    got = sha256_file(f"{prefix}.cmds")
+    if got != spec["cmds_sha256"]:
+        raise Refused(f"{key}: CLI bytes {got[:12]} differ from the manifest's pinned "
+                      f"{spec['cmds_sha256'][:12]} -- not the released command")
+    return got
+
+
 def render_one(key: str, spec: dict, manifest: dict, out: pathlib.Path,
                tail_s: float, schedule: str = "dry-run") -> dict:
     import uart_host as uh
@@ -365,15 +381,7 @@ def render_one(key: str, spec: dict, manifest: dict, out: pathlib.Path,
     work.mkdir(parents=True, exist_ok=True)
     prefix = work / "capture"
     iid = manifest["image_id"]
-    argv = ["--dry-run"] + cli_argv(spec["command"]) + ["--capture", str(prefix)]
-    with contextlib.redirect_stdout(io.StringIO()) as so:
-        rc = uh.main(argv)
-    if rc != 0:
-        raise Refused(f"{key}: the CLI refused its own manifest command (exit {rc})")
-    got = sha256_file(f"{prefix}.cmds")
-    if got != spec["cmds_sha256"]:
-        raise Refused(f"{key}: CLI bytes {got[:12]} differ from the manifest's pinned "
-                      f"{spec['cmds_sha256'][:12]} -- not the released command")
+    got = dry_run_capture(key, spec, prefix)
     replay_prefix = prefix
     fixture = rolling_fixture(spec["command"])
     live = None
@@ -439,21 +447,27 @@ def render_one(key: str, spec: dict, manifest: dict, out: pathlib.Path,
     if probs:
         raise Refused(f"{key}: the replay did not compile the image's sources: "
                       + "; ".join(probs[:4]))
+    stimulus = sha256_file(f"{replay_prefix}.cmds")
+    if live is not None and rid["identity"].get("stimulus") != stimulus:
+        raise Refused(f"{key}: the reference replay consumed a different stimulus "
+                      "from the live host capture")
     ok, comp, detail = vub.analyze(run)
     if live is not None:
         import hold_timing as ht
         live["rtl_hold"] = ht.rtl_hold_verdict(vub._rows(run["files"]["wrs"]),
                                                live["hold_timing"]["requested_hold_frames"],
                                                live["hold_timing"]["hold_bound_frames"])
-        if live["rtl_hold"]["verdict"] != ht.PASS:
-            raise Refused(f"{key}: the RTL did not deliver the live schedule's hold: "
+        if live["rtl_hold"]["verdict"] == ht.REFUSED:
+            raise Refused(f"{key}: the RTL hold could not be measured: "
                           f"{live['rtl_hold']['reason']}")
+        if any(comp.get(k) for k in ("i2s_incomplete", "report_missing", "segment_mismatch")):
+            raise Refused(f"{key}: the reference replay is incomplete: {detail[:5]}")
     i2s = read_i2s(run["files"]["i2s"])
     lr = int(np.count_nonzero(i2s[:, 0] != i2s[:, 1]))
     rec = {"schema": IMAGES[iid]["ref_schema"], "image_id": iid,
            "command_id": key, "command": spec["command"],
            "cmds_sha256": got, "packets": spec.get("packets"),
-           "replayed_stimulus_sha256": sha256_file(f"{replay_prefix}.cmds"),
+           "replayed_stimulus_sha256": stimulus if live is None else rid["identity"]["stimulus"],
            "image": {k: manifest["image"][k] for k in ("bitstream_sha256", "routed_dcp_sha256",
                                                         "source_commit")},
            "release": manifest["release"],
@@ -469,8 +483,10 @@ def render_one(key: str, spec: dict, manifest: dict, out: pathlib.Path,
            "peak_lsb": int(np.abs(i2s[:, 0].astype(np.int32)).max())}
     if live is not None:
         rec["schedule"] = live
-    if not ok:
+    if not ok or (live is not None and live["rtl_hold"]["verdict"] != ht.PASS):
         rec["verdict"] = "FAIL"
+        if live is not None:
+            (out / f"{key}.json").write_text(json.dumps(rec, indent=1, sort_keys=True) + "\n")
         return rec
     if lr:
         raise Refused(f"{key}: L != R on {lr} periods; {manifest['label']} is dual-mono "

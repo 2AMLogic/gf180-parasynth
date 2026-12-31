@@ -1,6 +1,6 @@
 {
  "what": "#306 after: the production CLI's held-note path on the scripted device",
- "tree": "d6c3f5aff1182a943ddd54458600c04e11c2e2ce",
+ "tree": "2716ee1b937763610cf8417587e9fbae7e499986",
  "dirty_paths": [],
  "commands": {
   "selection": ".venv/bin/python fpga/hold_timing.py table --set selection --json F",
@@ -2247,7 +2247,11 @@
    "stderr_tail": "uart_host: REFUSED -- hold_frames 96 is shorter than the 97-frame minimum this link can deliver at 115200 baud: the gate-off packet cannot be accepted before its own due (hold_min_frames)",
    "device_errors": [],
    "host_timeline": [],
-   "host_record": null,
+   "host_record": {
+    "schema": "hold-timing/1",
+    "verdict": "REFUSED",
+    "reason": "hold_frames 96 is shorter than the 97-frame minimum this link can deliver at 115200 baud: the gate-off packet cannot be accepted before its own due (hold_min_frames)"
+   },
    "device": null,
    "ambiguous": "0 voice GATE_ON writes executed, not one",
    "condition": {
@@ -2278,7 +2282,11 @@
    "stderr_tail": "uart_host: REFUSED -- hold_frames 4 is shorter than the 97-frame minimum this link can deliver at 115200 baud: the gate-off packet cannot be accepted before its own due (hold_min_frames)",
    "device_errors": [],
    "host_timeline": [],
-   "host_record": null,
+   "host_record": {
+    "schema": "hold-timing/1",
+    "verdict": "REFUSED",
+    "reason": "hold_frames 4 is shorter than the 97-frame minimum this link can deliver at 115200 baud: the gate-off packet cannot be accepted before its own due (hold_min_frames)"
+   },
    "device": null,
    "ambiguous": "0 voice GATE_ON writes executed, not one",
    "condition": {
@@ -2321,7 +2329,11 @@
      "rtt_frames": 41.67
     }
    ],
-   "host_record": null,
+   "host_record": {
+    "schema": "hold-timing/1",
+    "verdict": "REFUSED",
+    "reason": "hold_frames 40000 cannot be delivered as one scheduled note-off: event 0: due 40459 (+anchor 9) is inside the wrap guard. The device reasons about dues within +-32768 frames; use a shorter hold"
+   },
    "device": null,
    "ambiguous": "0 voice GATE_ON writes executed, not one",
    "condition": {
@@ -2398,7 +2410,11 @@
      "device_frame": 2468
     }
    ],
-   "host_record": null,
+   "host_record": {
+    "schema": "hold-timing/1",
+    "verdict": "REFUSED",
+    "reason": "the device answered the gate-off with ERR due in the past or out of order (code 3): the 97-frame deadline was missed on this link"
+   },
    "device": {
     "on": 1793,
     "off": 2260,
