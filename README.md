@@ -51,11 +51,11 @@ Every case is in [`docs/scorecard/BOARD.md`](docs/scorecard/BOARD.md). **Coverag
 ### Rate, measured from git
 
 <!-- HISTORY:BEGIN -->
-Measured from git, not remembered. **4968 commits over 2496 hours.**
+Measured from git, not remembered. **4978 commits over 2499 hours.**
 
 | | now | per hour |
 |---|---:|---:|
-| tests | 7366 | 3.0 |
+| tests | 7371 | 2.9 |
 | injected controls | 511 | 0.2 |
 | bit-exact verifiers | 9 | — |
 | lines of RTL | 11,261 | 5 |
