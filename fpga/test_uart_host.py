@@ -609,3 +609,56 @@ def test_read_returns_a_reply_that_arrives_mid_iteration_at_once(k):
     ser.sim.outbox.append((clock.peek(1) + k * step, reply))
     assert ser.read(8) == reply
     assert clock.peek() < deadline, (clock.peek(), deadline)
+
+
+# ---- one preset resolution per command (#2411) ------------------------------
+def test_one_preset_per_command(tmp_path, monkeypatch):
+    import hashlib, json
+    from pathlib import Path
+    from unittest.mock import patch
+    import selected_preset as sp
+    import uart_host as uh
+    monkeypatch.syspath_prepend(str(Path(uh.HERE) / "release"))
+    import qualified_domain as qd
+
+    src = sp.score.MANIFEST
+    doc = json.loads(src.read_bytes())
+    wav = src.parent / doc["audio"]["file"]
+    doc["audio"]["file"] = str(wav)
+    local = tmp_path / "manifest.json"
+    first = json.dumps(doc).encode()
+    local.write_bytes(first)
+    monkeypatch.setattr(sp.score, "MANIFEST", local)
+    doc["timeline"]["segments"][0]["measurements"][0]["envelope"]["attack_10_90_ms"] = 22
+    incoming = tmp_path / "replacement"
+    incoming.write_text(json.dumps(doc))
+    read = Path.read_bytes
+    digests = []
+    original = sp.definition
+
+    def replace_after_wave(path):
+        data = read(path)
+        if path == wav and incoming.exists():
+            incoming.replace(local)
+        return data
+
+    def watch(name):
+        result = original(name)
+        digests.append(result["reference_manifest_sha256"])
+        return result
+
+    monkeypatch.setattr(Path, "read_bytes", replace_after_wave)
+    monkeypatch.setattr(sp, "definition", watch)
+    def capture():
+        with patch.object(qd, "check_patch", wraps=qd.check_patch) as check:
+            assert uh.main(["--dry-run", "run", "--preset", "m5a-saw", "--note", "72",
+                            "--fixture", "none", "--capture", str(tmp_path / "take")]) == 0
+        rows = json.loads((tmp_path / "take.plan.json").read_bytes())["rows"]
+        attack, = (r["expect"]["data"] for r in rows
+                   if r["kind"] == "write" and r["expect"]["addr"] == 0x10)
+        return attack, check.call_args.args[0]["amp"][0]
+    assert capture() == (38131, 38131)
+    assert not incoming.exists()
+    assert digests == [hashlib.sha256(first).hexdigest()]
+    assert capture() == (12720, 12720)
+    assert digests[1:] == [hashlib.sha256(local.read_bytes()).hexdigest()]
