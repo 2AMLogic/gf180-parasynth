@@ -208,7 +208,7 @@
       "name": "Fits a real shuttle padframe",
       "group": "silicon",
       "class": "implementation",
-      "blocked": "LibreLane half-slot, in flight: padcells 0 -> 754 placed with all 5 wafer.space IP macros, 73.07 % core utilisation, drum_regs 3,520/3,520 flops placed on the run's own DEF. Detailed routing has NOT completed (iteration 60 of a 64 cap, 1 Metal2 short), so there is no final router DRC count, no post-route antenna check and no post-route STA at any corner. The verdict this node will read is pnr/shuttle/evidence/halfslot-verdict.json ('passed' = the AREA question only); finish it with pnr/shuttle/finish_halfslot.py finish. docs/pnr-shuttle-halfslot.md, PR #348",
+      "blocked": "LibreLane half-slot run LOST before harvest: its only copy was on fleet host loom-worker-1, which was terminated with its root volume on 2026-11-23, and nothing from the route was committed. The last committed evidence is step 42-openroad-stamidpnr-3, before detailed routing (pnr/shuttle/evidence/halfslot-metrics.json): padcells 0 -> 754 placed with all 5 wafer.space IP macros, 73.07 % core utilisation. The drum_regs 3,520/3,520 flop cross-check was read from the run's own DEF and can no longer be re-run. There is no final router DRC count, no post-route antenna check and no post-route STA at any corner, and pnr/shuttle/evidence/halfslot-verdict.json was never written, so pnr/shuttle/finish_halfslot.py has nothing left to finish. A post-route answer needs a new route, which is held by #33 (paused behind #282); whether that route is still wanted is open question 3 in docs/ROADMAP.md. docs/pnr-shuttle-halfslot.md, #353",
       "deps": [
         "S1"
       ]

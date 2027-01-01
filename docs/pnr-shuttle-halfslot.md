@@ -6,6 +6,29 @@ gf180mcu project template's **half-height (1×0.5) slot**, with the template's o
 padring, its five mandatory IP cells, and LibreLane 3 — a different toolchain, so
 nothing here is transferred from the ORFS result.
 
+> **Status, 2027-01-01 (#353): this run no longer exists, and its route was never
+> harvested.** The run directory lived only on a fleet host, `loom-worker-1`. That host
+> was terminated with its root volume on 2026-11-23 (apply record on 2AMLogic/2am#8378),
+> and fleet hosts are outside the snapshot policy. No copy was found in this repository
+> or on the three crew hosts that were looked at. Two of those looks were bounded
+> rather than full disk searches, and the third did not record its extent. AWS was not
+> queried for a manual snapshot and the other crew hosts were not inspected. So "lost"
+> here means *no known copy*, not *proven destroyed*. The search is recorded on #353.
+>
+> - **The last committed evidence is step `42-openroad-stamidpnr-3`, before detailed
+>   routing** (`pnr/shuttle/evidence/halfslot-metrics.json`). Every generated block on
+>   this page is frozen as it stood at that step. Where one says the run "has not
+>   completed" or "has not reached" something, read *nothing later was ever recorded*.
+> - **There is no router violation count, no post-route antenna check and no post-route
+>   timing, and this run can no longer supply them.** A read-only check on 2026-10-15
+>   (#353) found the router's final `.def`, `.odb` and `.drc` on the host. It recorded
+>   no violation count and did not say whether `state_out.json` existed, and no copy
+>   off the host is recorded. So the route's outcome is *unknown*: not a pass, and not
+>   a fail.
+> - **A post-route answer needs a new route.** That is held by #33, which is paused
+>   behind #282, and whether the joined-chip route is still wanted is open question 3 in
+>   [`ROADMAP.md`](ROADMAP.md). Do not start one on the strength of this page.
+
 **Read the caveats in §5 before quoting any number from this page.** In particular
 this run **skipped every sign-off checker** (KLayout DRC, Magic DRC, Netgen LVS,
 the GDS XOR, the density and antenna decks) and ran **no gate-level simulation**.
@@ -27,10 +50,11 @@ computed that the design would sit near **40 % utilisation** there. That figure 
 explicitly labelled *arithmetic on their measured core, not a routed result*, and
 this repository has withdrawn three area projections, so it stood as a hypothesis.
 
-**This page is what the flow has measured so far, and the verdict table says which
-questions it has not answered.** Every table below is generated from the run's own
-metrics by `pnr/shuttle/report_halfslot.py`, re-run with one command as the flow
-progresses; nothing on the page is typed. That matters because an earlier draft of
+**This page is what the flow had measured when its last evidence was committed, and
+the verdict table says which questions it has not answered.** Every table below was
+generated from the run's own metrics by `pnr/shuttle/report_halfslot.py` rather than
+typed. None can be regenerated now, because that script needs the run directory.
+Generating them mattered because an earlier draft of
 this page, written while the run was still in global placement, asserted that measured
 utilisation would come in *below* the ORFS route's 60.1 % and read the gap as margin.
 It came in **above**. The prose was a prediction wearing the clothes of a result, and
@@ -40,8 +64,9 @@ the fix was to compute the comparison rather than to correct it.
 paragraph's** — the page was first published while the route was still running, and a
 sentence describing that state went stale within the hour. A condition the run did not
 reach reads *not measured*, which is a different outcome from failing, and the table
-keeps them apart. `pnr/shuttle/evidence/halfslot-verdict.json` is the same verdict as
-data, and is what `docs/dag.json` node `S2` reads.
+keeps them apart. `pnr/shuttle/evidence/halfslot-verdict.json` was meant to carry the
+same verdict as data for `docs/dag.json` node `S2`. It was never committed, so `S2`
+reads no evidence file and is blocked by its own declaration.
 
 **And the verdict is split in two on purpose.** "Does the joined chip fit one half
 slot" is #33's question; "is this layout clean" is a different question with a much
@@ -49,6 +74,13 @@ longer condition list, nearly all of which (§5) this run did not run at all. Fo
 them together would let a route that finishes with a handful of router shorts report
 as *does not fit*, and send a decision about dies per wafer to a human on the strength
 of a routing artefact.
+
+The table below is the older, single-table form. The generator was split in two in
+`5ab7958`, after this page was last generated, and the page was not regenerated before
+the run was lost. On the committed metrics the generator on `main` gives the same verdicts:
+the same two **yes** rows, and *not measured* for the route and for timing. It moves
+the router's violation count to a separate "is the layout clean" table, which also
+reads *not measured*.
 
 ### Verdict
 
@@ -82,9 +114,9 @@ of a routing artefact.
 | pad cells | `gf180mcu_fd_io` |
 | clock | 81.38 ns = **12.288 MHz**, the architecture's core clock — same period as `pnr/orfs/synth_top/constraint.sdc` |
 | die / core | **fixed inputs**, from the template's own `librelane/slots/slot_1x0p5.yaml`, copied byte for byte and not edited |
-| reproduce | `pnr/shuttle/run_librelane.py full` (`--help`, and `check` runs the preconditions without starting a tool) |
+| reproduce | `pnr/shuttle/run_librelane.py full` (`--help`, and `check` runs the preconditions without starting a tool). That is a **new** route, which is held by #33 |
 | host | **not** a sanctioned one — see §7 |
-| committed evidence | `pnr/shuttle/evidence/halfslot-metrics.json` — every metric below with the step that wrote it (`check_route.py metrics`). The run directory itself is gigabytes and gitignored. |
+| committed evidence | `pnr/shuttle/evidence/halfslot-metrics.json` — every metric below with the step that wrote it (`check_route.py metrics`). The run directory itself was gigabytes and gitignored, and no longer exists. |
 | flop census | `pnr/shuttle/evidence/flop-census.json` (`check_route.py census`) |
 
 The upstream template drives LibreLane from a Nix shell. There is no Nix on the
@@ -244,6 +276,12 @@ The flow's own count of sequential cells anywhere on the die is **12,275** (`des
 
 <!-- END measured:crosscheck -->
 
+**The "flops placed" column above can no longer be re-derived.** It was read from the
+run's DEF by `check_route.py verify`. The DEF went with the run directory, and no
+committed file holds the per-block counts. What still has a committed source is the
+"declared" column (`pnr/shuttle/evidence/flop-census.json`) and the 12,275 total
+(`design__instance__count__class:sequential_cell` in `halfslot-metrics.json`).
+
 ### 4.5 The router's own violation count, from both places that hold it
 
 Where this page says "DRC" it means **this number** — the detailed router checking its
@@ -253,6 +291,12 @@ sign-off by an unknown amount.
 
 <!-- BEGIN measured:router -->
 <!-- END measured:router -->
+
+**That block is empty because the route was never harvested, not because the router
+found nothing. Empty is not zero.** `report_halfslot.py` fills it from
+`route__drc_errors` and from the router's own log. The committed metrics stop before
+detailed routing, the log went with the run directory, and no committed revision of
+this page ever held a count here.
 
 ### 4.6 What the router's iteration schedule cost
 
@@ -264,10 +308,19 @@ draft of §6.5 assumed it did not, and was wrong. Generated from the router's ow
 <!-- BEGIN measured:iterations -->
 <!-- END measured:iterations -->
 
+**Empty for the same reason, and it will stay empty for this run.** The table was to be
+generated from the router's log by `report_halfslot.plateaus()`. The log is gone, and no
+committed revision of this page ever held the table. The only per-iteration figures
+that exist are the ones written into §6.5's prose, and they can no longer be checked.
+
 ## 5. What this run does **not** show
 
 Stated positively so it cannot be read as a claim by omission.
 
+- **No post-route result of any kind.** The route was never harvested and the run
+  directory is gone (status note at the top). There is no router violation count, no
+  post-route antenna check and no post-route timing. Each is *not measured*, which is
+  not the same as failed.
 - **No sign-off DRC.** `run_librelane.py full` passes `--skip` for
   `KLayout.DRC`, `Magic.DRC`, `KLayout.Antenna`, `KLayout.Density`,
   `Netgen.LVS`, `KLayout.XOR` and `OpenROAD.IRDropReport`, and for each one's
@@ -374,10 +427,16 @@ amount — which is a further reason §5's "no sign-off DRC" caveat is not a for
 
 ### 6.5 `DRT_OPT_ITERS` is a count, not a budget, and the cost per iteration spans 24×
 
-**OpenROAD 2026-02-17 via LibreLane 3.1.0.dev2, `DRT_OPT_ITERS = 64`.** The
-per-iteration measurement is §4.6 on `feature/issue-33` (PR #348), generated from the
-router's log by `report_halfslot.plateaus()`. The figures below are the ones that
-branch's commit `f5a92b1` records, and §4.6 supersedes them when it lands.
+**OpenROAD 2026-02-17 via LibreLane 3.1.0.dev2, `DRT_OPT_ITERS = 64`.** **The
+per-iteration figures in this section are not reproducible, and none of them should be
+quoted as a measurement.** They were taken from the router's log while the run was
+live. They survive only in this prose and in the message of commit `347e11c`, which
+the text below cites by its earlier id on `feature/issue-33`, `f5a92b1` (PR #348; that
+id is not on `main`). §4.6 was meant to supersede them with a table generated from
+that log by `report_halfslot.plateaus()`. It never did: no committed revision of this
+page holds that table, and the log was lost with the run directory. The prose also
+gives the plateau two lengths, 16 iterations and iterations 35 to 52 (18 of them), and
+with the log gone that cannot be settled.
 
 **This finding was wrong before it was right, twice.** The first draft said *"the
 detailed router spends hours on iterations that improve nothing"*. It proposed
@@ -397,8 +456,9 @@ through the same lagging-source failure as §6.1.
 What survives is narrower. `DRT_OPT_ITERS` bounds the router's effort by an
 **iteration count**, but the cost of an iteration on this design varies enormously.
 `guides tiles` iterations take seconds. `stubborn tiles` iterations take 2.9 to 71.4
-minutes of wall clock, a 24× spread. So an iteration count is not a usable proxy for
-effort: the same cap means minutes on one design and most of a day on another. There
+minutes of wall clock, a 24× spread (both as recorded from the lost log). So an
+iteration count is not a usable proxy for effort: the same cap means minutes on one
+design and most of a day on another. There
 is no way to say "spend at most N hours", and no way to see the schedule (including a
 plateau and its later recovery) without parsing the log by hand. `FlexDR::main()`
 exits only on zero markers or the iteration cap (checked against OpenROAD `master`
@@ -430,11 +490,14 @@ args every iteration.
 
 ## 7. What has not been done, and by whom
 
-- **The run was not on a sanctioned host.** It was started on a shared Loom dispatch
-  worker by a sweep attempt that then died, leaving it running with no session behind
-  it (filed as #310). `CLAUDE.md` places work of this size on the pinned build box.
-  Nothing about the *numbers* is affected — but the eight-thread router was competing
-  with other sweeps for eight cores, and the completing run belongs on the box.
+- **The run was not on a sanctioned host, and that is how it was lost.** It was started
+  on a shared Loom dispatch worker by a sweep attempt that then died, leaving it running
+  with no session behind it (filed as #310). `CLAUDE.md` places work of this size on the
+  pinned build box. Nothing about the committed *numbers* is affected, but the
+  eight-thread router was competing with other sweeps for eight cores, and the run
+  directory existed only on that worker's root volume. The worker was terminated on
+  2026-11-23 with nothing harvested (status note at the top). A new route belongs on
+  the box.
 - **The run had to be carried forward across two sessions, and the mechanism is a
   deliverable rather than a footnote.** `ERROR_ON_TR_DRC` defaults true, so a route
   ending with even one router violation aborts the flow at `Checker.TrDRC` — *before*
@@ -445,10 +508,12 @@ args every iteration.
   tail — wait for the router, resume, regenerate evidence and this page — on disk
   rather than in an agent's context, and REFUSES rather than reporting if the route
   recorded no state.
-  **So the DRC count in §4.5 is a route that would have aborted the flow, carried past
-  the abort by `-c ERROR_ON_TR_DRC=false` for that run only, not a route that passed a
-  checker.** The override is on the command line and not in the committed config, so a
-  future clean run still stops; a test asserts it stays out of `config.yaml`.
+  **That tail never reached a harvest: the detached `finish` watcher stopped logging
+  before it harvested anything (#353), so §4.5 holds no count. Had it run, the count
+  would have been a route that would have aborted the flow, carried past the abort by
+  `-c ERROR_ON_TR_DRC=false` for that run only, not a route that passed a checker.**
+  The override is on the command line and not in the committed config, so a future
+  clean run still stops; a test asserts it stays out of `config.yaml`.
 - **Where the resume starts was wrong before it was right, and the wrong version would
   have looked fine.** The obvious resume point is `OpenROAD.RCX` — the first step that
   produces anything this page was missing. It is also nine steps too late. Between the
@@ -459,14 +524,15 @@ args every iteration.
   antenna check, and the flow would have reported success — the same shape as
   klayout-tools#2086, self-inflicted. The resume starts at
   `Odb.RemoveRoutingObstructions`, the first step after the route, so everything runs.
-- **Where the run directory lives is not where LibreLane put it.** LibreLane writes
+- **Where the run directory lived was not where LibreLane put it.** LibreLane writes
   its run beside the design config, inside the worktree. This worktree was moved aside
   and recreated while the container was routing; a bind mount follows the inode, so
   the router kept writing into the moved copy while its state files still named the
-  original path. The run is intact and its absolute paths are still right, but a new
-  container started from the recreated tree would mount a tree with no run in it.
-  `finish_halfslot.py relocate` is that repair, and it refuses to do it under a live
-  container.
+  original path. At the time the moved copy was whole and its absolute paths were still
+  right, but a new container started from the recreated tree would have mounted a tree
+  with no run in it. `finish_halfslot.py relocate` is that repair, and it refuses to do
+  it under a live container. Nothing records it being applied to this run, which is now
+  gone. It remains for a future one.
 - **The tool findings in §6 were filed, or declined with a reason, under #342:**
 
   | finding | outcome |
@@ -482,8 +548,11 @@ args every iteration.
   fallback was not needed. **Correcting a filing is a different story.** The token that
   created #11537 cannot comment on, edit or close it, so the access gap is real for
   follow-up, even though it is not for creation.
-- **Re-running the report.** `pnr/shuttle/report_halfslot.py <run-dir>` regenerates
-  every table above and rewrites `evidence/halfslot-verdict.json`; `--check` exits
-  non-zero if the page on disk is stale.
+- **Re-running the report is not possible for this run.**
+  `pnr/shuttle/report_halfslot.py <run-dir>` regenerates every table above and writes
+  `evidence/halfslot-verdict.json`; `--check` exits non-zero if the page on disk is
+  stale. Both need the run directory, so neither can be run, and the generated blocks
+  stay as they stood at step 42. Pointed at a new run, the same command replaces them
+  with that run's tables.
 
 <!-- generated-from: halfslot step 42-openroad-stamidpnr-3 by pnr/shuttle/report_halfslot.py -->

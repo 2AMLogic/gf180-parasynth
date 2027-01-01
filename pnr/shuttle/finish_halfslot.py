@@ -7,6 +7,14 @@ post-route result without a session having to sit on it.
     ./finish_halfslot.py relocate --from S --to D  # move a run back under the worktree
     ./finish_halfslot.py finish   --stray-run S    # wait, relocate, resume, report
 
+STATUS, 2027-01-01 (#353).  The run this was written for no longer exists.  Its only
+copy was on a fleet host that was terminated on 2026-11-23 before anything was
+harvested, so there is nothing left for ``finish`` or ``relocate`` to act on.  The two
+sections below are the history of why the driver has the shape it has, in the tense of
+September 2026: "this run", "is intact" and ``/home/ubuntu/loom-run-i33`` describe a
+run that is gone.  The driver itself is unchanged and is for a future run, which is a
+new route and is held by #33.  ``docs/pnr-shuttle-halfslot.md`` has the record.
+
 WHY THIS EXISTS AT ALL.  ``docs/pnr-shuttle-halfslot.md`` §7 says the run "was not
 finished": it was still in ``OpenROAD.DetailedRouting`` when the page was generated,
 and the sweep that started it had already died.  Finishing it is three commands
