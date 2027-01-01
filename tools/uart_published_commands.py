@@ -30,7 +30,10 @@ PRECONDITIONS, refused (exit 2) rather than reported: each record exists and
 publishes exactly the number of byte-pinned commands in EXPECTED, HELD held
 notes among them -- so a record that lost its `cmds_sha256` keys cannot pass
 with nothing compared -- and each `command` string starts with the prefix the
-argv is cut from.
+argv is cut from. A refusal raised inside the CLI (a named preset whose
+reference audio no longer matches its manifest) is refused here too. A
+command the CLI itself declines with exit 2 is NOT: the record says that
+command plays, so that row DIFFERS.
 
 CONTROLS, and what each family is BLIND to (docs/verification-rules.md rule
 4). Both add one LSB to the VOL register the host's `preset_regs` returns:
@@ -270,7 +273,11 @@ def main(argv=None) -> int:
         ap.error("--expect-fail is the control's verdict: it needs --inject")
     try:
         results = compare(a.inject)
-    except Refused as exc:
+    except refusal.Refused as exc:
+        # the base, not this module's class: a refusal raised INSIDE the CLI --
+        # a damaged reference leaves `uart_host.main` as
+        # `selected_preset.Refused` -- is a comparison that could not run, and
+        # naming only our own class would let it out as a traceback at exit 1
         print(f"uart_published_commands: REFUSED -- {exc}", file=sys.stderr)
         return exit_contract.REFUSED
     print(render(results))

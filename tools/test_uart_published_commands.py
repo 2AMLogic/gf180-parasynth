@@ -167,6 +167,50 @@ def test_a_missing_record_is_refused(tmp_path, monkeypatch, capsys):
     assert "REFUSED -- cannot read the published record baseline-2025.1.json" in capsys.readouterr().err
 
 
+def test_a_refusal_raised_inside_the_cli_is_refused_not_a_traceback(monkeypatch, capsys):
+    """A named preset whose reference fails its hash check leaves
+    `uart_host.main` as `selected_preset.Refused` -- a sibling of this tool's
+    class. The comparison could not run: REFUSED, exit 2, with that reason."""
+    sys.path.insert(0, str(ROOT / "fpga"))
+    import selected_preset
+
+    def damaged(name):
+        raise selected_preset.Refused("selected preset reference audio differs from frozen manifest")
+
+    monkeypatch.setattr(selected_preset, "definition", damaged)
+    assert upc.main([]) == exit_contract.REFUSED
+    said = capsys.readouterr()
+    assert ("uart_published_commands: REFUSED -- selected preset reference audio differs "
+            "from frozen manifest") in said.err
+    assert "MATCH" not in said.out and "reproduce" not in said.out
+
+
+def test_control_an_implementation_error_inside_the_cli_is_not_relabelled_a_refusal(monkeypatch):
+    """The handler catches refusals by class and nothing wider: a KeyError at
+    the same read is an execution error and leaves as itself."""
+    sys.path.insert(0, str(ROOT / "fpga"))
+    import selected_preset
+
+    def broke(name):
+        raise KeyError("engine profile")
+
+    monkeypatch.setattr(selected_preset, "definition", broke)
+    with pytest.raises(KeyError, match="engine profile"):
+        upc.main([])
+
+
+def test_a_command_the_cli_declines_is_a_row_that_differs(monkeypatch, tmp_path):
+    """The record says the command plays. A CLI that answers it with exit 2
+    disagrees with the record: the row DIFFERS on `rc` and keeps the reason."""
+    sys.path.insert(0, str(ROOT / "fpga"))
+    import uart_host as uh
+    # at 300 baud the default 1920-frame hold is shorter than the upload itself
+    monkeypatch.setattr(uh, "DEFAULT_BAUD", 300)
+    got = upc.emitted(["run", "--note", "45", "--fixture", "none"], tmp_path)
+    assert got["rc"] == 2 and "REFUSED -- hold_frames 1920 is shorter" in got["stderr"]
+    assert "cmds_sha256" not in got
+
+
 def test_expect_fail_needs_an_injection():
     with pytest.raises(SystemExit) as stop:
         upc.main(["--expect-fail"])
