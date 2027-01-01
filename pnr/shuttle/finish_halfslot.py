@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""finish_halfslot.py -- carry the in-flight half-slot LibreLane run to a
+"""finish_halfslot.py -- carry an existing half-slot LibreLane run to a
 post-route result without a session having to sit on it.
 
     ./finish_halfslot.py drc      --run-dir R      # router violations, two sources
@@ -7,25 +7,25 @@ post-route result without a session having to sit on it.
     ./finish_halfslot.py relocate --from S --to D  # move a run back under the worktree
     ./finish_halfslot.py finish   --stray-run S    # wait, relocate, resume, report
 
-WHY THIS EXISTS AT ALL.  ``docs/pnr-shuttle-halfslot.md`` §7 says the run "was not
-finished": it was still in ``OpenROAD.DetailedRouting`` when the page was generated,
-and the sweep that started it had already died.  Finishing it is three commands
-(``run_librelane.py resume``, ``check_route.py``, ``report_halfslot.py``) separated
-by hours of routing, and the last two agents to hold that gap lost it -- one sweep
-exited and stranded the run, one page shipped with two rows reading *not measured*.
-A detached driver is the fix: the commands are ordered on disk rather than in an
-agent's context, so the result survives the session.
+STATUS, 2027-01-01 (#353).  The original run was lost before harvest.
+The only known copy was on loom-worker-1, terminated with its root volume on
+2026-11-23.  Neither ``finish`` nor ``relocate`` can use the archived metrics alone.
+A new route is held by #33.  See ``docs/pnr-shuttle-halfslot.md`` for the search
+and the evidence limits.
+
+WHY THIS EXISTS AT ALL.  The original run was still in ``OpenROAD.DetailedRouting``
+when the page was generated, and the sweep that started it had already died.
+This driver waits for the router, checks its saved state and calls
+``run_librelane.py resume`` if post-route timing has no recorded state.
+It then runs ``check_route.py`` and ``report_halfslot.py``.
 
 WHY ``relocate`` EXISTS, WHICH IS THE UNOBVIOUS PART.  LibreLane writes its run
 directory beside the design config -- inside the worktree.  The worktree holding
 *this* run was moved aside (to ``/home/ubuntu/loom-run-i33``) and recreated while the
 container was still routing.  A bind mount follows the inode, not the path, so the
-container kept writing into the moved directory and its state files still name the
-ORIGINAL worktree path.  So:
-
-  * the run is intact and its absolute paths are still correct,
-  * but a new container started from the recreated worktree would mount a tree with
-    no ``librelane/runs/halfslot`` in it at all.
+container kept writing into the moved directory while its state files still named
+the original worktree path.  A new container started from the recreated worktree
+would have mounted a tree with no ``librelane/runs/halfslot`` in it.
 
 ``run_librelane.py resume`` REFUSES in that situation (by design), which is the right
 behaviour and not a fix.  The fix is to move the run back under the worktree path its
@@ -438,10 +438,9 @@ def finish(run_tag: str, stray_run: str | None, poll: int, timeout: int | None,
     print("[finish_halfslot] router DRC: " + json.dumps(d), flush=True)
 
     if not step_completed(dest, POST_ROUTE_STA):
-        # ERROR_ON_TR_DRC aborts at Checker.TrDRC, BEFORE the steps that produce the
-        # post-route antenna check, the fillers, the parasitics and the per-corner
-        # timing.  Carrying on past it does not silence the DRC count -- see
-        # TR_DRC_OVERRIDE.
+        # Missing post-route STA triggers this resume even for zero violations.
+        # A nonzero count would normally stop Checker.TrDRC before RCX and STA.
+        # The override leaves the count visible.
         rc = 0 if dry_run else run([
             os.path.join(HERE, "run_librelane.py"), "resume",
             "--run-tag", run_tag, "--from", RESUME_FROM,

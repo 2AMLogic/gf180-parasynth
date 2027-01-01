@@ -441,11 +441,9 @@ def crosscheck_section(run_dir: str, m: dict, census: dict) -> str:
 def conditions(m: dict, post: set, src: dict):
     """(fit_checks, clean_checks) as (label, verdict-or-None, evidence) triples.
 
-    Extracted so the markdown verdict and the machine-readable one in
-    ``pnr/shuttle/evidence/halfslot-verdict.json`` -- which is what
-    ``docs/dag.json`` node ``S2`` reads -- cannot drift apart.  A DAG node whose
-    colour is computed from a different predicate than the document a reader sees
-    is the exact failure ``tools/compile_dag.py`` was written to stop.
+    The Markdown and JSON verdicts share a predicate so they cannot drift apart.
+    The JSON is intended for DAG node S2.  The original run was lost before
+    harvest (#353), so S2 remains blocked without an evidence file.
     """
     util = m.get("design__instance__utilization")
     drc = m.get("route__drc_errors")
@@ -729,7 +727,7 @@ def main(argv=None) -> int:
     ap.add_argument("--census", default=os.path.join(HERE, "evidence", "flop-census.json"))
     ap.add_argument("--verdict-json",
                     default=os.path.join(HERE, "evidence", "halfslot-verdict.json"),
-                    help="the verdict as data; docs/dag.json node S2 reads this")
+                    help="output path for the machine-readable fit and layout verdicts")
     ap.add_argument("--check", action="store_true",
                     help="exit 1 if the document on disk differs from the generated one")
     a = ap.parse_args(argv)

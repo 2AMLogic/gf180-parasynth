@@ -176,7 +176,9 @@ def test_finish_does_not_resume_a_flow_that_already_reached_post_route_sta(
     monkeypatch.setattr(fh, "librelane_containers", lambda: [])
     called: list[list[str]] = []
     monkeypatch.setattr(fh, "run", lambda cmd, cwd=None: called.append(cmd) or 0)
-    fh.finish("halfslot", None, poll=0, timeout=0, dry_run=True)
+    # A dry run suppresses every command, even an erroneous resume.
+    assert fh.finish("halfslot", None, poll=0, timeout=0, dry_run=False) == 0
+    assert any(os.path.basename(c[0]) == "report_halfslot.py" for c in called)
     assert not any("resume" in c for c in called)
 
 
@@ -245,21 +247,21 @@ def test_resume_starts_at_the_first_step_after_the_route_not_at_rcx(tmp_path,
     assert resume[resume.index("--from") + 1] == "Odb.RemoveRoutingObstructions"
 
 
-def test_resume_makes_trdrc_non_fatal_on_the_command_line_only(tmp_path, monkeypatch):
-    """The override must not live in the committed config.
-
-    A config that says "do not stop on router DRC" changes what every future run
-    means; the override belongs where a reader of the command sees it.
-    """
+@pytest.mark.parametrize("log, violations", [(CLEAN_LOG, 0), (DRT_LOG, 3)])
+def test_resume_makes_trdrc_non_fatal_on_the_command_line_only(
+        tmp_path, monkeypatch, log, violations):
+    """Missing post-route STA triggers the override even on a clean route (#353)."""
     runs = tmp_path / "librelane" / "runs" / "halfslot"
-    _run(runs, "43-openroad-detailedrouting", log=DRT_LOG,
-         metrics={"route__drc_errors": 3})
+    _run(runs, "43-openroad-detailedrouting", log=log,
+         metrics={"route__drc_errors": violations})
     monkeypatch.setattr(fh, "HERE", str(tmp_path))
     monkeypatch.setattr(fh, "librelane_containers", lambda: [])
     called: list[list[str]] = []
     monkeypatch.setattr(fh, "run", lambda cmd, cwd=None: called.append(cmd) or 0)
-    fh.finish("halfslot", None, poll=0, timeout=0, dry_run=False)
-    resume = next(c for c in called if "resume" in c)
+    assert fh.finish("halfslot", None, poll=0, timeout=0, dry_run=False) == 0
+    resumes = [c for c in called if "resume" in c]
+    assert len(resumes) == 1
+    resume = resumes[0]
     assert "--override-config" in resume
     assert resume[resume.index("--override-config") + 1] == "ERROR_ON_TR_DRC=false"
     cfg = pathlib.Path(__file__).parent / "librelane" / "config.yaml"

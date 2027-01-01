@@ -40,8 +40,10 @@ re-scoped yet; that is #1051, and it is not ratified.
 - **Joined chip (history, still the only routed evidence):** `synth_top` with
   the real `drum_kit` is larger than one quarter slot and routes in two at
   60.1 % utilisation with 0 router DRC errors
-  ([`pnr-synth-top.md`](pnr-synth-top.md)). The half-slot padframe run has not
-  finished detailed routing ([`pnr-shuttle-halfslot.md`](pnr-shuttle-halfslot.md),
+  ([`pnr-synth-top.md`](pnr-synth-top.md)). The half-slot padframe run was lost
+  before its route was harvested: the committed evidence stops at step 42, before
+  detailed routing, and the run directory went with a fleet host that was
+  terminated on 2026-11-23 ([`pnr-shuttle-halfslot.md`](pnr-shuttle-halfslot.md),
   #353). No LVS, no sign-off DRC, no gate-level simulation.
 - **Evidence tier:** `tier: none`, T1 2 of 11 items met (9 testbenches, 10 repo
   hygiene). Item 8 has a report
@@ -126,7 +128,8 @@ and 3 carry `loom:operator`. The causes group as:
   #337 waits on.
 - **Waits on the scope chain:** #1048 and #1051 on #1049; #1088 on a routed
   voice-only top.
-- **Waits on #282:** #33 and its harvest #353 (the joined-chip half-slot
+- **Waits on #282:** #33 (the joined-chip half-slot route; the first run was
+  lost before harvest, recorded under #353, so a post-route answer needs a new
   route), and #23.
 - **Process holds:** #287 (require the trial-release-bound check on `main`),
   #373, #285, #138.
