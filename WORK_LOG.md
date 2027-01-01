@@ -8,6 +8,11 @@ Recorded forge events; merge or closure alone does not establish sound qualifica
 
 ## Entries
 
+### 2026-12-31
+
+- **PR #2405**: [#306] Held-note RTL replay and live-schedule release references; releases the analysis cannot resolve no longer count as compared
+- **Issue #306** (closed): uart_host: live held-note hold overshoots the requested 1920 frames by ~1235 frames (~26 ms)
+
 ### 2026-12-30
 
 - **PR #2403**: Bind Mini V4 render manifests to the verified rig identity
