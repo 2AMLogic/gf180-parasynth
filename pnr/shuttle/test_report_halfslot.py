@@ -14,7 +14,9 @@ ways that branch can be taken wrongly:
 Run: pytest pnr/shuttle/test_report_halfslot.py
 """
 
+import json
 import os
+from pathlib import Path
 import sys
 
 import pytest
@@ -23,6 +25,24 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import check_route as cr        # noqa: E402
 import report_halfslot as rh    # noqa: E402
+
+
+def test_archived_sections_match_the_halfslot_page():
+    """These four measured blocks can be checked without the lost run directory (#353)."""
+    evidence = Path(rh.HERE) / "evidence"
+    archive = json.loads((evidence / "halfslot-metrics.json").read_bytes())
+    census = json.loads((evidence / "flop-census.json").read_bytes())
+    values = {key: row["value"] for key, row in archive["metrics"].items()}
+    sources = {key: row["written_by"] for key, row in archive["metrics"].items()}
+    page = (Path(rh.REPO) / "docs/pnr-shuttle-halfslot.md").read_bytes().decode("utf-8")
+    sections = {
+        "area": rh.area_section(values),
+        "timing": rh.timing_section(values, set(archive["post_route_keys"]), sources),
+        "padframe": rh.padframe_section(values),
+        "growth": rh.growth_section(values, census),
+    }
+    for name, body in sections.items():
+        assert rh.splice(page, f"measured:{name}", body) == page, name
 
 
 def metrics(*, util=0.73, drc=None, pads=754, ss=None, tt=None):
@@ -101,7 +121,6 @@ def test_utilisation_over_one_fails_the_fit_verdict():
 
 
 def _router_run(tmp_path, log, metric):
-    import json
     d = tmp_path / "43-openroad-detailedrouting"
     d.mkdir(parents=True)
     (d / "openroad-detailedrouting.log").write_text(log)
