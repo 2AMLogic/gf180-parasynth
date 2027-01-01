@@ -662,3 +662,172 @@ def test_one_preset_per_command(tmp_path, monkeypatch):
     assert digests == [hashlib.sha256(first).hexdigest()]
     assert capture() == (12720, 12720)
     assert digests[1:] == [hashlib.sha256(local.read_bytes()).hexdigest()]
+
+
+ATTACK = 0x10                     # synth_top_model.A_AMP: the AMP attack register
+HELD_SAW = ["run", "--preset", "m5a-saw", "--note", "72", "--fixture", "none"]
+
+
+def _sent_and_validated(argv, tmp_path):
+    """(the AMP attack the command SENDS, the one `check_patch` was GIVEN, the
+    registers it was given): the real CLI, its capture, and the release
+    validator spied on -- never a value recomputed here."""
+    import json
+    from unittest.mock import patch
+    release = os.path.join(uh.HERE, "release")
+    if release not in sys.path:
+        sys.path.insert(0, release)
+    import qualified_domain as qd
+    prefix = str(tmp_path / "take")
+    with patch.object(qd, "check_patch", wraps=qd.check_patch) as check:
+        assert uh.main(["--dry-run", *argv, "--capture", prefix]) == 0
+    with open(prefix + ".plan.json", "rb") as fh:
+        rows = json.load(fh)["rows"]
+    sent, = (r["expect"]["data"] for r in rows
+             if r["kind"] == "write" and r["expect"]["sec"] == 0 and r["expect"]["addr"] == ATTACK)
+    assert check.call_count == 1
+    given = check.call_args.args[0]
+    return sent, given["amp"][0], given
+
+
+def _two_patches(reference):
+    """The attack register of the frozen manifest and of a replacement whose
+    first measured attack is 22 ms, each resolved on its own. They must differ
+    or the replacement could not be told from the original."""
+    first = reference.sp.definition("m5a-saw")["registers"]["amp"][0]
+    replacement = reference.with_attack_ms(22)
+    reference.replace_manifest(replacement)
+    second = reference.sp.definition("m5a-saw")["registers"]["amp"][0]
+    reference.replace_manifest(reference.encoded())
+    assert first != second, "the replacement manifest must program a different attack"
+    return first, second, replacement
+
+
+def test_the_reference_counter_sees_every_way_of_opening_a_file(reference):
+    """The counter the tests below read, against a known answer: four ways of
+    opening the manifest and two of the audio, none of them the code under
+    test, and a third file that must not be counted."""
+    import io
+    start = reference.counts()
+    reference.manifest.read_bytes()
+    reference.manifest.read_text()
+    open(reference.manifest, "rb").close()
+    io.open(str(reference.manifest)).close()
+    reference.audio.read_bytes()
+    open(os.fsencode(reference.audio), "rb").close()
+    other = reference.manifest.with_name("other.json")
+    other.write_text("{}")
+    other.read_bytes()
+    assert reference.counts() == {"manifest": start["manifest"] + 4, "audio": start["audio"] + 2,
+                                  "definition": start["definition"]}
+    reference.sp.definition("m5a-saw")
+    assert reference.counts()["definition"] == start["definition"] + 1
+
+
+@pytest.mark.parametrize("image", ["release", "r1", "r2"])
+@pytest.mark.parametrize("preset", ["m5a-saw", "m5a-pulse"])
+@pytest.mark.parametrize("flags", [[], ["--engineering"]], ids=["validated", "engineering"])
+def test_a_named_held_note_reads_the_reference_once(reference, preset, image, flags):
+    """Every published named held note, on each image: ONE resolution -- one
+    reading of the manifest and one of the 5 MB reference audio -- where the
+    image, the mixer, the note and the validator each made their own (eight
+    manifest reads and four audio reads). And it is not a cache: the same
+    command again reads the reference again."""
+    argv = ["--dry-run", *flags, "run", "--preset", preset, "--note", "72",
+            "--fixture", "none", "--image", image]
+    assert uh.main(argv) == 0
+    assert reference.counts() == {"manifest": 1, "audio": 1, "definition": 1}
+    assert uh.main(argv) == 0
+    assert reference.counts() == {"manifest": 2, "audio": 2, "definition": 2}
+
+
+@pytest.mark.parametrize("argv, rc, fixture_reads", [
+    pytest.param(["run", "--note", "45", "--fixture", "none"], 0, 0, id="default-patch"),
+    pytest.param(["status", "--preset", "m5a-saw"], 0, 0, id="status"),
+    pytest.param(["abort", "--preset", "m5a-saw"], 0, 0, id="abort"),
+    pytest.param(["play", "--fixture", "m5a"], 0, 1, id="phrase"),
+    pytest.param(["run", "--preset", "m5a-saw", "--note", "72", "--fixture", "m5a"], 2, 1,
+                 id="preset-with-fixture-refused"),
+])
+def test_a_command_that_loads_no_named_preset_resolves_none(reference, argv, rc, fixture_reads):
+    """The default patch, the management commands (whatever `--preset` they
+    are handed), a phrase and the preset-over-fixture refusal: none of them
+    resolves a named preset, before or after #2411 -- `definition` does not
+    run and the preset's manifest is not opened. The refusal is the ordering
+    half: the one resolution comes AFTER it.
+
+    `fixture_reads` is a reading that is NOT a preset resolution: the `m5a`
+    phrase is built from the same reference audio
+    (`verify_synth_top.m5a_script`, through its own path and its own single
+    reading of its manifest), so a command with that fixture opens the audio
+    once whatever its preset. Counted, so that it is not mistaken for one."""
+    assert uh.main(["--dry-run", *argv]) == rc
+    assert reference.counts() == {"manifest": 0, "audio": fixture_reads, "definition": 0}
+
+
+def test_the_validator_is_given_the_registers_the_command_sends(reference, tmp_path):
+    """A manifest replaced while the command runs -- right after the reference
+    audio is first opened, which is inside the first resolution. The command
+    sends the patch it resolved and the validator is given that same patch,
+    whole and unmodified; the NEXT command reads the replacement, and sends
+    and validates that."""
+    first, second, replacement = _two_patches(reference)
+    whole = reference.sp.definition("m5a-saw")["registers"]
+    reference.replace_manifest_once_after("audio", replacement)
+    sent, validated, given = _sent_and_validated(HELD_SAW, tmp_path)
+    assert reference.manifest.read_bytes() == replacement, "the replacement never happened"
+    assert (sent, validated) == (first, first)
+    assert given == whole
+    assert _sent_and_validated(HELD_SAW, tmp_path)[:2] == (second, second)
+
+
+def test_control_a_validator_that_resolves_for_itself_checks_a_patch_that_was_not_sent(
+        reference, tmp_path, monkeypatch):
+    """The defect, reinstated and kept red (docs/verification-rules.md rule 5):
+    `main` as it is, with ONE thing put back -- the validator resolving the
+    preset by name instead of taking the command's registers. Under the same
+    replacement the command sends the first patch and validates the second,
+    and still reports `release domain OK`: the disagreement this issue
+    measured. The resolution count shows the mutant ran (two, not one)."""
+    first, second, replacement = _two_patches(reference)
+    real_qualify = uh.qualify
+
+    def resolves_for_itself(commands, *, regs=None, **kwargs):
+        assert regs is not None, "main no longer hands the validator its registers"
+        return real_qualify(commands, **kwargs)
+
+    monkeypatch.setattr(uh, "qualify", resolves_for_itself)
+    before = reference.counts()["definition"]
+    reference.replace_manifest_once_after("audio", replacement)
+    sent, validated, _given = _sent_and_validated(HELD_SAW, tmp_path)
+    assert reference.counts()["definition"] == before + 2
+    assert (sent, validated) == (first, second)
+
+
+def test_a_later_command_still_refuses_a_damaged_reference(reference, tmp_path):
+    """Nothing is remembered between commands: a reference that passed its
+    hash check for one command is hashed again for the next, and one damaged
+    byte refuses it -- as `selected_preset.Refused`, out of `main`, which is
+    how a named preset's refusal leaves this CLI today (its exit status is
+    #2333's question, not this test's). Repaired, it plays again."""
+    audio = reference.own_audio()
+    good = audio.read_bytes()
+
+    def audio_reads(run) -> int:
+        before = reference.counts()["audio"]
+        run()
+        return reference.counts()["audio"] - before
+
+    def refused():
+        with pytest.raises(reference.sp.Refused,
+                           match="selected preset reference audio differs from frozen manifest"):
+            uh.main(["--dry-run", *HELD_SAW, "--capture", str(tmp_path / "refused")])
+
+    assert audio_reads(lambda: uh.main(["--dry-run", *HELD_SAW])) == 1
+    damaged = bytearray(good)
+    damaged[len(damaged) // 2] ^= 0x01
+    audio.write_bytes(bytes(damaged))
+    assert audio_reads(refused) == 1
+    assert (tmp_path / "refused.cmds").read_bytes() == b"", "a refused command left bytes to replay"
+    audio.write_bytes(good)
+    assert audio_reads(lambda: uh.main(["--dry-run", *HELD_SAW])) == 1

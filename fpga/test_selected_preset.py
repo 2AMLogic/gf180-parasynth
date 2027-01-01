@@ -131,3 +131,28 @@ def test_clean_run_writes_the_preset_and_exits_zero(tmp_path):
     assert done.stdout == f"{out}\n"
     assert done.stderr == ""
     assert json.loads(out.read_text()) == json.loads(json.dumps(preset.definition("m5a-saw")))
+
+
+@pytest.mark.parametrize("name", preset.NAMES)
+def test_definition_parses_and_digests_one_reading_of_the_manifest(reference, name):
+    """#2411. The manifest is replaced -- by a valid one that programs a
+    different attack -- the moment `definition` has opened it. What comes back
+    is ONE file's preset: the original's registers under the original's
+    digest, from one reading of the manifest and one of the audio. Read twice
+    (parse, then digest) it paired the original's registers with the
+    REPLACEMENT's digest, a record naming a manifest the patch never came from."""
+    original = reference.manifest.read_bytes()
+    replacement = reference.with_attack_ms(22)
+    expected = preset.definition(name)["registers"]
+    before = reference.counts()
+    reference.replace_manifest_once_after("manifest", replacement)
+    selected = preset.definition(name)
+    assert reference.manifest.read_bytes() == replacement, "the replacement never happened"
+    assert selected["registers"] == expected
+    assert selected["reference_manifest_sha256"] == hashlib.sha256(original).hexdigest()
+    after = reference.counts()
+    assert (after["manifest"] - before["manifest"], after["audio"] - before["audio"]) == (1 + 1, 1)
+    # the next call reads the replacement: its own registers, its own digest
+    later = preset.definition(name)
+    assert later["registers"]["amp"][0] != expected["amp"][0]
+    assert later["reference_manifest_sha256"] == hashlib.sha256(replacement).hexdigest()

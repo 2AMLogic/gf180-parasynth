@@ -33,7 +33,11 @@ NAMES = ("m5a-saw", "m5a-pulse")
 def definition(name):
     if name not in NAMES:
         raise ValueError(f"unknown selected preset: {name}")
-    manifest = json.loads(score.MANIFEST.read_text())
+    # One read: the patch is parsed from, and the digest reported for, the same
+    # bytes (#2411), as mono_m5a_score's loader does. Two reads let a manifest
+    # replaced between them pair one file's patch with the other file's digest.
+    manifest_bytes = score.MANIFEST.read_bytes()
+    manifest = json.loads(manifest_bytes)
     audio = score.MANIFEST.parent / manifest["audio"]["file"]
     if hashlib.sha256(audio.read_bytes()).hexdigest() != manifest["audio"]["sha256"]:
         raise Refused("selected preset reference audio differs from frozen manifest")
@@ -47,7 +51,7 @@ def definition(name):
     return {"name": name, "engine_profile": profile,
             "required_build": {"OSC2X": 1, "FILTER2X": 1},
             "oscillator_2x_waveforms": ["saw"],
-            "reference_manifest_sha256": hashlib.sha256(score.MANIFEST.read_bytes()).hexdigest(),
+            "reference_manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
             "patch": patch, "registers": vf.VoiceFx.patch_regs(**patch),
             "sound_status": "M5A has four passing properties and three failures"}
 
