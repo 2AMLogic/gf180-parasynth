@@ -3,7 +3,7 @@
 Forge lifecycle snapshot maintained by Guide. The current finishing scope is the voice-only silicon target and Mini V4 reference suite described in #1048 and #2375. The drum section remains a simulation-verified block in the repository. Lifecycle labels describe workflow, and acoustic acceptance requires qualified evidence on untouched conditions. The generated region below carries its own snapshot date. See [the roadmap](docs/ROADMAP.md) for the project's direction.
 
 <!-- guide:plan-body:start -->
-_Generated: 2027-01-01T00:20:27Z (snapshot; compare against live labels)_
+_Generated: 2027-01-01T07:42:55Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -24,6 +24,7 @@ _None._
 - **#1048**: Scope change: voice-only silicon target, Mini V4 as the new reference baseline (operator ruling 2026-11-18) *(held)*
 - **#1148**: rtl-full step 8 is red on main: M5A filter2x SPI-to-I2S diverges from the model in 815424 of 1305549 frames (62%) *(held)*
 - **#2407**: Reuse the reference WAV writer for Mini V4 case captures
+- **#2411**: Resolve each UART preset once for playback and validation
 
 ## Ready
 
@@ -41,13 +42,13 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-_None._
+- **#353**: Record the lost half-slot route: node S2 and two docs still say it is in flight
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-_None._
+- **#2410**: Record the lost half-slot route: S2 and three docs stop saying it is in flight
 
 ## Approved (Awaiting Merge)
 
@@ -69,13 +70,14 @@ Issues carrying `loom:curated`.
 - **#324**: R1 capture inputs: R1-bound references and commands for the physical capture procedure *(curated)* *(held)*
 - **#325**: Consolidated physical setup session sheet (R0 first, then R1) *(curated)*
 - **#337**: Sound: mono character — oscillator mixtures, drift, drive/resonance, envelope response; M1A as a phase-aware question *(curated)* *(held)*
-- **#353**: Harvest the finished half-slot route: one command, four files, one DAG node *(curated)* *(held)*
+- **#353**: Record the lost half-slot route: node S2 and two docs still say it is in flight *(curated)*
 - **#1085**: Probe klt drc, klt lvs (power_connectivity) and klt erc on the committed ladder_dp route, and file each klt gap upstream (tool probe; no T1 credit) *(curated)* *(held)*
 - **#1148**: rtl-full step 8 is red on main: M5A filter2x SPI-to-I2S diverges from the model in 815424 of 1305549 frames (62%) *(curated)* *(held)*
 
 ## Proposed (Architect / Hermit)
 
 - **#2407**: Reuse the reference WAV writer for Mini V4 case captures *(hermit)*
+- **#2411**: Resolve each UART preset once for playback and validation *(hermit)*
 
 ## Epics
 
@@ -87,13 +89,13 @@ Issues carrying `loom:curated`.
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 0 |
-| Important | 4 |
+| Important | 5 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 0 |
-| Held, no other bucket | 7 |
-| PRs awaiting review | 0 |
+| In Progress (`loom:building`) | 1 |
+| Held, no other bucket | 8 |
+| PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 0 |
 | Curated | 13 |
-| Architect / Hermit proposals | 1 |
+| Architect / Hermit proposals | 2 |
 | Active epics | 1 |
 <!-- guide:plan-body:end -->
