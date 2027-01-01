@@ -3,7 +3,7 @@
 Forge lifecycle snapshot maintained by Guide. The current finishing scope is the voice-only silicon target and Mini V4 reference suite described in #1048 and #2375. The drum section remains a simulation-verified block in the repository. Lifecycle labels describe workflow, and acoustic acceptance requires qualified evidence on untouched conditions. The generated region below carries its own snapshot date. See [the roadmap](docs/ROADMAP.md) for the project's direction.
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-30T21:43:22Z (snapshot; compare against live labels)_
+_Generated: 2027-01-01T00:20:27Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -21,9 +21,9 @@ _None._
 `loom:important`; taken before unlabelled work.
 
 - **#257**: A per-frame, resonance-keyed cutoff correction: closing most of the 105 cents issue #237 measured and declined to fix in-place *(held)*
-- **#306**: uart_host: live held-note hold overshoots the requested 1920 frames by ~1235 frames (~26 ms)
 - **#1048**: Scope change: voice-only silicon target, Mini V4 as the new reference baseline (operator ruling 2026-11-18) *(held)*
 - **#1148**: rtl-full step 8 is red on main: M5A filter2x SPI-to-I2S diverges from the model in 815424 of 1305549 frames (62%) *(held)*
+- **#2407**: Reuse the reference WAV writer for Mini V4 case captures
 
 ## Ready
 
@@ -41,13 +41,13 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#306**: uart_host: live held-note hold overshoots the requested 1920 frames by ~1235 frames (~26 ms)
+_None._
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#2405**: [#306] Held-note RTL replay and live-schedule release references; releases the analysis cannot resolve no longer count as compared
+_None._
 
 ## Approved (Awaiting Merge)
 
@@ -75,7 +75,7 @@ Issues carrying `loom:curated`.
 
 ## Proposed (Architect / Hermit)
 
-_None._
+- **#2407**: Reuse the reference WAV writer for Mini V4 case captures *(hermit)*
 
 ## Epics
 
@@ -89,11 +89,11 @@ _None._
 | Very important | 0 |
 | Important | 4 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 1 |
+| In Progress (`loom:building`) | 0 |
 | Held, no other bucket | 7 |
-| PRs awaiting review | 1 |
+| PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
 | Curated | 13 |
-| Architect / Hermit proposals | 0 |
+| Architect / Hermit proposals | 1 |
 | Active epics | 1 |
 <!-- guide:plan-body:end -->
