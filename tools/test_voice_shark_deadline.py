@@ -29,12 +29,25 @@ WRITES = [(0, 0, vv.A["WAVE"] + k, vv.WAVE_CODE["shark"]) for k in range(3)] + [
     (13, 0, 0, 0xE00000), (17, 0, 1, 0xE00000), (21, 0, 2, 0xE00000)]
 
 
-def _run(tmp_path, rtl=None):
+# PR #2419, second timing finding. With the wheel up at frame 40, the
+# *uncorrected* peak at frame 39 modulates all three pitches into overlapping
+# windows. The original glide case never exercises that feedback path.
+PITCH_WRITES = [
+    (1 + 4*k, 0, vv.A["WAVE"] + k, vv.WAVE_CODE["shark"]) for k in range(3)
+] + [
+    (13, 0, 0x0F, 1), (17, 0, vv.A["MROUTE"], 5),
+    (21, 0, vv.A["MPD"], 8192), (25, 0, vv.A["DRIFT"], 1),
+    (29, 1, 0, 0x400000), (33, 1, 1, 0x400000), (37, 1, 2, 0x400000),
+    (40, 0, vv.A["MWHEEL"], 32768)]
+FILTER_2X = ["VOICE_OSC_2X", "VOICE_FILTER_2X"]
+
+
+def _run(tmp_path, rtl=None, *, writes=WRITES, frames=FRAMES, defines=()):
     if not (vv.tool("iverilog") and vv.tool("vvp")):
         pytest.skip("iverilog/vvp not on PATH")
-    (tmp_path / "voice_writes.txt").write_text("".join("%d %d %d %d\n" % w for w in WRITES))
-    (tmp_path / "voice_expected.txt").write_text("0\n" * FRAMES)
-    assert vv.simulate(str(tmp_path), [], rtl=rtl) is not None
+    (tmp_path / "voice_writes.txt").write_text("".join("%d %d %d %d\n" % w for w in writes))
+    (tmp_path / "voice_expected.txt").write_text("0\n" * frames)
+    assert vv.simulate(str(tmp_path), defines, rtl=rtl) is not None
     return dict(vv.DEADLINE)
 
 
@@ -51,3 +64,10 @@ def test_one_added_cycle_is_caught(tmp_path):
     rtl = pathlib.Path(vd.make_mutant("late:1", str(tmp_path))) / "voice_dp.v"
     d = _run(tmp_path, rtl=str(rtl))
     assert (d.get("late_samples"), d.get("late_first"), d.get("late_cycle")) == (1, 22, 255), d
+
+
+@pytest.mark.parametrize("defines", [FILTER_2X, FILTER_2X + ["VOICE_PULSE_2X"]], ids=["r1", "r2"])
+def test_pitch_feedback_overruns_before_window_skip(tmp_path, defines):
+    """Start red against the reviewed RTL. A refusal or a different miss is no evidence."""
+    d = _run(tmp_path, writes=PITCH_WRITES, frames=41, defines=defines)
+    assert d == {"overrun_frame": 40}, d
