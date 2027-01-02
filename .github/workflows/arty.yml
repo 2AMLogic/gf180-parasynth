@@ -37,6 +37,7 @@ jobs:
         with: {python-version: '3.12'}
       - run: python -m pip install numpy scipy pytest
       - run: sudo apt-get update && sudo apt-get install -y iverilog tcl
+      - run: python tools/setup_ci_oss_cad.py
       - name: Regenerate the live R2-configuration proof and its red control
         run: |
           iverilog -V

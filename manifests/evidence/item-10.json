@@ -17,7 +17,7 @@
         "role": "hygiene",
         "path": ".github/workflows/arty.yml",
         "passed": true,
-        "content_hash": "sha256:7574867ebc20011e694d921727970a60c022c51166695a1530e9dbd0b4747828"
+        "content_hash": "sha256:fc8d1b74d5ccafb8227baef01e643e591b3bcc5fa973f5c3d87637dbcbdfe35e"
       },
       {
         "check": "present",
