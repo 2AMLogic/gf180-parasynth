@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -60,8 +61,8 @@ BLOCKS = {
                                   "osc_substep_pair.v", "decimate_2x_tm_sym.v")),
     "filter": ("rate_conv_2x.v", ("rate_conv_2x.v",)),
 }
-CONTROLS = ("OSC2X_BANK_CROSSTALK", "OSC2X_BANK_LASTPAIR",
-            "RATE_CONV_2X_SIGN", "RATE_CONV_2X_NEWEST", "RATE_CONV_2X_CLAMP",
+CONV_CONTROLS = ("RATE_CONV_2X_SIGN", "RATE_CONV_2X_NEWEST", "RATE_CONV_2X_CLAMP")
+CONTROLS = ("OSC2X_BANK_CROSSTALK", "OSC2X_BANK_LASTPAIR", *CONV_CONTROLS,
             "VOICE_DIRECT_SUBPHASE", "VOICE_DIRECT_STEP", "VOICE_DIRECT_STALE", "VOICE_DIRECT_NOWAIT",
             "DECIM_OUT_SIGN")
 TWO_X = ("osc_2x_saw_bank.v", "osc_2x_saw_path.v", "polyblep_saw_pair.v", "osc_substep_pair.v",
@@ -139,14 +140,17 @@ def stress(which, only=None):
 
 def conv(frames: int, inject: str | None, expect_fail: bool) -> int:
     import filter_rate_chain as frc
+    if frames <= 0 or (expect_fail and not inject) or (inject is not None and inject not in CONV_CONTROLS):
+        print("verify_voice_shared conv: NO-VERDICT -- need positive frames and a converter injection for a control")
+        return 2
     iverilog, vvp = shutil.which("iverilog"), shutil.which("vvp")
     if not iverilog or not vvp:
         print("verify_voice_shared conv: NO-VERDICT -- iverilog/vvp unavailable"); return 2
     rng = np.random.default_rng(0x1048)
     x = rng.integers(-32768, 32768, frames, dtype=np.int16)
-    x[:60] = np.where(np.arange(60) % 4 < 2, 32767, -32768)            # the overshoot corner
+    x[:60] = np.where(np.arange(min(frames, 60)) % 4 < 2, 32767, -32768)  # the overshoot corner
     yh = rng.integers(-262144, 262144, 2 * frames, dtype=np.int32)
-    yh[:120] = np.where(np.arange(120) % 6 < 3, 262143, -262144)       # the 19-bit rail
+    yh[:120] = np.where(np.arange(min(2 * frames, 120)) % 6 < 3, 262143, -262144)  # the 19-bit rail
     c = frc.CausalRateConverter(2)
     hi = c.reconstruct(x)
     want = np.column_stack((x, np.clip(hi[::2], -65536, 65535), np.clip(hi[1::2], -65536, 65535),
@@ -154,19 +158,30 @@ def conv(frames: int, inject: str | None, expect_fail: bool) -> int:
     with tempfile.TemporaryDirectory(prefix="rate-conv-shared-") as tmp:
         t = pathlib.Path(tmp)
         (t / "v.txt").write_text("".join(" ".join(map(str, r)) + "\n" for r in want.tolist()))
-        built = subprocess.run([iverilog, "-g2012", "-o", str(t / "s"), *([f"-DINJECT_BUG_{inject}"] if inject else []),
-                                str(SHARED / "rate_conv_2x.v"), str(SHARED / "tb_rate_conv_2x_framed.v")],
-                               capture_output=True, text=True)
-        if built.returncode:
-            print("verify_voice_shared conv: NO-VERDICT -- " + built.stderr[-1500:]); return 2
-        run = subprocess.run([vvp, "-n", str(t / "s"), f"+vectors={t / 'v.txt'}"], capture_output=True, text=True)
+        compile_cmd = [iverilog, "-g2012", "-o", str(t / "s"), *([f"-DINJECT_BUG_{inject}"] if inject else []),
+                       str(SHARED / "rate_conv_2x.v"), str(SHARED / "tb_rate_conv_2x_framed.v")]
+        try:
+            built = subprocess.run(compile_cmd, capture_output=True, text=True, timeout=300)
+            if built.returncode:
+                print("verify_voice_shared conv: NO-VERDICT -- " + built.stderr[-1500:]); return 2
+            run = subprocess.run([vvp, "-n", str(t / "s"), f"+vectors={t / 'v.txt'}"],
+                                 capture_output=True, text=True, timeout=300)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(f"verify_voice_shared conv: NO-VERDICT -- {exc}")
+            return 2
     print(run.stdout, end="")
-    status = 0 if f"FRAMED_PASS frames={frames}" in run.stdout else 1 if "FRAMED_FAIL" in run.stdout else 2
+    markers = [line for line in run.stdout.splitlines() if "FRAMED_" in line]
+    passed = markers == [f"FRAMED_PASS frames={frames}"]
+    failed = len(markers) == 1 and re.fullmatch(rf"FRAMED_FAIL frames={frames} mismatches=[1-9][0-9]*", markers[0])
+    if run.returncode or not (passed or failed):
+        print(f"verify_voice_shared conv: NO-VERDICT -- expected one result for {frames} frames "
+              f"(vvp exit {run.returncode}) {run.stderr[-1500:]}")
+        return 2
     if expect_fail:
-        print(f"verify_voice_shared conv: {'PASS -- caught' if status == 1 else 'NOT CAUGHT'} ({inject})")
-        return 0 if status == 1 else 1
-    print(f"verify_voice_shared conv: {('PASS', 'FAIL', 'NO-VERDICT')[status]}")
-    return status
+        print(f"verify_voice_shared conv: {'PASS -- caught' if failed else 'NOT CAUGHT'} ({inject})")
+        return 0 if failed else 1
+    print(f"verify_voice_shared conv: {'PASS' if passed else 'FAIL'}")
+    return 0 if passed else 1
 
 
 def main(argv=None) -> int:
@@ -180,7 +195,7 @@ def main(argv=None) -> int:
     if a.bench == "conv":
         p = argparse.ArgumentParser(prog="verify_voice_shared conv")
         p.add_argument("--frames", type=int, default=4000)
-        p.add_argument("--inject", choices=CONTROLS)
+        p.add_argument("--inject", choices=CONV_CONTROLS)
         p.add_argument("--expect-fail", action="store_true")
         b = p.parse_args(rest)
         return conv(b.frames, b.inject, b.expect_fail)

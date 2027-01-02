@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import pathlib
 import re
+import subprocess
 import sys
 
 import numpy as np
@@ -77,6 +78,62 @@ def test_undef_resolves_only_the_named_options():
     assert gen.undef(text, ("X",)) == "a\nd\n`ifdef Y\ne\n`endif\nf\n"
     with pytest.raises(gen.Refused):
         gen.undef("`ifdef X\n", ("X",))
+
+
+@pytest.mark.parametrize("rc,output,clean,control", [
+    (0, "FRAMED_PASS frames=4000", 0, 1),
+    (0, "pass 0 frame 2: y 1 want 0\nFRAMED_FAIL frames=4000 mismatches=1", 1, 0),
+    (1, "FRAMED_PASS frames=4000", 2, 2),
+    (1, "FRAMED_FAIL frames=4000 mismatches=5", 2, 2),
+    (0, "FRAMED_FAIL frames=12 mismatches=0", 2, 2),
+    (0, "FRAMED_FAIL frames=12 mismatches=1", 2, 2),
+    (0, "FRAMED_FAIL frames=4000 mismatches=0", 2, 2),
+    (0, "FRAMED_FAIL frames=4000", 2, 2),
+    (0, "FRAMED_PASS frames=40001", 2, 2),
+    (0, "FRAMED_PASS frames=4000\nFRAMED_FAIL frames=4000 mismatches=1", 2, 2),
+    (0, "FRAMED_PASS frames=4000\nFRAMED_PASS frames=4000", 2, 2),
+    (0, "diagnostic: FRAMED_FAIL frames=4000 mismatches=1", 2, 2),
+    (0, "", 2, 2),
+])
+def test_converter_requires_one_complete_verdict(monkeypatch, capsys, rc, output, clean, control):
+    monkeypatch.setattr(vs.shutil, "which", lambda name: name)
+
+    def simulator(cmd, **kwargs):
+        if cmd[0] == "iverilog":
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        assert cmd[0] == "vvp"
+        return subprocess.CompletedProcess(cmd, rc, output + "\n", "")
+
+    monkeypatch.setattr(vs.subprocess, "run", simulator)
+    for args, expected in (([], clean), (["--inject", "RATE_CONV_2X_SIGN", "--expect-fail"], control)):
+        assert vs.main(["conv", *args]) == expected
+        log = capsys.readouterr().out
+        if expected == 2:
+            assert "NO-VERDICT" in log and "caught" not in log
+
+
+@pytest.mark.parametrize("frames,inject,expect", [
+    (0, None, False), (-1, None, False), (4000, None, True), (4000, "DECIM_OUT_SIGN", True),
+])
+def test_converter_refuses_empty_runs_and_unrelated_controls(monkeypatch, frames, inject, expect):
+    monkeypatch.setattr(vs.shutil, "which", lambda name: name)
+    monkeypatch.setattr(vs.subprocess, "run", lambda *a, **kw: pytest.fail("unexpected simulator"))
+    assert vs.conv(frames, inject, expect) == 2
+
+
+def test_short_converter_run_timing_out_never_counts_as_a_catch(monkeypatch, capsys):
+    monkeypatch.setattr(vs.shutil, "which", lambda name: name)
+
+    def timeout(cmd, **kwargs):
+        if cmd[0] == "iverilog":
+            assert "-DINJECT_BUG_RATE_CONV_2X_SIGN" in cmd
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        assert len(pathlib.Path(cmd[-1].removeprefix("+vectors=")).read_text().splitlines()) == 12
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    monkeypatch.setattr(vs.subprocess, "run", timeout)
+    assert vs.conv(12, "RATE_CONV_2X_SIGN", True) == 2
+    assert "NO-VERDICT" in capsys.readouterr().out
 
 
 def test_the_swaps_compile_the_replacements_and_not_the_originals():
