@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""The guards around the smaller 2x voices (issue #1048, docs/voice-area-options.md).
+
+What could go wrong without anything else noticing:
+  the generated voice drifts from voice_dp.v, or an edit silently misses
+  a bench "tests" the replacement while compiling the original
+  the flow synthesises a file list the bench never simulated
+  one of these files reaches the Arty image's compiled sources
+  the direct model depends on how its frames are divided into calls
+"""
+from __future__ import annotations
+
+import pathlib
+import re
+import sys
+
+import numpy as np
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "rtl-sketch"), str(ROOT / "model")]
+import gen_voice_direct as gen  # noqa: E402
+import verify_synth_top as vt  # noqa: E402
+import verify_voice as vv  # noqa: E402
+import verify_voice_shared as vs  # noqa: E402
+import voice_fx as vf  # noqa: E402
+from voice_direct2x import VoiceDirect2x  # noqa: E402
+
+SOURCE = gen.SOURCE.read_text()
+
+
+def test_the_generated_voice_is_current():
+    assert gen.main(["--check"]) == 0
+
+
+def test_check_reports_a_source_edit_the_copy_has_not_seen(monkeypatch, tmp_path):
+    edited = tmp_path / "voice_dp.v"
+    edited.write_text(SOURCE.replace("19'sd21600", "19'sd21599", 1))
+    monkeypatch.setattr(gen, "SOURCE", edited)
+    assert gen.main(["--check"]) == 1
+
+
+@pytest.mark.parametrize("anchor", ["    wire [23:0] ph   = phase[kk];\n", "                S_DWAIT: begin\n",
+                                    "    reg         lad_sv, lad_ch;\n"])
+def test_a_missing_or_doubled_anchor_is_refused_and_writes_nothing(anchor, monkeypatch, tmp_path):
+    for bad in (SOURCE.replace(anchor, ""), SOURCE.replace(anchor, anchor * 2)):
+        src, out = tmp_path / "voice_dp.v", tmp_path / "out.v"
+        src.write_text(bad)
+        monkeypatch.setattr(gen, "SOURCE", src)
+        monkeypatch.setattr(gen, "TARGET", out)
+        assert gen.main([]) == 2 and not out.exists()
+
+
+def test_undef_resolves_only_the_named_options():
+    text = "a\n`ifdef X\nb\n`ifdef Y\nc\n`endif\n`else\nd\n`ifdef Y\ne\n`endif\n`endif\n`ifndef X\nf\n`endif\n"
+    assert gen.undef(text, ("X",)) == "a\nd\n`ifdef Y\ne\n`endif\nf\n"
+    with pytest.raises(gen.Refused):
+        gen.undef("`ifdef X\n", ("X",))
+
+
+def test_the_swaps_compile_the_replacements_and_not_the_originals():
+    shared = vs.swap(vv.RTL_FILES, ("osc", "filter"))
+    assert not {"osc_2x_saw_bank.v", "polyblep_saw_pair.v", "rate_conv_2x.v"} & set(shared)
+    assert {"voice_shared/osc_2x_saw_bank.v", "voice_shared/rate_conv_2x.v", "voice_dp.v"} <= set(shared)
+    direct = vs.direct(vt.VOICE_ONLY_SRCS)
+    assert "voice_dp.v" not in direct and not set(vs.TWO_X) & set(direct)
+    for swap in (lambda f: vs.swap(f, ("osc",)), vs.direct):        # nothing to replace: not a pass
+        with pytest.raises(ValueError):
+            swap(["tb_voice.v", "ladder_dp_n.v"])
+
+
+def _config_files(impl: str) -> list[str]:
+    config = (ROOT / "pnr/orfs/synth_top/config.mk").read_text()
+    common = re.search(r"^VOICE_TOP_RTL = (.*)$", config, re.M).group(1)
+    block = re.search(rf"ifeq \(\$\(VOICE_IMPL\),{impl}\)\nexport VERILOG_FILES\s*= (.*)\nendif", config).group(1)
+    return sorted(f.replace("$(RTL)/", "") for f in block.replace("$(VOICE_TOP_RTL)", common).split())
+
+
+def test_the_flow_synthesises_what_the_bench_simulates():
+    assert _config_files("direct") == sorted(vs.direct(vt.VOICE_ONLY_SRCS))
+    assert _config_files("shared") == sorted(vs.swap(vt.VOICE_ONLY_SRCS, ("osc", "filter")))
+
+
+def test_none_of_these_files_is_an_arty_source():
+    assert not any("voice_shared" in f or f in ("voice_dp_direct.v", "decim_out_2x.v") for f in vt.SRCS)
+
+
+def _patch(waves):
+    return VoiceDirect2x.patch_regs(waves=waves, detune=(0.0, 0.1, 7.0), cutoff=(300, 9000), q=0.8, drive=1.5)
+
+
+def test_the_model_does_not_depend_on_how_frames_are_split():
+    regs = _patch(("saw", "shark", "pulse15"))
+    ops = [(0, "INC", k, x, True) for k, x in enumerate(vf.VoiceFx.note_incs(63, regs["detune"]))] + [(0, "GATE", 1)]
+    whole = VoiceDirect2x().play(regs, ops, 600)
+    v = VoiceDirect2x()
+    parts = np.concatenate([v.play(regs, ops, 1), v.play(regs, [], 36), v.play(regs, [], 563)])
+    assert np.any(whole) and np.array_equal(whole, parts)
+
+
+@pytest.mark.parametrize("shape", ["saw", "revsaw", "square", "pulse15", "shark", "tri", "sine"])
+def test_sub_step_0_of_half_the_rate_is_the_established_oscillator(shape):
+    """At twice the increment the sub-steps ARE the base-rate oscillator's samples."""
+    inc, n = 0x2A5F2 * 2, 400
+    o = vf.OscFx(shape)
+    want = o.render(2 * n, inc // 2)
+    v = VoiceDirect2x()
+    regs = _patch((shape,) * 3)
+    v.play(regs, [(0, "INC", k, inc, True) for k in range(3)] + [(0, "GATE", 1)], n)
+    got = v.trace["osc_2x"][0]
+    # the reciprocal comes from `inc` and not from inc/2: same mantissa, so the same word
+    assert vf.recip_of(inc)[1] == vf.recip_of(inc // 2)[1]
+    assert np.array_equal(got, want)

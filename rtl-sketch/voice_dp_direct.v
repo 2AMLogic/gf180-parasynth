@@ -191,22 +191,16 @@ module voice_dp #(
     // ---- the ladder (verified): context 0 the voice, context 1 the drum filter --------
     reg         lad_sv;
     reg  [15:0] g;
-    reg signed [15:0] mix_even;        // sub-step 0's mixer word; `mixed` is sub-step 1's
-    reg         fphase;                // which one the ladder is on
+    reg         fphase;                // the ladder has done sub-step 0
     reg signed [18:0] y_even;
     wire signed [18:0] lad_y;
     wire        lad_yv;
-`ifdef INJECT_BUG_VOICE_DIRECT_SWAP
-    wire signed [15:0] lad_x = fphase ? mix_even : mixed;   // NEGATIVE CONTROL: the wrong order
-`else
-    wire signed [15:0] lad_x = fphase ? mixed : mix_even;
-`endif
     wire signed [18:0] y_dec;
     decim_out_2x u_decim (.clk(clk), .rst_n(rst_n), .decim_valid(lad_yv && fphase),
                           .y_even(y_even), .y_odd(lad_y), .y_out(y_dec));
     ladder_dp_n #(.NCH(1), .ROM_FILE(TANH_FILE), .OW(19)) u_ladder (
         .clk(clk), .rst_n(rst_n), .sample_valid(lad_sv), .os2x(1'b0), .ch(1'b0),
-        .x_in({lad_x[15], lad_x}), .g(g), .k(k_eff), .gain(gain), .ogain(ogain),
+        .x_in({mixed[15], mixed}), .g(g), .k(k_eff), .gain(gain), .ogain(ogain),
         .y_out(lad_y), .y_valid(lad_yv), .y_ch());
 
     // ---- sequencer state -------------------------------------------------------------
@@ -232,9 +226,11 @@ module voice_dp #(
         // appended again, for the same reason: tb_voice.v tracks state NUMBERS
         S_DA0 = 75, S_DV0 = 76, S_DV1 = 77, S_DR0 = 78, S_DR1 = 79,
         // appended after S_DR1, for the same reason
-        S_SKM = 80, S_W3 = 81, S_W4 = 82, S_SUB = 83;   // polyBLAMP: the slope word, then s^3, then m3*s^3
+        S_SKM = 80, S_W3 = 81, S_W4 = 82;   // polyBLAMP: the slope word, then s^3, then m3*s^3
     reg [6:0]  state;
     reg        sub;                    // which 96 kHz sub-step the oscillators are on
+    reg [1:0]  dq;                     // which reciprocal the divider is on
+    reg        drun, dwait;
     reg [1:0]  kk;                     // oscillator index
     reg [1:0]  win;                    // PolyBLEP window 0..3
     reg signed [16:0] c_pp, c_ps;      // corrections at the two edges
@@ -585,7 +581,7 @@ module voice_dp #(
             gate <= 0; glide <= 0; vol <= 0; cut_lo <= 0; cut_hi <= 0; track_hz <= 0;
             k <= 0; gain <= 0; ogain <= 0;
             level_a <= 0; level_f <= 0; seg_a <= 0; seg_f <= 0;
-            state <= S_IDLE; sub <= 0; mix_even <= 0; fphase <= 0; y_even <= 0; kk <= 0; win <= 0; c_pp <= 0; c_ps <= 0; mixacc <= 0; y_seen <= 0;
+            state <= S_IDLE; sub <= 0; drun <= 0; dwait <= 0; dq <= 0; fphase <= 0; y_even <= 0; kk <= 0; win <= 0; c_pp <= 0; c_ps <= 0; mixacc <= 0; y_seen <= 0;
             b_pp <= 0; b_ps <= 0; m3 <= 0; m3_valid <= 0; s_r <= 0;
             g0 <= 0; g1 <= 0; kc0 <= 0; kc1 <= 0; kd <= 0; pacc <= 0; macc <= 0; tacc <= 0;
             ma <= 0; mb <= 0; div_start <= 0; div_inc <= 0; lad_sv <= 0; g <= 0;
@@ -594,8 +590,18 @@ module voice_dp #(
             sample_valid <= 1'b0; div_start <= 1'b0; lad_sv <= 1'b0;
             if (lad_yv) begin
                 fphase <= !fphase;
-                if (!fphase) begin y_even <= lad_y; lad_sv <= 1'b1; end
+                if (!fphase) y_even <= lad_y;
                 else begin y19 <= y_dec; y_seen <= 1'b1; end
+            end
+            // the reciprocals, in order, beside the oscillators that will need them
+            if (drun) begin
+                if (dwait ? div_done : (inc_mod[dq] == inc_er[dq])) begin
+                    if (dwait) begin sh[dq] <= div_sh; r[dq] <= div_r; inc_er[dq] <= inc_mod[dq]; end
+                    dwait <= 1'b0; dq <= dq + 2'd1;
+                    if (dq == 2'd2) drun <= 1'b0;
+                end else if (!dwait) begin
+                    div_start <= 1'b1; div_inc <= inc_mod[dq]; dwait <= 1'b1;
+                end
             end
             case (state)
                 // ---- 0. the noise board (6.10), then the modulation path (6.9) ----
@@ -689,18 +695,9 @@ module voice_dp #(
                 end
                 // ---- 1. reciprocals ----
                 S_RCHK: begin
-                    if (inc != inc_er[kk]) begin
-                        div_start <= 1'b1; div_inc <= inc; state <= S_RWAIT;
-                    end else if (kk == 2'd2) begin
-                        state <= S_WIN; kk <= 2'd0; win <= 2'd0; c_pp <= 0; c_ps <= 0;
-                                 b_pp <= 0; b_ps <= 0; m3_valid <= 1'b0;
-                    end else kk <= kk + 2'd1;
-                end
-                S_RWAIT: if (div_done) begin
-                    sh[kk] <= div_sh; r[kk] <= div_r; inc_er[kk] <= inc;
-                    if (kk == 2'd2) begin state <= S_WIN; kk <= 2'd0; win <= 2'd0; c_pp <= 0; c_ps <= 0;
-                                     b_pp <= 0; b_ps <= 0; m3_valid <= 1'b0; end
-                    else begin kk <= kk + 2'd1; state <= S_RCHK; end
+                    drun <= 1'b1; dq <= 2'd0;
+                    state <= S_WIN; kk <= 2'd0; win <= 2'd0; c_pp <= 0; c_ps <= 0;
+                    b_pp <= 0; b_ps <= 0; m3_valid <= 1'b0;
                 end
                 // ---- 2. oscillators ----
                 S_WIN: begin
@@ -708,7 +705,12 @@ module voice_dp #(
                     // whose output comes from the 2x bank skips the scalar PolyBLEP
                     // window loop -- its c_pp/c_ps/b_pp/b_ps feed only the scalar
                     // path that oscillator does not use (7-17 cycles of slack)
-                    if (!blep || (use_osc2x && shape_osc2x)) state <= S_MIX;
+`ifdef INJECT_BUG_VOICE_DIRECT_NOWAIT
+                    if (!blep) state <= S_MIX;            // NEGATIVE CONTROL: a stale reciprocal
+`else
+                    if (drun && kk >= dq) ;               // this oscillator's reciprocal is not in yet
+                    else if (!blep) state <= S_MIX;
+`endif
                     else if (is_shark && !m3_valid) begin
                         // one multiply per shark oscillator: the triangle's |slope|/3
                         ma <= {1'b0, stp}; mb <= BLAMP_THIRD; state <= S_SKM;
@@ -771,12 +773,7 @@ module voice_dp #(
                 end
                 S_NMIX: begin                                                 // the mixer's fourth source
                     mixacc <= mixacc + {{3{mr[31]}}, mr[31:0]};
-                    state <= sub ? S_ENV : S_SUB;
-                end
-                S_SUB: begin                                                  // sub-step 0 mixed; go round again
-                    mix_even <= sat16m(msh); mixacc <= 0; sub <= 1'b1;
-                    kk <= 2'd0; win <= 2'd0; c_pp <= 0; c_ps <= 0;
-                    b_pp <= 0; b_ps <= 0; m3_valid <= 1'b0; state <= S_WIN;
+                    state <= sub ? S_LGO : S_ENV;
                 end
                 // ---- 3, 4. envelope outputs, cutoff ----
                 S_ENV: begin
@@ -805,7 +802,10 @@ module voice_dp #(
                 S_KEFF1: begin k_eff <= mr[32] ? 18'h1FFFF : mr[31:15]; state <= S_LGO; end
 `endif
                 // ---- 5. the voice's ladder context starts ----
-                S_LGO: begin
+                S_LGO: if (!sub || fphase) begin
+`ifdef INJECT_BUG_VOICE_DIRECT_STALE
+                    if (!sub)                             // NEGATIVE CONTROL: sub-step 0 again
+`endif
 `ifdef INJECT_BUG_VOICE_MIX_SAT
                     mixed <= msh[15:0];                                       // NEGATIVE CONTROL: the mixer wraps
 `else
@@ -814,7 +814,11 @@ module voice_dp #(
                     lad_sv <= 1'b1;
                     y_seen <= 1'b0;
                     ma <= {1'b0, level_a}; mb <= {5'b0, rate_a[15:0]};
-                    state <= S_EA1;
+                    if (sub) state <= S_EA1;
+                    else begin
+                        sub <= 1'b1; mixacc <= 0; kk <= 2'd0; win <= 2'd0; c_pp <= 0; c_ps <= 0;
+                        b_pp <= 0; b_ps <= 0; m3_valid <= 1'b0; state <= S_WIN;
+                    end
                 end
                 // ---- step 9 while the ladder runs: envelope updates, glide slews ----
                 S_EA1: begin

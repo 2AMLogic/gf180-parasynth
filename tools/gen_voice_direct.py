@@ -11,8 +11,11 @@ anchor must occur exactly once, or nothing is written.
 
 What the edits do (the specification is model/voice_direct2x.py; issue #1048):
   sub-steps  the oscillator and mixer states run twice a frame, the second time
-             at phase + inc/2, both on the voice's own multiplier; the two mixer
-             words go straight into the ladder's two updates
+             at phase + inc/2, both on the voice's own multiplier. Sub-step 0
+             goes on to the cutoff and starts the ladder's first update; sub-step
+             1 is computed while that runs, then starts the second
+  divider    the three reciprocals are computed while the oscillators run, each
+             oscillator waiting only for its own, which pays for the second pass
   decimator  decim_out_2x is the only rate converter; no oscillator bank, no
              interpolator, no second phase accumulator
   no drums   the drum buses are constant zero in the voice-only top, so the drum
@@ -21,8 +24,9 @@ What the edits do (the specification is model/voice_direct2x.py; issue #1048):
              for. This file is therefore NOT a voice for the joined chip.
 Negative controls added: INJECT_BUG_VOICE_DIRECT_SUBPHASE (sub-step 1 repeats
 sub-step 0), INJECT_BUG_VOICE_DIRECT_STEP (the edge windows keep the full
-increment), INJECT_BUG_VOICE_DIRECT_SWAP (the ladder takes the two words in the
-wrong order). Those already in voice_dp.v stay, except the drum path's.
+increment), INJECT_BUG_VOICE_DIRECT_STALE (the second update filters sub-step 0's
+word again), INJECT_BUG_VOICE_DIRECT_NOWAIT (an oscillator does not
+wait for its reciprocal). Those already in voice_dp.v stay, except the drum path's.
 """
 from __future__ import annotations
 
@@ -108,10 +112,11 @@ def generate(src: str) -> str:
     t = one(t, "phase_os2[i] <= 0; ", "")
     t = one(t, "    reg [1:0]  kk;  ",
             "    reg        sub;                    // which 96 kHz sub-step the oscillators are on\n"
+            "    reg [1:0]  dq;                     // which reciprocal the divider is on\n"
+            "    reg        drun, dwait;\n"
             "    reg [1:0]  kk;  ")
     t = one(t, "state <= S_IDLE; kk <= 0; win <= 0;",
-            "state <= S_IDLE; sub <= 0; mix_even <= 0; fphase <= 0; y_even <= 0; kk <= 0; win <= 0;")
-    t = one(t, "S_SKM = 80, S_W3 = 81, S_W4 = 82;", "S_SKM = 80, S_W3 = 81, S_W4 = 82, S_SUB = 83;")
+            "state <= S_IDLE; sub <= 0; drun <= 0; dwait <= 0; dq <= 0; fphase <= 0; y_even <= 0; kk <= 0; win <= 0;")
 
     # ---- the oscillators, twice a frame --------------------------------------------------
     t = one(t, "    wire [23:0] ph   = phase[kk];\n",
@@ -137,44 +142,73 @@ def generate(src: str) -> str:
             "                        if (sub) phase[kk] <= phase[kk] + inc;\n"
             "                        if (kk == 2'd2 && !sub) naive3 <= naive;\n"
             "                        state <= S_ACC;\n                    end\n                end\n                S_OSCWAIT")
+    # the divider runs beside the oscillators
+    t = span(t, "                S_RCHK: begin\n", "                // ---- 2. oscillators ----\n",
+             "                S_RCHK: begin\n"
+             "                    drun <= 1'b1; dq <= 2'd0;\n"
+             "                    state <= S_WIN; kk <= 2'd0; win <= 2'd0; c_pp <= 0; c_ps <= 0;\n"
+             "                    b_pp <= 0; b_ps <= 0; m3_valid <= 1'b0;\n"
+             "                end\n")
+    t = one(t, "            case (state)\n                // ---- 0. the noise board",
+            "            // the reciprocals, in order, beside the oscillators that will need them\n"
+            "            if (drun) begin\n"
+            "                if (dwait ? div_done : (inc_mod[dq] == inc_er[dq])) begin\n"
+            "                    if (dwait) begin sh[dq] <= div_sh; r[dq] <= div_r; inc_er[dq] <= inc_mod[dq]; end\n"
+            "                    dwait <= 1'b0; dq <= dq + 2'd1;\n"
+            "                    if (dq == 2'd2) drun <= 1'b0;\n"
+            "                end else if (!dwait) begin\n"
+            "                    div_start <= 1'b1; div_inc <= inc_mod[dq]; dwait <= 1'b1;\n"
+            "                end\n"
+            "            end\n"
+            "            case (state)\n                // ---- 0. the noise board")
+    t = one(t, "                    if (!blep || (use_osc2x && shape_osc2x)) state <= S_MIX;\n",
+            "`ifdef INJECT_BUG_VOICE_DIRECT_NOWAIT\n"
+            "                    if (!blep) state <= S_MIX;            // NEGATIVE CONTROL: a stale reciprocal\n"
+            "`else\n"
+            "                    if (drun && kk >= dq) ;               // this oscillator's reciprocal is not in yet\n"
+            "                    else if (!blep) state <= S_MIX;\n"
+            "`endif\n")
     t = span(t, "                S_OSCWAIT: begin\n", "                S_ACC: begin\n", "")
     t = one(t, "                    state <= S_ENV;\n                end\n",
-            "                    state <= sub ? S_ENV : S_SUB;\n                end\n"
-            "                S_SUB: begin                                                  // sub-step 0 mixed; go round again\n"
-            "                    mix_even <= sat16m(msh); mixacc <= 0; sub <= 1'b1;\n"
-            "                    kk <= 2'd0; win <= 2'd0; c_pp <= 0; c_ps <= 0;\n"
-            "                    b_pp <= 0; b_ps <= 0; m3_valid <= 1'b0; state <= S_WIN;\n"
-            "                end\n")
+            "                    state <= sub ? S_LGO : S_ENV;\n                end\n")
 
     # ---- the ladder: one update per sub-step, then the decimator ------------------------
     t = one(t, "    reg         lad_sv, lad_ch;\n    reg  [15:0] g, g2;\n    reg  [16:0] k_eff2;\n",
             "    reg         lad_sv;\n    reg  [15:0] g;\n"
-            "    reg signed [15:0] mix_even;        // sub-step 0's mixer word; `mixed` is sub-step 1's\n"
-            "    reg         fphase;                // which one the ladder is on\n"
+            "    reg         fphase;                // the ladder has done sub-step 0\n"
             "    reg signed [18:0] y_even;\n")
     t = span(t, "    reg  signed [15:0] dx;  ", "    wire signed [18:0] lad_y;\n", "")
     t = span(t, "    wire        lad_ych;\n", "    ladder_dp_n #(",
-             "`ifdef INJECT_BUG_VOICE_DIRECT_SWAP\n"
-             "    wire signed [15:0] lad_x = fphase ? mix_even : mixed;   // NEGATIVE CONTROL: the wrong order\n"
-             "`else\n"
-             "    wire signed [15:0] lad_x = fphase ? mixed : mix_even;\n"
-             "`endif\n"
              "    wire signed [18:0] y_dec;\n"
              "    decim_out_2x u_decim (.clk(clk), .rst_n(rst_n), .decim_valid(lad_yv && fphase),\n"
              "                          .y_even(y_even), .y_odd(lad_y), .y_out(y_dec));\n")
     t = span(t, "    ladder_dp_n #(", "    // ---- sequencer state",
              "    ladder_dp_n #(.NCH(1), .ROM_FILE(TANH_FILE), .OW(19)) u_ladder (\n"
              "        .clk(clk), .rst_n(rst_n), .sample_valid(lad_sv), .os2x(1'b0), .ch(1'b0),\n"
-             "        .x_in({lad_x[15], lad_x}), .g(g), .k(k_eff), .gain(gain), .ogain(ogain),\n"
+             "        .x_in({mixed[15], mixed}), .g(g), .k(k_eff), .gain(gain), .ogain(ogain),\n"
              "        .y_out(lad_y), .y_valid(lad_yv), .y_ch());\n\n")
     t = one(t, "            if (lad_yv && !lad_ych) begin y19 <= lad_y; y_seen <= 1'b1; end\n",
             "            if (lad_yv) begin\n"
             "                fphase <= !fphase;\n"
-            "                if (!fphase) begin y_even <= lad_y; lad_sv <= 1'b1; end\n"
+            "                if (!fphase) y_even <= lad_y;\n"
             "                else begin y19 <= y_dec; y_seen <= 1'b1; end\n"
             "            end\n")
     t = one(t, "            if (lad_yv &&  lad_ych) begin d19 <= lad_y; d_seen <= 1'b1; end\n", "")
-    t = one(t, "lad_ch <= 1'b0; y_seen <= 1'b0; d_seen <= 1'b0;", "y_seen <= 1'b0;")
+    # the launch, once per sub-step: 0 then goes round for 1; 1 waits for 0 to be out of the ladder
+    i = t.index("                S_LGO: begin\n")
+    j = t.index("                    lad_ch <= 1'b0; y_seen <= 1'b0; d_seen <= 1'b0;\n", i)
+    k = t.index("                    state <= S_EA1;\n                end\n", j)
+    launch = t[i:j].replace("S_LGO: begin\n", "S_LGO: if (!sub || fphase) begin\n"
+                            "`ifdef INJECT_BUG_VOICE_DIRECT_STALE\n"
+                            "                    if (!sub)                             // NEGATIVE CONTROL: sub-step 0 again\n"
+                            "`endif\n")
+    t = (t[:i] + launch + "                    y_seen <= 1'b0;\n" + t[j:k].split("\n", 1)[1]
+         + "                    if (sub) state <= S_EA1;\n"
+           "                    else begin\n"
+           "                        sub <= 1'b1; mixacc <= 0; kk <= 2'd0; win <= 2'd0; c_pp <= 0; c_ps <= 0;\n"
+           "                        b_pp <= 0; b_ps <= 0; m3_valid <= 1'b0; state <= S_WIN;\n"
+           "                    end\n                end\n"
+         + t[k:].split("\n", 2)[2])
 
     # ---- the drum path -------------------------------------------------------------------
     t = one(t, "    reg [15:0] vol, dvol, bvol;\n", "    reg [15:0] vol;\n")
