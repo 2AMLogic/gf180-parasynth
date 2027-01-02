@@ -54,7 +54,6 @@ async function start() {
     throw new Error(`The voice runs at ${SR} Hz only; this browser gave ${c.sampleRate} Hz.`);
   }
   await c.audioWorklet.addModule("worklet.mjs");
-  releaseAll(); // keys pressed before this point made no sound
   const n = new AudioWorkletNode(c, "parasynth", { numberOfInputs: 0, outputChannelCount: [2] });
   n.onprocessorerror = () => { $("status").textContent = "The audio code stopped with an error. Reload the page."; };
   n.port.onmessage = (e) => onStats(e.data);
@@ -97,7 +96,9 @@ const NAMES = ["C", "C sharp", "D", "D sharp", "E", "F", "F sharp", "G", "G shar
 
 function light(n, on) { document.querySelector(`[data-note="${n}"]`)?.classList.toggle("on", on); }
 function press(src, note) {
-  if (down.get(src) === note) return;
+  // Until the voice can hear it, a key must not count as held or as the first
+  // note: the host would then leave out the gate or the jump to pitch.
+  if (!node || down.get(src) === note) return;
   const sounding = [...down.values()].includes(note), old = down.get(src);
   down.set(src, note);
   light(note, true);

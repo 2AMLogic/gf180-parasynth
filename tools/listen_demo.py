@@ -9,7 +9,7 @@ from the float audition code.
     python tools/listen_demo.py check             # data + vectors + clip files are what this tree yields
     python tools/listen_demo.py check --clips     # ... and re-render every clip (minutes)
     python tools/listen_demo.py rtl NAME          # play one voice clip through rtl-sketch/voice_dp.v
-    python tools/listen_demo.py rtl NAME --inject KEFF   # ... with an RTL defect: must mismatch (exit 0 if it does)
+    python tools/listen_demo.py rtl NAME --inject KEFF   # ... with an RTL defect: exit 0 only if k_eff is where it shows
 
 Exit: 0 ok, 1 something differs, 2 REFUSED (could not be checked).
 
@@ -133,6 +133,33 @@ def preset_scenarios() -> list:
     return out
 
 
+def canon(x, eps: int = 0):
+    """`x` with every float cut to 12 significant digits. Python's `**` is the
+    C library's pow, whose last bit differs between macOS and Linux; the cut
+    makes the committed value, and every write computed from it, the same on
+    both. `eps` shifts each float by that many 2^-52 parts first: the test's
+    stand-in for another libm."""
+    if isinstance(x, dict):
+        return {k: canon(v, eps) for k, v in x.items()}
+    if isinstance(x, list):
+        return [canon(v, eps) for v in x]
+    return float(f"{x * (1 + eps * sys.float_info.epsilon):.12g}") if isinstance(x, float) else x
+
+
+def host_patches(eps: int = 0) -> list:
+    """Every preset with the sliders moved over their ranges (host conversions only)."""
+    out = []
+    for i, p in enumerate(PRESETS.values()):
+        for j in range(24):
+            x = j / 23
+            out.append(canon(dict(
+                p, cutoff=[30 * 300 ** x, 60 * 300 ** ((x * 7 + i / 7) % 1)], q=1.1 * x,
+                drive=0.25 + 4 * x, vol=x, glide_s=0.5 * x * x,
+                amp=[0.001 * 2000 ** x, 0.005 * 800 ** x, x, 0.005 * 800 ** x],
+                fenv=[0.001 * 2000 ** x, 0.005 * 800 ** x, 1 - x, 0.005 * 800 ** x]), eps))
+    return out
+
+
 def make_vectors() -> tuple:
     import verify_voice as vv
     v = VoiceFx()
@@ -147,15 +174,8 @@ def make_vectors() -> tuple:
             segs.append([key, f0, n])
         f0 += n
     writes.sort(key=lambda w: w[0])                          # stable: list order within a frame
-    host = []
-    for i, p in enumerate(PRESETS.values()):
-        for j in range(24):                                  # the sliders' ranges, host conversions only
-            x = j / 23
-            q = dict(p, cutoff=[30 * 300 ** x, 60 * 300 ** ((x * 7 + i / 7) % 1)], q=1.1 * x,
-                     drive=0.25 + 4 * x, vol=x, glide_s=0.5 * x * x,
-                     amp=[0.001 * 2000 ** x, 0.005 * 800 ** x, x, 0.005 * 800 ** x],
-                     fenv=[0.001 * 2000 ** x, 0.005 * 800 ** x, 1 - x, 0.005 * 800 ** x])
-            host.append(dict(patch=q, writes=[[a, d] for _, _, a, d in vv.patch_to_writes(image(q), 0)]))
+    host = [dict(patch=q, writes=[[a, d] for _, _, a, d in vv.patch_to_writes(image(q), 0)])
+            for q in host_patches()]
     keys = []
     for p in PRESETS.values():
         ev = [(0, "on", 40), (1, "on", 47), (2, "on", 52), (3, "on", 59), (4, "off", 47), (5, "off", 59),
@@ -282,8 +302,9 @@ def levels(y: np.ndarray) -> dict:
     """Level, clipping and DC of the int16 samples themselves."""
     x = y.astype(np.float64) / 32768.0
     peak, rms = float(np.abs(x).max()), float(np.sqrt(np.mean(x * x)))
-    w = SR // 10
-    win = np.abs(x[:len(x) // w * w].reshape(-1, w).mean(axis=1))
+    w = SR // 10                                             # every 100 ms window, one sample apart
+    c = np.concatenate([[0], np.cumsum(y.astype(np.int64))])
+    win = np.abs(c[w:] - c[:-w]) / (w * 32768.0)
     db = lambda a: round(20 * np.log10(a), 2) if a > 0 else None  # noqa: E731
     return dict(seconds=round(len(y) / SR, 3), peak_dbfs=db(peak), rms_dbfs=db(rms),
                 samples_at_rail=int(np.sum((y == 32767) | (y == -32768))),
@@ -328,8 +349,10 @@ def check(clips: bool, jobs: int) -> int:
     if (OUT / "data.mjs").read_text() != data_text():
         bad.append("data.mjs is not what the model yields (run: listen_demo.py data)")
     meta, y = make_vectors()
-    if (OUT / "vectors/voice.json").read_text() != meta or (OUT / "vectors/voice.i16").read_bytes() != y:
-        bad.append("vectors/ is not what the model yields (run: listen_demo.py vectors)")
+    for name, same in (("voice.json", (OUT / "vectors/voice.json").read_text() == meta),
+                       ("voice.i16", (OUT / "vectors/voice.i16").read_bytes() == y)):
+        if not same:
+            bad.append(f"vectors/{name} is not what the model yields (run: listen_demo.py vectors)")
     rows = json.loads((OUT / "audio/clips.json").read_text())
     if [r["name"] for r in rows] != list(CLIPS):
         bad.append("clips.json does not list the clips this tool defines")
@@ -353,18 +376,48 @@ def check(clips: bool, jobs: int) -> int:
     return 1 if bad else 0
 
 
+# Where an injected RTL defect first shows, in verify_voice.FIELDS order.
+RTL_DEFECT_TAP = {"KEFF": "k_eff"}
+
+
+def defect_verdict(inject: str, frames: int, compared: dict, deadline: dict) -> tuple:
+    """(exit status, text) for an injected run, from verify_voice's LAST_COMPARE
+    and DEADLINE. CAUGHT needs all `frames` compared, the defect's own tap wrong
+    and every tap computed before it right. A missed deadline is not a catch."""
+    tap = RTL_DEFECT_TAP[inject]
+    if compared.get("n") != frames:
+        return 2, f"REFUSED: {inject}: the comparison did not complete (deadline: {deadline or 'nothing reported'})"
+    if "overrun_frame" in deadline or deadline.get("late_samples"):
+        return 2, f"REFUSED: {inject}: the run missed its frame deadline ({deadline})"
+    taps = [f for f in compared["mism"] if f != "sample"]    # `sample` is the last result, listed first
+    upstream = [f for f in taps[:taps.index(tap)] if compared["mism"][f]]
+    if upstream:
+        return 1, f"FAIL: {inject}: {', '.join(upstream)} differ before {tap}, so this is not the injected defect"
+    if not compared["mism"][tap]:
+        return 1, f"FAIL: {inject} NOT CAUGHT: {tap} is identical on all {frames} frames"
+    return 0, f"{inject} CAUGHT: {tap} differs on {compared['mism'][tap]} of {frames} frames, every tap before it identical"
+
+
 def cmd_rtl(name: str, outdir: str | None, inject: str | None) -> int:
     """One clip's own register writes through voice_dp.v under Verilator, every
     sample and tap compared by rtl-sketch/verify_voice.py."""
     import verify_voice as vv
     if name == "drums" or name not in CLIPS:
         print("REFUSED: rtl takes a voice clip: " + ", ".join(c for c in CLIPS if c != "drums")); return 2
+    if inject and inject not in RTL_DEFECT_TAP:
+        print(f"REFUSED: no expected tap is recorded for {inject}; one of {', '.join(RTL_DEFECT_TAP)}"); return 2
     segs = score(name)
     vv.scenarios = lambda which, only=None: [(name, f"{name} segment {i}", r, w, n)
                                              for i, (r, w, n) in enumerate(segs)]
+    vv.LAST_COMPARE.clear(); vv.DEADLINE.clear()             # only this run's evidence counts
     with tempfile.TemporaryDirectory() as tmp:
-        return vv.main(["--simulator", "verilator", "--outdir", outdir or tmp]
-                       + (["--inject", inject, "--expect-fail"] if inject else []))
+        status = vv.main(["--simulator", "verilator", "--outdir", outdir or tmp]
+                         + (["--inject", inject] if inject else []))
+    if not inject:
+        return status
+    status, text = defect_verdict(inject, sum(n for *_, n in segs), vv.LAST_COMPARE, vv.DEADLINE)
+    print(text)
+    return status
 
 
 def main(argv=None) -> int:

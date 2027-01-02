@@ -3,7 +3,7 @@
 // fixed-point model, sample for sample, on docs/listen/vectors/.
 //
 //   node tools/listen_parity.mjs                  exit 0 identical, 1 different, 2 did not run
-//   node tools/listen_parity.mjs --inject NAME    break the port first: must exit 1
+//   node tools/listen_parity.mjs --inject NAME    break the port, after a clean run matched: must exit 1
 //   node tools/listen_parity.mjs --controls       every injected bug must be caught
 //   node tools/listen_parity.mjs --bench          render speed against real time
 //
@@ -48,10 +48,15 @@ async function loadEngine(bug) {
   } finally { rmSync(dir, { recursive: true }); }
 }
 
-const meta = JSON.parse(readFileSync(join(LISTEN, "vectors", "voice.json"), "utf8"));
-const raw = readFileSync(join(LISTEN, "vectors", meta.samples));
-if (raw.length !== 2 * meta.frames || meta.frames < 48000) throw new Error("vector file is short");
-const want = Array.from({ length: meta.frames }, (_, i) => raw.readInt16LE(2 * i));
+let meta, want;
+// Called inside main's error handler: an unhandled throw exits 1, which is the
+// code for "the samples differ".
+function loadVectors() {
+  meta = JSON.parse(readFileSync(join(LISTEN, "vectors", "voice.json"), "utf8"));
+  const raw = readFileSync(join(LISTEN, "vectors", meta.samples));
+  if (raw.length !== 2 * meta.frames || meta.frames < 48000) throw new Error("vector file is short");
+  want = Array.from({ length: meta.frames }, (_, i) => raw.readInt16LE(2 * i));
+}
 
 function run({ VoiceFx }) {
   const v = new VoiceFx(), y = new Array(meta.frames);
@@ -97,6 +102,7 @@ async function compareHost() {
 }
 
 async function main(args) {
+  loadVectors();
   const clean = await loadEngine(null);
   if (args[0] === "--bench") {
     run(clean); // warm up
@@ -108,6 +114,8 @@ async function main(args) {
   }
   if (args[0] === "--inject") {
     if (!BUGS[args[1]]) { console.log(`unknown bug; one of ${Object.keys(BUGS).join(" ")}`); return 2; }
+    const c = compare(run(clean));
+    if (c.n || c.st) throw new Error(`the unbroken port does not match, so a mismatch would prove nothing: ${text(c)}`);
     const r = compare(run(await loadEngine(args[1])));
     console.log(`${args[1]}: ${text(r)}`);
     return r.n || r.st ? 1 : 0;

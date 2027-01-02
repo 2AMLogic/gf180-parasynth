@@ -8,26 +8,29 @@ directory in CI, where a missing Node is a failure and not a skip.
 from __future__ import annotations
 
 import json
+import math
 import os
 import pathlib
 import re
 import shutil
 import subprocess
 
+import numpy as np
 import pytest
 
 import listen_demo as ld
 
 PARITY = pathlib.Path(__file__).with_name("listen_parity.mjs")
+STARTUP = pathlib.Path(__file__).with_name("listen_startup.mjs")
 
 
-def parity(*args: str) -> subprocess.CompletedProcess:
+def parity(*args: str, script: pathlib.Path = PARITY) -> subprocess.CompletedProcess:
     node = shutil.which("node")
     if node is None:
         if os.environ.get("CI"):
             pytest.fail("node is not installed, so the browser port was NOT checked")
         pytest.skip("node is not installed: the browser port was NOT checked")
-    return subprocess.run([node, str(PARITY), *args], capture_output=True, text=True, timeout=300)
+    return subprocess.run([node, str(script), *args], capture_output=True, text=True, timeout=300)
 
 
 def test_committed_files_are_what_the_model_yields(capsys):
@@ -52,7 +55,90 @@ def test_every_injected_bug_is_caught():
 
 def test_an_injection_that_cannot_run_is_not_a_catch():
     assert parity("--inject", "NO_SUCH_BUG").returncode == 2
-    assert parity("--inject", "KEFF").returncode == 1
+    r = parity("--inject", "KEFF")
+    assert r.returncode == 1 and re.search(r"KEFF: [1-9]\d* of \d+ samples differ", r.stdout), r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("damage", ["truncated", "missing", "bad json", "one sample wrong"])
+def test_damaged_vectors_are_not_a_catch(tmp_path, damage):
+    """Each of these used to make `--inject` exit 1, the code for a catch."""
+    shutil.copytree(ld.OUT, tmp_path / "docs/listen", ignore=shutil.ignore_patterns("audio"))
+    (tmp_path / "tools").mkdir()
+    script = shutil.copy(PARITY, tmp_path / "tools")
+    i16, meta = (tmp_path / "docs/listen/vectors" / f for f in ("voice.i16", "voice.json"))
+    b = bytearray(i16.read_bytes())
+    if damage == "truncated":
+        i16.write_bytes(b[:-2])
+    elif damage == "missing":
+        i16.unlink()
+    elif damage == "bad json":
+        meta.write_text(meta.read_text()[:-10])
+    else:
+        b[2000] ^= 1
+        i16.write_bytes(b)
+    r = parity("--inject", "KEFF", script=script)
+    assert r.returncode == 2 and "DID NOT RUN: " in r.stderr, r.stdout + r.stderr
+
+
+def test_keys_pressed_during_audio_startup_do_not_upset_the_first_note():
+    r = parity(script=STARTUP)
+    assert r.returncode == 0 and r.stdout.count("ok ") == 4, r.stdout + r.stderr
+
+
+def test_the_startup_check_fails_without_the_guard():
+    r = parity("--control", script=STARTUP)
+    assert r.returncode == 1 and r.stdout.count("FAIL ") == 3, r.stdout + r.stderr
+
+
+def test_host_vectors_do_not_depend_on_the_last_bits_of_pow():
+    want = ld.host_patches()
+    for eps in (-4, -1, 1, 4):
+        assert ld.host_patches(eps) == want
+    assert ld.canon(1135.4721679340048) == ld.canon(1135.472167934005)   # the pair macOS and Linux gave
+    assert ld.host_patches(10 ** 6) != want                             # control: a real change still shows
+
+
+def rtl_result(monkeypatch, compared: dict, deadline: dict, status: int) -> int:
+    """`rtl growl-bass --inject KEFF` with the simulation replaced by its outcome."""
+    import verify_voice as vv
+
+    def main(_argv):
+        vv.LAST_COMPARE.update(compared)
+        vv.DEADLINE.update(deadline)
+        return status
+    monkeypatch.setattr(vv, "scenarios", vv.scenarios)             # cmd_rtl replaces it; restore it after
+    monkeypatch.setattr(vv, "main", main)
+    monkeypatch.setattr(vv, "LAST_COMPARE", {"n": 206400, "mism": {"k_eff": 9}})   # stale: must not count
+    monkeypatch.setattr(vv, "DEADLINE", {})
+    return ld.cmd_rtl("growl-bass", None, "KEFF")
+
+
+def test_rtl_defect_needs_a_completed_comparison_that_shows_it(monkeypatch, capsys):
+    import verify_voice as vv
+    n = sum(s[2] for s in ld.score("growl-bass"))
+    assert n == 206400
+
+    def mism(**k):
+        return {"n": n, "mism": {**dict.fromkeys(vv.FIELDS, 0), **k}}
+    assert rtl_result(monkeypatch, mism(k_eff=5, y19=5, sample=5), {}, 1) == 0
+    assert "KEFF CAUGHT" in capsys.readouterr().out
+    for compared, deadline, status, want in [
+            ({}, {"overrun_frame": 0}, 1, 2),                      # overrun at frame 0, nothing compared
+            ({}, {}, 2, 2),                                        # did not build or run
+            ({**mism(k_eff=5), "n": n - 1}, {}, 1, 2),             # short comparison
+            (mism(k_eff=5), {"late_samples": 3}, 1, 2),
+            (mism(), {}, 0, 1),                                    # defect not seen
+            (mism(sample=5, y19=5), {}, 1, 1),                     # some other defect
+            (mism(osc0=5, k_eff=5), {}, 1, 1)]:                    # wrong before the defect's own tap
+        assert rtl_result(monkeypatch, compared, deadline, status) == want, (compared, deadline)
+        assert "KEFF CAUGHT" not in capsys.readouterr().out
+    assert ld.cmd_rtl("growl-bass", None, "MIX_SAT") == 2          # no expected tap recorded
+
+
+def test_worst_dc_window_is_over_every_100_ms_not_aligned_blocks():
+    y = np.zeros(4 * 4800, dtype=np.int16)
+    y[2400:7200] = 3277                                            # one window, half in each of two blocks
+    assert ld.levels(y)["worst_100ms_dc_dbfs"] == round(20 * math.log10(3277 / 32768), 2)
 
 
 def test_vectors_hold_the_rtl_bench_scenarios_and_every_preset():
@@ -62,7 +148,7 @@ def test_vectors_hold_the_rtl_bench_scenarios_and_every_preset():
     assert {f"preset-{p}" for p in ld.PRESETS} <= set(keys)
 
 
-@pytest.mark.parametrize("damage", ["sample", "config", "level", "vector", "rom"])
+@pytest.mark.parametrize("damage", ["sample", "config", "level", "vector", "vector json", "rom"])
 def test_check_goes_red_on_a_damaged_file(tmp_path, monkeypatch, capsys, damage):
     shutil.copytree(ld.OUT, tmp_path / "listen")
     monkeypatch.setattr(ld, "OUT", tmp_path / "listen")
@@ -75,6 +161,9 @@ def test_check_goes_red_on_a_damaged_file(tmp_path, monkeypatch, capsys, damage)
         b = bytearray((ld.OUT / "vectors/voice.i16").read_bytes())
         b[2000] ^= 1
         (ld.OUT / "vectors/voice.i16").write_bytes(b)
+    elif damage == "vector json":
+        p = ld.OUT / "vectors/voice.json"
+        p.write_text(p.read_text().replace('"frames":', '"frames": ', 1))
     elif damage == "rom":
         p = ld.OUT / "data.mjs"
         p.write_text(p.read_text().replace("8025,", "8026,", 1))
@@ -83,7 +172,10 @@ def test_check_goes_red_on_a_damaged_file(tmp_path, monkeypatch, capsys, damage)
         rows[0]["config" if damage == "config" else "peak_dbfs"] = "2x voice" if damage == "config" else -6.0
         clips.write_text(json.dumps(rows))
     assert ld.check(clips=False, jobs=1) == 1
-    assert capsys.readouterr().out.count("FAIL: ") == 1
+    out = capsys.readouterr().out
+    named = {"sample": "chords: audio file", "config": "demo: wrong configuration", "level": "demo: levels",
+             "vector": "vectors/voice.i16", "vector json": "vectors/voice.json", "rom": "data.mjs"}[damage]
+    assert out.count("FAIL: ") == 1 and f"FAIL: {named}" in out, out
 
 
 def test_no_clip_touches_the_rail_and_every_clip_is_audible():

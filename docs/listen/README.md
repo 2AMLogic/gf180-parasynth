@@ -35,7 +35,7 @@ levels are in [`audio/clips.json`](audio/clips.json).
 
 **DC offset.** The voice clips carry a small constant offset, 69 to 597 steps out of 32,768 on
 average (−54 to −35 dBFS). The voice has no DC-blocking stage, so the offset was left in. The largest
-average over any 100 ms is −24 dBFS, which also counts part-cycles of low notes.
+average over any 100 ms is −23 dBFS, which also counts part-cycles of low notes.
 
 ## What this proves
 
@@ -48,7 +48,9 @@ average over any 100 ms is −24 dBFS, which also counts part-cycles of low note
   signal the bench compares were identical.
 - **It runs live.** In headless Chrome 159 on an Apple M5 Max the page started on a click, played from
   both keyboards, and made 20.06 s of audio in 20.06 s with no dropouts reported. Offline, the same
-  audio code ran 30 to 39 times faster than real time. Slower machines were not measured.
+  audio code ran 30 to 39 times faster than real time. Slower machines were not measured. That run
+  came before a later fix to keys pressed while the audio is starting. The fix is tested against a
+  stand-in for the browser's audio (`tools/listen_startup.mjs`), not in Chrome.
 
 ## What it does not prove
 
@@ -68,6 +70,7 @@ python3 tools/listen_demo.py check            # files match the model (needs num
 python3 tools/listen_demo.py check --clips    # also re-renders every clip (under a minute)
 node tools/listen_parity.mjs                  # browser voice against the model
 node tools/listen_parity.mjs --controls       # every injected bug must be caught
+node tools/listen_startup.mjs                 # keys pressed while the audio is starting
 node tools/listen_browser_check.mjs           # drives the page in headless Chrome (Node 22+)
 python3 tools/listen_demo.py rtl growl-bass   # one clip through the RTL (needs Verilator)
 ```

@@ -10,7 +10,7 @@
   "rms_dbfs": -13.29,
   "samples_at_rail": 0,
   "dc_lsb": 410.68,
-  "worst_100ms_dc_dbfs": -24.09,
+  "worst_100ms_dc_dbfs": -23.27,
   "largest_step_fs": 0.2199
  },
  {
@@ -24,7 +24,7 @@
   "rms_dbfs": -11.68,
   "samples_at_rail": 0,
   "dc_lsb": 596.87,
-  "worst_100ms_dc_dbfs": -24.44,
+  "worst_100ms_dc_dbfs": -23.07,
   "largest_step_fs": 0.0753
  },
  {
@@ -38,7 +38,7 @@
   "rms_dbfs": -11.28,
   "samples_at_rail": 0,
   "dc_lsb": 69.27,
-  "worst_100ms_dc_dbfs": -38.53,
+  "worst_100ms_dc_dbfs": -31.74,
   "largest_step_fs": 0.2092
  },
  {
@@ -52,7 +52,7 @@
   "rms_dbfs": -15.06,
   "samples_at_rail": 0,
   "dc_lsb": 142.68,
-  "worst_100ms_dc_dbfs": -29.81,
+  "worst_100ms_dc_dbfs": -27.67,
   "largest_step_fs": 0.1635
  },
  {
@@ -66,7 +66,7 @@
   "rms_dbfs": -15.77,
   "samples_at_rail": 0,
   "dc_lsb": 316.33,
-  "worst_100ms_dc_dbfs": -35.59,
+  "worst_100ms_dc_dbfs": -33.88,
   "largest_step_fs": 0.0942
  },
  {
@@ -80,7 +80,7 @@
   "rms_dbfs": -19.12,
   "samples_at_rail": 0,
   "dc_lsb": -70.89,
-  "worst_100ms_dc_dbfs": -37.09,
+  "worst_100ms_dc_dbfs": -31.82,
   "largest_step_fs": 0.73
  }
 ]
