@@ -263,6 +263,64 @@ def test_none_of_these_files_is_an_arty_source():
     assert not any("voice_shared" in f or f in ("voice_dp_direct.v", "decim_out_2x.v") for f in vt.SRCS)
 
 
+def test_bank3_reaches_both_substeps_from_reset(tmp_path, monkeypatch):
+    monkeypatch.setattr(vv, "scenarios", vs.stress)
+    rows, _, writes, report = vv.generate(str(tmp_path), "quick", {"bank3"}, oversample_2x=True, filter_2x=True)
+    assert len(rows) == 47 and report[0]["f0"] == 0
+    # Inspect the words delivered to tb_voice, including the silent second ladder.
+    image = {a: d for f, _, a, d in writes if f == 0}
+    assert [image[a] for a in (0x04, 0x05, 0x06, 0x1F, 0x2D, 0x0C, 0x0F)] == [0, 0, 0, 5, 1, 256, 1]
+    assert [w for w in writes if w[0] > 0] == [
+        (1, 1, 0, 0xF00000), (17, 1, 1, 0xF00000), (33, 1, 2, 0xF00000),
+        (37, 0, 0, 0xF80000), (41, 0, 1, 0xF80000), (45, 0, 2, 0xF80000)]
+    for k in range(3):
+        inc = vv.FIELDS.index(f"inc{k}")
+        assert rows[46][inc] != rows[45][inc]  # the divider must run three times
+        step = rows[46][inc] >> 1
+        phase = rows[45][vv.FIELDS.index(f"phase2x{k}")]  # tap is post-advance
+        for sub in (phase, phase + step):
+            for edge in (0, 1 << 23):  # wrap, and the extra edge of the square control
+                p = (sub - edge) % (1 << 24)
+                assert min(p, (1 << 24) - p) < step
+
+
+def test_shared_bank_deadline(tmp_path, monkeypatch):
+    """The same glide, changing only ROUTE or the bank. Compare at production GO."""
+    if not (vv.tool("iverilog") and vv.tool("vvp")):
+        pytest.skip("iverilog/vvp unavailable")
+    args = ["voice", "--outdir", str(tmp_path)]
+    assert vs.main(["--stress", *args, "--only", "bank3"]) == 0
+    routed = vv.DEADLINE["worst_strobe"]
+    # The last column is latency from go to the producing edge. The chip
+    # sees the registered sample in the following cycle.
+    frame = (tmp_path / "voice_rtl_out.txt").read_text().splitlines()[46].split()
+    assert int(frame[0]) == 46 and int(frame[-1]) + vv.DEADLINE["go"] + 1 == routed
+    assert routed <= 254
+
+    monkeypatch.setattr(vv, "scenarios", lambda *_: [vs.bank_stress(route=0)])
+    assert vs.main(args) == 0
+    bypass = vv.DEADLINE["worst_strobe"]
+    assert routed - bypass == 22  # omitting the 0x0F write must be observable
+
+    # Establish a clean square baseline with the parallel bank. Only this
+    # negative control deliberately bypasses the shared selector's pulse refusal.
+    monkeypatch.setattr(vv, "scenarios", lambda *_: [vs.bank_stress(wave="square")])
+    assert vs.main(["--blocks", "filter", *args, "--pulse2x"]) == 0
+    monkeypatch.setattr(vv, "RTL_FILES", vs.swap(vv.RTL_FILES, ("osc", "filter")))
+    # Reuse the clean square run's exact vectors. A failed process cannot
+    # stand in for tb_voice's successful exit on the expected overrun.
+    assert vv.simulate(str(tmp_path), ["VOICE_OSC_2X", "VOICE_FILTER_2X", "VOICE_PULSE_2X"]) is not None
+    assert vv.DEADLINE == {"overrun_frame": 46}
+    print(f"shared bank saw strobe at frame 46: ROUTE=1 {routed}, ROUTE=0 {bypass}. "
+          "Excluded square configuration overran frame 46.")
+
+
+def test_bank3_cannot_follow_a_continuing_scenario(compiles, tmp_path, capsys):
+    with pytest.raises(SystemExit) as exc:
+        vs.main(["--stress", "voice", "--only", "saw3,bank3", "--outdir", str(tmp_path)])
+    assert exc.value.code == 2 and "bank3" in capsys.readouterr().err and not compiles
+
+
 def _patch(waves):
     return VoiceDirect2x.patch_regs(waves=waves, detune=(0.0, 0.1, 7.0), cutoff=(300, 9000), q=0.8, drive=1.5)
 

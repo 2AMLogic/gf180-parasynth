@@ -23,12 +23,10 @@ changes any file the Arty image compiles.
   --direct    the other candidate instead: rtl-sketch/voice_dp_direct.v against
               model/voice_direct2x.py. A different specification, so a PASS says
               the RTL is that model, not that it sounds like the 2x voice.
-  --stress    (voice) replace the scenario set by the frames that take longest:
-              three shark-tooths, then rectangles under oscillator modulation,
-              gliding so that all three reciprocals are recomputed every frame;
-              and by the shortest, where the direct voice's second sub-step is
-              ready before the filter has finished the first.
-              The drum filter is off. Nothing else here reaches the deadline.
+  --stress    (voice) test modulation, glide, high increments and short frames
+              on a continuing voice with the drum filter off. Separately run
+              --stress voice --only bank3 for three gliding saws from reset
+              with both sub-steps active and the drum filter on.
   --blocks osc,filter   which replacements to use (default both), given first
   --inject NAME         after the mode: a defect of the bench's own, or one of these files':
                         OSC2X_BANK_CROSSTALK, OSC2X_BANK_LASTPAIR,
@@ -106,11 +104,23 @@ def spec_as_direct(*modules) -> None:
         m.VoiceFx = Spec
 
 
-def stress(which, only=None):
-    """verify_voice.scenarios' tuples: the longest frames, for the deadline.
-    `legal3` is the longest frame the REGISTERS allow: three modulated, drifting
-    shark-tooths gliding at increments above 2^23, a fundamental over 24 kHz."""
+def bank_stress(*, wave="saw", route=1):
+    """At frame 46 all three increments change and both sub-steps open a window.
+    Start at reset so the jumps land at the intended phases."""
     import voice_fx as vf
+    regs = vf.VoiceFx.patch_regs(waves=(wave,) * 3)
+    regs.update(mroute=5, drift=1, glide=256, route=route)
+    writes = [(0, "GATE", 1)]
+    writes += [(f, "INC", k, 0xF00000, True) for k, f in enumerate((1, 17, 33))]
+    writes += [(f, "INC", k, 0xF80000, False) for k, f in enumerate((37, 41, 45))]
+    return "bank3", f"three gliding {wave}s, ROUTE={route}", regs, writes, 47
+
+
+def stress(which, only=None):
+    """The original continuing stress set, or the isolated bank deadline case."""
+    import voice_fx as vf
+    if only == {"bank3"}:
+        return [bank_stress()]
     out = []
     for key, waves, mod, notes in (
             ("shark3", ("shark",) * 3, True, (60, 100, 36, 108, 72)),
@@ -135,7 +145,7 @@ def stress(which, only=None):
         w = [(0, "INC", k, x, True) for k, x in enumerate(lo)] + [(0, "GATE", 1)]
         for j in range(3):
             w += [(10 + 700 * j, "INC", k, x, False) for k, x in enumerate((hi, lo, hi)[j])]
-        out.append(("legal3", "deadline stress, the longest register-legal frame", regs, w, 2800))
+        out.append(("legal3", "deadline stress, three shark-tooths above 24 kHz", regs, w, 2800))
     return out
 
 
@@ -211,7 +221,12 @@ def main(argv=None) -> int:
     selection.add_argument("--pulse2x", action="store_true")
     selection.add_argument("--define", action="append", default=[])
     selection.add_argument("--inject")
+    selection.add_argument("--only")
     flags, rest = selection.parse_known_args(rest)
+    if flags.only is not None:
+        if "bank3" in flags.only.split(",") and (not a.stress or flags.only != "bank3"):
+            ap.error("run bank3 alone from reset with --stress voice --only bank3")
+        rest.extend(["--only", flags.only])
     for define in flags.define:
         if define.partition("=")[0] in {"VOICE_OSC_2X", "VOICE_FILTER_2X", "VOICE_PULSE_2X"}:
             ap.error("use the 2x options to select both model and RTL, not --define")

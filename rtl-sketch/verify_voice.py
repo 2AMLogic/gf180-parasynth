@@ -122,7 +122,7 @@ import dsp
 from dsp import SR, PHASE_MASK
 from verify_ladder import tool
 
-A = dict(INC=0x00, WAVE=0x04, W=0x08, WN=0x0B, GLIDE=0x0C, VOL=0x0D, AMP=0x10, FILT=0x14,
+A = dict(INC=0x00, WAVE=0x04, W=0x08, WN=0x0B, GLIDE=0x0C, VOL=0x0D, ROUTE=0x0F, AMP=0x10, FILT=0x14,
          CUT_LO=0x18, CUT_HI=0x19, TRACK=0x1A, NSEL=0x1B, K=0x1C, GAIN=0x1D, OGAIN=0x1E,
          MROUTE=0x1F, GATE_ON=0x20, GATE_OFF=0x21, TRIG=0x22,
          MMIX=0x24, MWHEEL=0x25, MPD=0x26, MFD=0x27, DRIFT=0x2D)
@@ -182,6 +182,10 @@ def patch_to_writes(regs: dict, f0: int) -> list:
             (f0, 0, A["MMIX"], int(regs.get("mmix", 0))), (f0, 0, A["MWHEEL"], int(regs.get("mwheel", 0))),
             (f0, 0, A["MPD"], int(regs.get("mpd", 0))), (f0, 0, A["MFD"], int(regs.get("mfd", 0))),
             (f0, 0, A["DRIFT"], int(regs.get("drift", 0)))]
+    # Silent drum buses leave VoiceFx's samples unchanged. ROUTE still
+    # schedules the second ladder context and changes the strobe deadline margin.
+    if "route" in regs:
+        out.append((f0, 0, A["ROUTE"], int(regs["route"])))
     return out
 
 
