@@ -60,7 +60,7 @@ def test_malformed_spec_refuses(spec):
     assert str(e.value.code).startswith("REFUSED")
 
 
-def test_quick_key_selects_one_scenario_and_refuses_an_unknown_one():
+def test_quick_key_selects_one_scenario_and_refuses_an_unknown_one(capsys):
     """#2418: the pinned SHARK_MOD_TAP control runs `sharkmod` alone, from reset,
     and the triangle companion is the same image but for oscillator 3's shape."""
     (shark,), (tri,) = vs.quick_key_only("sharkmod"), vs.quick_key_only("sharkmod_tri")
@@ -69,4 +69,4 @@ def test_quick_key_selects_one_scenario_and_refuses_an_unknown_one():
     assert shark[3:] == tri[3:]                                   # the same writes and length
     with pytest.raises(SystemExit) as e:
         vs.quick_key_only("nosuch")
-    assert str(e.value.code).startswith("REFUSED")
+    assert e.value.code == 2 and "REFUSED" in capsys.readouterr().err

@@ -116,7 +116,8 @@ def extremes_only(index: int):
 def quick_key_only(key: str):
     scns = list(vv.scenarios("quick", {key}))
     if not scns:
-        raise SystemExit(f"REFUSED: the quick set has no scenario key {key!r}")
+        print(f"REFUSED: the quick set has no scenario key {key!r}", file=sys.stderr)
+        raise SystemExit(2)                      # a refusal, never the 1 of a mismatch
     return scns
 
 
