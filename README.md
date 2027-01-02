@@ -51,14 +51,14 @@ Every case is in [`docs/scorecard/BOARD.md`](docs/scorecard/BOARD.md). **Coverag
 ### Rate, measured from git
 
 <!-- HISTORY:BEGIN -->
-Measured from git, not remembered. **5002 commits over 2551 hours.**
+Measured from git, not remembered. **5015 commits over 2558 hours.**
 
 | | now | per hour |
 |---|---:|---:|
-| tests | 7391 | 2.9 |
-| injected controls | 537 | 0.2 |
+| tests | 7397 | 2.9 |
+| injected controls | 538 | 0.2 |
 | bit-exact verifiers | 9 | — |
-| lines of RTL | 11,261 | 4 |
+| lines of RTL | 11,298 | 4 |
 
 **Cycle time, which is the measure that matters.** 46 merged pull requests, **median 14 minutes** from open to merged, and PR size barely moves it — large changes (>1000 lines) median 16 minutes against 14 for small. That is because the work happens in the agent *before* the PR opens, so the real cost is agent wall-clock: **4–25 minutes** for a brief with one deliverable, **2–3.5 hours** for one containing "and" several times over.
 
@@ -91,9 +91,9 @@ graph LR
     I2["· Whole chip at its pins"]
   end
   subgraph silicon["Silicon"]
-    S1["! Routed on gf180, DRC clean"]
+    S1["· Routed on gf180, DRC clean"]
     S2["✗ Fits a real shuttle padframe"]
-    S3["! FPGA build of the real engine"]
+    S3["· FPGA build of the real engine"]
   end
   F1 --> M1
   M1 --> M2
@@ -122,9 +122,9 @@ graph LR
   style D3 fill:#8E2438,color:#fff
   style I1 fill:#3f8f5f,color:#fff
   style I2 fill:#3f8f5f,color:#fff
-  style S1 fill:#9A6510,color:#fff
+  style S1 fill:#3f8f5f,color:#fff
   style S2 fill:#8E2438,color:#fff
-  style S3 fill:#9A6510,color:#fff
+  style S3 fill:#3f8f5f,color:#fff
 ```
 
 | | node | status | evidence |
@@ -141,9 +141,9 @@ graph LR
 | `D3` | Per-voice measured against targets **fidelity** | **RED** | model/sound_report.py exit 1 |
 | `I1` | Control link carries every write | **GREEN** | verify_ctl: PASS -- all 209 writes reached the register port exactly as sent, every one in |
 | `I2` | Whole chip at its pins | **GREEN** | verify_synth_top: PASS -- 2851 I2S periods decoded from the wire, every one identical to t |
-| `S1` | Routed on gf180, DRC clean | **STALE** | rtl-sketch/voice_dp.v changed since this was last run |
+| `S1` | Routed on gf180, DRC clean | **GREEN** | pnr/orfs/evidence/synth_top/joined-d1e5068/verdict.json passed=True |
 | `S2` | Fits a real shuttle padframe | **BLOCKED** | The LibreLane half-slot run was lost before harvest (#353). The only known copy was on loom-worker-1, terminated with its root volume on 2026-11-23. The last committed evidence is step 42-openroad-stamidpnr-3, before detailed routing (pnr/shuttle/evidence/halfslot-metrics.json). It records 754 pad cells, all 5 wafer.space IP macros and 73.07 % core utilisation. The final router DRC count, post-route antenna result and post-route timing are unknown. pnr/shuttle/evidence/halfslot-verdict.json was never committed. A post-route answer needs a new route held by #33 (paused behind #282). See docs/pnr-shuttle-halfslot.md and open question 3 in docs/ROADMAP.md. |
-| `S3` | FPGA build of the real engine | **STALE** | rtl-sketch/voice_dp.v changed since this was last run |
+| `S3` | FPGA build of the real engine | **GREEN** | fpga/reports/ecp5_25f.txt contains 'RESULT: routed.' |
 
 > **Unvalidated subsystems.** Minimoog voice: no green fidelity evidence -- UNVALIDATED against anything external
 
