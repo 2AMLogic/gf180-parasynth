@@ -740,13 +740,13 @@ controls:
 	  "@after=rate-conv-shared $(PY) tools/verify_voice_shared.py conv --inject RATE_CONV_2X_SIGN --expect-fail" \
 	  "@after=rate-conv-shared $(PY) tools/verify_voice_shared.py conv --inject RATE_CONV_2X_NEWEST --expect-fail" \
 	  "@after=rate-conv-shared $(PY) tools/verify_voice_shared.py conv --inject RATE_CONV_2X_CLAMP --expect-fail" \
-	  "@after=voice-shared-saw3 $(PY) tools/verify_voice_shared.py --stress --bank-inject OSC2X_BANK_CROSSTALK voice --only saw3 --osc2x --filter2x --expect-fail --outdir build/voice-shared-crosstalk" \
-	  "@after=voice-shared-saw3 $(PY) tools/verify_voice_shared.py --stress --bank-inject OSC2X_BANK_LASTPAIR voice --only saw3 --osc2x --filter2x --expect-fail --outdir build/voice-shared-lastpair" \
-	  "@after=voice-direct-mixed3 $(PY) tools/verify_voice_shared.py --direct --stress --bank-inject VOICE_DIRECT_SUBPHASE voice --only mixed3 --expect-fail --outdir build/voice-voice-direct-subphase" \
-	  "@after=voice-direct-mixed3 $(PY) tools/verify_voice_shared.py --direct --stress --bank-inject VOICE_DIRECT_STEP voice --only mixed3 --expect-fail --outdir build/voice-voice-direct-step" \
-	  "@after=voice-direct-mixed3 $(PY) tools/verify_voice_shared.py --direct --stress --bank-inject VOICE_DIRECT_STALE voice --only mixed3 --expect-fail --outdir build/voice-voice-direct-stale" \
-	  "@after=voice-direct-mixed3 $(PY) tools/verify_voice_shared.py --direct --stress --bank-inject VOICE_DIRECT_NOWAIT voice --only mixed3 --expect-fail --outdir build/voice-voice-direct-nowait" \
-	  "@after=voice-direct-mixed3 $(PY) tools/verify_voice_shared.py --direct --stress --bank-inject DECIM_OUT_SIGN voice --only mixed3 --expect-fail --outdir build/voice-decim-out-sign" \
+	  "@after=voice-shared-saw3 $(PY) tools/verify_voice_shared.py --stress voice --only saw3 --osc2x --filter2x --inject OSC2X_BANK_CROSSTALK --expect-fail --outdir build/voice-shared-crosstalk" \
+	  "@after=voice-shared-saw3 $(PY) tools/verify_voice_shared.py --stress voice --only saw3 --osc2x --filter2x --inject OSC2X_BANK_LASTPAIR --expect-fail --outdir build/voice-shared-lastpair" \
+	  "@after=voice-direct-mixed3 $(PY) tools/verify_voice_shared.py --direct --stress voice --only mixed3 --inject VOICE_DIRECT_SUBPHASE --expect-fail --outdir build/voice-voice-direct-subphase" \
+	  "@after=voice-direct-mixed3 $(PY) tools/verify_voice_shared.py --direct --stress voice --only mixed3 --inject VOICE_DIRECT_STEP --expect-fail --outdir build/voice-voice-direct-step" \
+	  "@after=voice-direct-mixed3 $(PY) tools/verify_voice_shared.py --direct --stress voice --only mixed3 --inject VOICE_DIRECT_STALE --expect-fail --outdir build/voice-voice-direct-stale" \
+	  "@after=voice-direct-mixed3 $(PY) tools/verify_voice_shared.py --direct --stress voice --only mixed3 --inject VOICE_DIRECT_NOWAIT --expect-fail --outdir build/voice-voice-direct-nowait" \
+	  "@after=voice-direct-mixed3 $(PY) tools/verify_voice_shared.py --direct --stress voice --only mixed3 --inject DECIM_OUT_SIGN --expect-fail --outdir build/voice-decim-out-sign" \
 	  "@after=top-default $(PY) rtl-sketch/verify_synth_top.py --inject DRUMS_ABSENT --expect-fail --outdir build/top-voice-only-kit-gone" \
 	  "$(PY) tools/run_case.py --inject MONO_PITCH_UP_25_CENTS M5B --results build/case-m5b-pitch --expect changed" \
 	  "@after=fixture $(PY) fpga/verify_fixture.py --wrong no-coef-seq --expect-fail --outdir build/fx-nocoef" \

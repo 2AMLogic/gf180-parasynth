@@ -29,9 +29,11 @@ the Arty image compiles.
               ready before the filter has finished the first.
               The drum filter is off. Nothing else here reaches the deadline.
   --blocks osc,filter   which replacements to use (default both), given first
-  --bank-inject NAME    compile an INJECT_BUG_<NAME> of the shared blocks:
+  --inject NAME         after the mode: a defect of the bench's own, or one of these files':
                         OSC2X_BANK_CROSSTALK, OSC2X_BANK_LASTPAIR,
-                        RATE_CONV_2X_SIGN, RATE_CONV_2X_NEWEST, RATE_CONV_2X_CLAMP
+                        RATE_CONV_2X_SIGN, RATE_CONV_2X_NEWEST, RATE_CONV_2X_CLAMP,
+                        VOICE_DIRECT_SUBPHASE, VOICE_DIRECT_STEP, VOICE_DIRECT_STALE,
+                        VOICE_DIRECT_NOWAIT, DECIM_OUT_SIGN
 
 Every run first asserts that the file it means to test is the one it compiles.
 Exit status is the bench's own: 0 identical, 1 differed, 2 did not run.
@@ -176,7 +178,6 @@ def conv(frames: int, inject: str | None, expect_fail: bool) -> int:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--blocks", default="osc,filter")
-    ap.add_argument("--bank-inject", default=None, choices=CONTROLS)
     ap.add_argument("--direct", action="store_true")
     ap.add_argument("--stress", action="store_true")
     ap.add_argument("bench", choices=("voice", "top", "conv"))
@@ -185,7 +186,7 @@ def main(argv=None) -> int:
     if a.bench == "conv":
         p = argparse.ArgumentParser(prog="verify_voice_shared conv")
         p.add_argument("--frames", type=int, default=4000)
-        p.add_argument("--inject", choices=CONTROLS, default=a.bank_inject)
+        p.add_argument("--inject", choices=CONTROLS)
         p.add_argument("--expect-fail", action="store_true")
         b = p.parse_args(rest)
         return conv(b.frames, b.inject, b.expect_fail)
@@ -201,8 +202,8 @@ def main(argv=None) -> int:
         if a.stress:
             vv.scenarios = stress
         print(f"verify_voice_shared: compiling {' '.join(vv.RTL_FILES)}")
-        if a.bank_inject:
-            rest += ["--define", f"INJECT_BUG_{a.bank_inject}"]
+        if "--inject" in rest and rest[(at := rest.index("--inject")) + 1] in CONTROLS:
+            rest[at:at + 2] = ["--define", f"INJECT_BUG_{rest[at + 1]}"]     # not one of verify_voice's own
         return vv.main(rest)
     import verify_synth_top as vt
     vt.SRCS = tuple(swapped(vt.SRCS))
@@ -212,8 +213,6 @@ def main(argv=None) -> int:
             ap.error("the direct voice has no drum path: top needs --voice-only")
         spec_as_direct(vt.vf, vt.stm)
     print(f"verify_voice_shared: compiling {' '.join(vt.VOICE_ONLY_SRCS if '--voice-only' in rest else vt.SRCS)}")
-    if a.bank_inject:
-        rest += ["--inject", a.bank_inject]
     status = vt.main(rest)
     if "--expect-fail" not in rest:
         return status
