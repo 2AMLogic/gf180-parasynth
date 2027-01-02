@@ -848,7 +848,11 @@ mod_sig  = sat16( ( naive_3 · (32768 − mmix') + noise_mod · mmix' ) >> 15 )
 
 `naive_3` is oscillator 3's **naive** waveform (6.4) at the phase that produced
 this frame's sample — before PolyBLEP, because the modulation path is a control
-voltage and is never summed into the mixer. `noise_mod` is 6.10's pink or red.
+voltage and is never summed into the mixer. For the shark-tooth that is the
+blend of 6.4's table on the **uncorrected** saw and triangle, not the corrected
+blend of 6.6.5 that the mixer plays: at `p = 0` the tap is −32768 whatever the
+increment (#2418; `INJECT_BUG_VOICE_SHARK_MOD_TAP` is the control).
+`noise_mod` is 6.10's pink or red.
 The two pan weights sum to exactly 32768, so `mod_sig` is a convex combination.
 `oct = 0` gives `(m, s) = (32768, 15)`, i.e. `(v · 32768) >> 15 = v` exactly —
 so a voice with `MWHEEL = 0` is bit-identical to one with no modulation path at

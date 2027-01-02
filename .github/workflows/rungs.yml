@@ -868,6 +868,8 @@ jobs:
         run: python rtl-sketch/verify_voice.py --set quick --osc2x --outdir build/voice-osc2x
       - name: M1b -- reconstructed 2x filter and measured pulse-duty challenger
         run: python rtl-sketch/verify_voice.py --set quick --only waves3 --filter2x --outdir build/voice-filter2x
+      - name: M1c -- shark-tooth modulation tap through the 2x filter (#2418)
+        run: python rtl-sketch/verify_voice.py --set quick --only sharkmod,sharkmod_tri,sharkmod_busy --filter2x --outdir build/voice-sharkmod
 
       # The integration checks. These are the ones that matter most and were
       # the last to reach CI: every block in this design was bit-exact against

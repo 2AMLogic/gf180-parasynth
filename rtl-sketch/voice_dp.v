@@ -132,6 +132,8 @@ module voice_dp #(
     // the modulation path (6.9)
     reg signed [15:0] mod_sig;             // registered: computed at the end of a frame, read
     reg signed [15:0] naive3;              //   at the start of the next; osc 3's naive sample
+    reg        naive3_l;                   // a shark-tooth tap only: phase bit 7, the LSB its
+                                           //   triangle share has and its sawtooth share has not
     reg signed [15:0] amt;                 // (mod_sig * mwheel) >> 15
     reg signed [15:0] octp, octf;          // Q3.12 octaves, saturated to +-4
     reg [16:0] mant_p, mant_f;             // 2^frac, Q1.15 with 32768 = 1.0
@@ -248,7 +250,8 @@ module voice_dp #(
         // appended again, for the same reason: tb_voice.v tracks state NUMBERS
         S_DA0 = 75, S_DV0 = 76, S_DV1 = 77, S_DR0 = 78, S_DR1 = 79,
         // appended after S_DR1, for the same reason
-        S_SKM = 80, S_W3 = 81, S_W4 = 82;   // polyBLAMP: the slope word, then s^3, then m3*s^3
+        S_SKM = 80, S_W3 = 81, S_W4 = 82,   // polyBLAMP: the slope word, then s^3, then m3*s^3
+        S_NT0 = 83, S_NT1 = 84;             // the shark-tooth's UNCORRECTED modulation tap (6.9)
     reg [6:0]  state;
     reg [1:0]  kk;                     // oscillator index
     reg [1:0]  win;                    // PolyBLEP window 0..3
@@ -511,6 +514,25 @@ module voice_dp #(
     wire signed [15:0] shk_n = (shk_r > 18'sd32767) ? 16'sd32767
                              : (shk_r < -18'sd32768) ? -16'sd32768 : shk_r[15:0];
 
+    // The modulation tap is the NAIVE waveform of 6.4. Every shape but one is
+    // latched whole when oscillator 3 is mixed. The shark-tooth is a blend, and
+    // `naive` carries the CORRECTED blend the mixer needs (S_SK0..2), so for it
+    // naive3 holds the raw sawtooth -- the pre-advance phase, top bit inverted
+    // -- and the raw blend is formed from it after the mixer has run
+    // (S_NT0..1). Those two cycles are hidden behind the ladder when it runs
+    // twice (VOICE_FILTER_2X); with the single-pass ladder a gliding frame can
+    // strobe two cycles later (verify_voice's sharkmod_busy: 196 -> 198 of 254).
+    // The triangle below is triv's expression on that held phase.
+    wire        shark3 = (wave[2] == 4'd5);
+    wire [16:0] tq3 = {~naive3[15], naive3[14:0], naive3_l};
+    wire signed [17:0] tri3_hi = 18'sd98303 - $signed({1'b0, tq3});
+    wire signed [15:0] tri3 = tq3[16] ? $signed(tri3_hi[15:0]) : $signed({~tq3[15], tq3[14:0]});
+`ifdef INJECT_BUG_VOICE_SHARK_MOD_TAP
+    wire signed [15:0] tap3 = naive;        // NEGATIVE CONTROL: #2418 as it shipped, the
+`else                                       //   shark-tooth tapped AFTER its edge corrections
+    wire signed [15:0] tap3 = is_shark ? sawv : naive;
+`endif
+
     // ---- per-oscillator drift (6.11) ------------------------------------------------------
     // The step: field b of the LFSR word becomes ((b << 1) + 1) - 32, scaled by
     // 2^5. Odd values in +-992 with mean EXACTLY zero over uniform b; taking
@@ -629,7 +651,7 @@ module voice_dp #(
             lfsr <= 31'h7F215FF7;
             px1 <= 0; px2 <= 0; py1 <= 0; py2 <= 0; prl <= 0; pyr <= 0;
             nz_audio <= 0; nz_mod <= 0; nz_pink <= 0; nx0_r <= 0;
-            mod_sig <= 0; naive3 <= 0; amt <= 0; octp <= 0; octf <= 0;
+            mod_sig <= 0; naive3 <= 0; naive3_l <= 0; amt <= 0; octp <= 0; octf <= 0;
             mant_p <= 17'd32768; mant_f <= 17'd32768; shf_p <= 5'd15; shf_f <= 5'd15;
             wn <= 0; nsel <= 0; mroute <= 0; mmix <= 0; mwheel <= 0; mpd <= 0; mfd <= 0;
             drift <= 0; drift_cnt <= 0;
@@ -837,7 +859,7 @@ module voice_dp #(
 `ifdef VOICE_OSC_2X
                         phase_os2[kk] <= phase_os2[kk] + {inc[23:1],1'b0};
 `endif
-                        if (kk == 2'd2) naive3 <= naive;
+                        if (kk == 2'd2) begin naive3 <= tap3; naive3_l <= ph[7]; end
                         state <= S_ACC;
                     end
                 end
@@ -846,7 +868,7 @@ module voice_dp #(
                         ma <= {{9{osc2_sample[15]}}, osc2_sample}; mb <= {5'b0, w[kk]};
                         phase[kk] <= ph + inc;
                         phase_os2[kk] <= phase_os2[kk] + {inc[23:1],1'b0};
-                        if (kk == 2'd2) naive3 <= naive;
+                        if (kk == 2'd2) begin naive3 <= tap3; naive3_l <= ph[7]; end
                         state <= S_ACC;
                     end
                 end
@@ -938,7 +960,16 @@ module voice_dp #(
                 S_RD1: begin racc <= racc + (mr <<< 16); state <= S_RD2; end
                 S_RD2: begin prl <= prl_n; ma <= RED_GAIN; mb <= {5'b0, prl_n[15:0]}; state <= S_RD3; end
                 S_RD3: begin racc <= mr; ma <= RED_GAIN; mb <= {{5{prl[31]}}, prl[31:16]}; state <= S_RD4; end
+`ifdef INJECT_BUG_VOICE_SHARK_MOD_TAP
                 S_RD4: begin racc <= racc + (mr <<< 16); state <= S_RD5; end
+`else
+                S_RD4: begin racc <= racc + (mr <<< 16);
+                             ma <= {{9{naive3[15]}}, naive3}; mb <= SHK_SAW[20:0];
+                             state <= shark3 ? S_NT0 : S_RD5; end
+`endif
+                // sat16((5749 saw + 27019 tri) >> 15), the same floor and rail as S_SK2's
+                S_NT0: begin mixacc_shk <= mr; ma <= {{9{tri3[15]}}, tri3}; mb <= SHK_TRI[20:0]; state <= S_NT1; end
+                S_NT1: begin naive3 <= shk_n; state <= S_RD5; end
                 S_RD5: begin
                     nz_mod <= nsel ? red_w : nz_pink;                        // 2.5: pink or RED for mod
                     ma <= {{9{naive3[15]}}, naive3}; mb <= {5'b0, (16'd32768 - mmix_c)};

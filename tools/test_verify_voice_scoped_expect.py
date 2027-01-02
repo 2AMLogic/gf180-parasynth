@@ -58,3 +58,15 @@ def test_malformed_spec_refuses(spec):
     with pytest.raises(SystemExit) as e:
         vs.parse_expect_first(spec)
     assert str(e.value.code).startswith("REFUSED")
+
+
+def test_quick_key_selects_one_scenario_and_refuses_an_unknown_one():
+    """#2418: the pinned SHARK_MOD_TAP control runs `sharkmod` alone, from reset,
+    and the triangle companion is the same image but for oscillator 3's shape."""
+    (shark,), (tri,) = vs.quick_key_only("sharkmod"), vs.quick_key_only("sharkmod_tri")
+    assert shark[2]["waves"] == ("saw", "saw", "shark") and tri[2]["waves"] == ("saw", "saw", "tri")
+    assert {k: v for k, v in shark[2].items() if k != "waves"} == {k: v for k, v in tri[2].items() if k != "waves"}
+    assert shark[3:] == tri[3:]                                   # the same writes and length
+    with pytest.raises(SystemExit) as e:
+        vs.quick_key_only("nosuch")
+    assert str(e.value.code).startswith("REFUSED")

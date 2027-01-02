@@ -17,6 +17,10 @@ on a chosen scenario list from reset:
                        fpga/release/qualified_domain (check_patch, check_note)
                        and the run REFUSES if any is outside it.
 
+  --quick-key KEY      one scenario key of verify_voice's quick set alone, from
+                       reset -- so that a control on it can pin its location
+                       below (#2418: SHARK_MOD_TAP on `sharkmod`)
+
   --expect-first TAP@FRAME[:SAMPLES]
                        with --expect-fail: the control is CAUGHT only if the
                        comparison failed AND its first divergence is TAP at
@@ -107,6 +111,13 @@ def extremes_only(index: int):
     if not 0 <= index < len(full):
         raise SystemExit(f"REFUSED: extremes has {len(full)} scenarios")
     return [full[index]]
+
+
+def quick_key_only(key: str):
+    scns = list(vv.scenarios("quick", {key}))
+    if not scns:
+        raise SystemExit(f"REFUSED: the quick set has no scenario key {key!r}")
+    return scns
 
 
 def _preset_regs(name):
@@ -260,6 +271,7 @@ def main(argv=None) -> int:
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--extremes-index", type=int)
     g.add_argument("--domain", action="store_true")
+    g.add_argument("--quick-key", metavar="KEY", help="one verify_voice quick-set scenario key, from reset")
     g.add_argument("--recon-audit", choices=("extremes0", "domain", "full"),
                    help="report where the model's reconstruction leaves the RTL's 17-bit port, then stop")
     g.add_argument("--classify-full", action="store_true",
@@ -300,7 +312,8 @@ def main(argv=None) -> int:
         if a.json:
             a.json.write_text(json.dumps(res, indent=1) + "\n")
         return 0
-    scns = domain_scenarios() if a.domain else extremes_only(a.extremes_index)
+    scns = (domain_scenarios() if a.domain else quick_key_only(a.quick_key) if a.quick_key is not None
+            else extremes_only(a.extremes_index))
     hr = headroom(scns, a.osc2x, a.filter2x, a.pulse2x)
     print("headroom (model):", json.dumps(hr["worst"]))
     if a.headroom_only:
