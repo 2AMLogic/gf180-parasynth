@@ -40,9 +40,9 @@
     "sha": "91398a0c42acd38b3f4d26efc513a28c6951bb2f"
   },
   "M1": {
-    "detail": "verify_voice: deadline at launch cycle 8: worst strobe cycle 171 (slack 83), worst last-bu",
+    "detail": "verify_voice: deadline at launch cycle 8: worst strobe cycle 195 (slack 59), worst last-bu",
     "passed": true,
-    "sha": "91398a0c42acd38b3f4d26efc513a28c6951bb2f"
+    "sha": "acbb8532e2e013395966bcc8c8b514292077000c"
   },
   "M2": {
     "detail": "115 passed in 207.24s (0:03:27)",
