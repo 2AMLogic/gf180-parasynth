@@ -246,7 +246,9 @@ def test_every_flagged_rtl_control_is_behind_a_baseline():
     assert not bare, f"mutants with no clean baseline in make controls: {bare}"
 
 
-_INJECTION_FLAGS = {"--inject", "--expect-fail", "--expect-mismatch", "--wrong",
+# `--expect-first` pins WHERE the mutant must fail (verify_voice_scoped): like
+# `--expect-fail` it judges the outcome and does not describe the scenario.
+_INJECTION_FLAGS = {"--inject", "--expect-fail", "--expect-first", "--expect-mismatch", "--wrong",
                     "--inject-clamp", "--define"}
 _NON_CONFIG = {"--outdir"}
 # Flags a mutant may carry that its baseline lacks because they SELECT the

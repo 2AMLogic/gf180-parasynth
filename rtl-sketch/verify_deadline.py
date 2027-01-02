@@ -468,6 +468,13 @@ SCHEDULE_RTL = {
 #:                        oscillators (#333/R2). The capture's defines include
 #:                        VOICE_OSC_2X, so THIS ONE PLAUSIBLY MOVES THE SCHEDULE
 #:                        (the monitor has not been re-run on it).
+#:                        Then #2418: the shark-tooth's modulation tap, two states
+#:                        entered only when WAVE[2] is the shark-tooth, which no
+#:                        scenario here selects. Shown, not only argued: the monitor
+#:                        run at 085c928d and with the fix gives byte-identical
+#:                        command, I2S, write and .sched files for stress-saw,
+#:                        stress-pulse --pulse2x and arty-uart. That is about #2418's
+#:                        step alone; 78c9df19's above is still open.
 #:   ladder_dp_n.v        2f11792a  xg 25 -> 26 bits (#354); width only
 #:   polyblep_saw_pair.v  c6c9440b  per-shape gain under VOICE_PULSE_2X; data only
 #: An exact (record, tree) pair is waived so the suite is satisfiable today; ANY
@@ -476,7 +483,7 @@ SCHEDULE_RTL = {
 #: record hash equal the tree's. This waiver is NOT evidence the schedule is
 #: unmoved; it is an open finding (see the PR for #452).
 KNOWN_RTL_DRIFT = {
-    "voice_dp.v": ("67d59af7e249", "c1d21f5b8e0c"),
+    "voice_dp.v": ("67d59af7e249", "f8631dcebdef"),
     "ladder_dp_n.v": ("22e2be19863b", "2276e89d112b"),
     "polyblep_saw_pair.v": ("1576461daa91", "cac599b32b23"),
 }
