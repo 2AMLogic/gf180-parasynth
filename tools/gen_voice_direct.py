@@ -36,6 +36,8 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import refusal  # noqa: E402
 SOURCE = ROOT / "rtl-sketch/voice_dp.v"
 TARGET = ROOT / "rtl-sketch/voice_dp_direct.v"
 #: 2x options of voice_dp.v, resolved as undefined: this voice replaces them
@@ -53,7 +55,7 @@ HEADER = """\
 """
 
 
-class Refused(Exception):
+class Refused(refusal.Refused):
     pass
 
 
