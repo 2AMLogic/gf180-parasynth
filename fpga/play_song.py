@@ -28,6 +28,10 @@ HOW IT PLAYS. Nothing here is new delivery code; it is uart_host's, used as is:
   * before the first byte leaves, every write is checked against the release
     domain (fpga/release/qualified_domain.py): a note the patch cannot play in
     range is REFUSED, never re-pitched. `--transpose` moves the whole song.
+  * a named preset is read from the frozen reference ONCE per command: the
+    key writes, the image, the mixer weights and the release checks all get
+    those registers, so the patch that was checked is the patch that is sent.
+    Nothing is kept for the next command, which reads the reference again.
 
 `--image` is the board's image. The default here is `r1`, which also matches
 the no-DAC demo bitstream (both are contract revision 14); uart_host's own
@@ -122,15 +126,22 @@ def key_events(notes: list, bpm: float, *, gate: float, transpose: int = 0) -> t
     return out, round(t)
 
 
-def song_writes(events: list, preset: str | None) -> list:
+def song_writes(events: list, preset: str | None, regs: dict | None = None) -> list:
     """(frame, flag, sec, addr, data) through the model's own KeyHost. Writes
     that share a frame are spread one frame apart, in order, as uart_host's
-    phrase_events does: the device's two write slots then deliver them exactly."""
+    phrase_events does: the device's two write slots then deliver them exactly.
+
+    `regs` is the control image the song plays on, when the caller has already
+    resolved it: `main` resolves a command's preset ONCE and hands the same
+    registers to every reader of the patch (#2414). Without it the patch is
+    resolved from `preset`, for a caller that holds only the name."""
     import spi_host as sh
     import synth_top_model as stm
     import voice_fx as vf
+    if regs is None:
+        regs = uh.preset_regs(preset)
     out, prev = [], None
-    for f, op, *args in vf.KeyHost().writes(events, uh.preset_regs(preset)):
+    for f, op, *args in vf.KeyHost().writes(events, regs):
         if op == "INC":
             k, v, jump = args
             w = (1 if jump else 0, sh.SEC_VOICE, stm.A_INC + k, v)
@@ -146,25 +157,39 @@ def song_writes(events: list, preset: str | None) -> list:
     return out
 
 
-def build_commands(timed: list, *, preset: str | None, image: str) -> list:
-    """uart_host's command list: the patch as live writes, the song as events."""
+def build_commands(timed: list, *, preset: str | None, image: str,
+                   regs: dict | None = None) -> list:
+    """uart_host's command list: the patch as live writes, the song as events.
+    `regs` as in `song_writes`: the command's registers, resolved once. Without
+    it the image and the mixer weights still come from ONE reading of `preset`."""
+    if regs is None:
+        regs = uh.preset_regs(preset)
     cmds = []
     if image in uh.KNOWN_STATE_IMAGES:
         cmds += [("write", *w) for w in uh.known_state_preamble()]
-    cmds += [("write", *w) for w in uh.voice_image_writes(preset)]
-    cmds += [("write", *w) for w in uh.voice_mixer_writes(preset)]
+    cmds += [("write", *w) for w in uh.voice_image_writes(preset, regs)]
+    cmds += [("write", *w) for w in uh.voice_mixer_writes(preset, regs)]
     cmds += [("event", *w) for w in timed]
     return cmds
 
 
-def qualify(cmds: list, notes: list, *, preset: str | None, image: str) -> None:
-    """Refuse anything outside the release domain; raises qualified_domain.Rejected."""
+def qualify(cmds: list, notes: list, *, preset: str | None, image: str,
+            regs: dict | None = None) -> None:
+    """Refuse anything outside the release domain; raises qualified_domain.Rejected.
+
+    `regs` is the control image `cmds` was built from. The note and patch
+    checks answer for the registers they are GIVEN and neither compares them
+    with the writes in `cmds`: a caller that built the song from one resolution
+    and lets this function make another has checked a patch it may not have
+    sent (#2414). Without `regs` the patch is resolved from `preset`, once, for
+    both checks. The stream check reads `cmds` itself -- the final writes."""
     sys.path.insert(0, os.path.join(ROOT, "fpga", "release"))
     import qualified_domain as qd
-    regs = uh.preset_regs(preset)
+    if regs is None:
+        regs = uh.preset_regs(preset)
     for midi in sorted({n for n in notes if n is not None}):
         qd.check_note(midi, regs)
-    uh.qualify(cmds, preset=preset, note=None, image_sent=True, image=image)
+    uh.qualify(cmds, preset=preset, note=None, image_sent=True, image=image, regs=regs)
 
 
 def render(cmds: list, length: int, path: str, *, image: str) -> dict:
@@ -224,10 +249,20 @@ def main(argv=None, *, bridge_factory=None) -> int:
         if not 0 < a.gate <= 1:
             raise ValueError("--gate must be in (0, 1]")
         events, length = key_events(notes, bpm, gate=a.gate, transpose=a.transpose)
-        timed = song_writes(events, a.preset)
-        cmds = build_commands(timed, preset=a.preset, image=a.image)
+        # ONE preset resolution per command (#2414), after the song itself has
+        # parsed: KeyHost's increments, the voice image, the mixer weights, each
+        # note check and the patch check are all handed THESE registers. Each
+        # used to resolve the name for itself -- five readings of the manifest
+        # and of the 5 MB reference audio for one named song -- so a manifest
+        # replaced between two of them sent one patch and checked another, at
+        # exit 0. A damaged reference refuses here (selected_preset.Refused is
+        # a ValueError), before anything is built or a port is opened. Nothing
+        # is kept for the next command: its own run reads the reference again.
+        regs = uh.preset_regs(a.preset)
+        timed = song_writes(events, a.preset, regs=regs)
+        cmds = build_commands(timed, preset=a.preset, image=a.image, regs=regs)
         qualify(cmds, [n + a.transpose if n is not None else None for n, _ in notes],
-                preset=a.preset, image=a.image)
+                preset=a.preset, image=a.image, regs=regs)
     except (ValueError, OSError) as exc:
         print(f"play_song: REFUSED -- {exc}", file=sys.stderr)
         return 2
