@@ -69,7 +69,7 @@ def capture(preset, note, prefix, legacy=False, image="release", fixture="none")
         argv.insert(0, "--engineering")
     saved = uh.voice_mixer_writes
     if legacy:
-        uh.voice_mixer_writes = lambda preset=None: []
+        uh.voice_mixer_writes = lambda preset=None, regs=None: []
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             return uh.main(argv)

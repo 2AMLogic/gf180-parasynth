@@ -636,16 +636,21 @@ def plan(commands: list, *, baud: int = DEFAULT_BAUD, start_frame: int = 0,
 
 
 # ---- the musical front end --------------------------------------------------
-def voice_image_writes(preset: str | None = None) -> list:
+def voice_image_writes(preset: str | None = None, regs: dict | None = None) -> list:
     """The boot image as (flag, sec, addr, data) writes, in send order.
 
     The same named presets `fpga/play.py --preset` accepts, through the same
-    register conversion -- this module decides DELIVERY, never values."""
+    register conversion -- this module decides DELIVERY, never values.
+
+    `regs` is the control image to send, when the caller has already resolved
+    it: `main` resolves a command's preset ONCE and hands the same registers
+    to every path (#2411). Without it the image is resolved from `preset`."""
     import spi_host as sh
     import synth_top_model as stm
     import voice_fx as vf
     import drums_fx as dx
-    regs = preset_regs(preset)
+    if regs is None:
+        regs = preset_regs(preset)
     wave_code = dict(vf.WAVE_CODE)
     w = []
     for k, s in enumerate(regs["waves"]):
@@ -663,7 +668,13 @@ def voice_image_writes(preset: str | None = None) -> list:
 
 
 def preset_regs(preset: str | None = None) -> dict:
-    """The control image a named preset (or the default patch) programs."""
+    """The control image a named preset (or the default patch) programs.
+
+    A named preset is read from the frozen reference EVERY call -- the
+    manifest, and the whole reference WAV for its hash check -- and nothing is
+    kept between calls. Two calls are therefore two readings, which a file
+    replaced in between makes two different patches: a caller that sends one
+    image and validates it resolves once and passes the result on (#2411)."""
     import voice_fx as vf
     if preset:
         # Imported only here: selected_preset pulls in the score module and
@@ -673,17 +684,19 @@ def preset_regs(preset: str | None = None) -> dict:
     return vf.VoiceFx.patch_regs()
 
 
-def voice_mixer_writes(preset: str | None = None) -> list:
+def voice_mixer_writes(preset: str | None = None, regs: dict | None = None) -> list:
     """The rest of the voice image `voice_image_writes` does not carry: the
     four mixer weights (as `MusicHost.load` writes them) and the noise/
     modulation registers. Without the weights a note-only run is SILENT --
     every weight resets to 0 -- which is what `run --note 45 --fixture none`
     played until the release validator (fpga/release/qualified_domain.py)
     refused it. Sent only when no fixture image follows (a fixture's own
-    load() writes its weights), so every fixture's byte stream is unchanged."""
+    load() writes its weights), so every fixture's byte stream is unchanged.
+    `regs` as in `voice_image_writes`: the command's registers, resolved once."""
     import spi_host as sh
     import synth_top_model as stm
-    regs = preset_regs(preset)
+    if regs is None:
+        regs = preset_regs(preset)
     w = [(0, sh.SEC_VOICE, stm.A_W + k, int(g)) for k, g in enumerate(regs["weights"])]
     for addr, key in ((stm.A_NSEL, "nsel"), (stm.A_MROUTE, "mroute"), (stm.A_MMIX, "mmix"),
                       (stm.A_MWHEEL, "mwheel"), (stm.A_MPD, "mpd"), (stm.A_MFD, "mfd")):
@@ -701,12 +714,21 @@ def apply_order(commands: list) -> list:
 
 
 def qualify(commands: list, *, preset: str | None, note: int | None,
-            image_sent: bool, image: str = DEFAULT_IMAGE) -> dict:
+            image_sent: bool, image: str = DEFAULT_IMAGE,
+            regs: dict | None = None) -> dict:
     """The player-facing release domain (fpga/release/RELEASE.md), enforced
-    on the final register writes. Raises qualified_domain.Rejected."""
+    on the final register writes. Raises qualified_domain.Rejected.
+
+    `regs` is the control image `commands` was built from. `check_patch` and
+    `check_note` answer for the registers they are GIVEN, and neither compares
+    them with the writes in `commands`: a caller that built the image from one
+    resolution and lets this function make another has validated a patch it
+    may not have sent (#2411). Without `regs` the patch is resolved from
+    `preset`, for the callers that hold only the name."""
     sys.path.insert(0, os.path.join(ROOT, "fpga", "release"))
     import qualified_domain as qd
-    regs = preset_regs(preset)
+    if regs is None:
+        regs = preset_regs(preset)
     out = {}
     if image_sent:
         out["patch"] = qd.check_patch(regs, name=preset or "default")
@@ -2439,6 +2461,17 @@ def main(argv=None, *, bridge_factory=None) -> int:
               "the fixture loads its own patch over the preset", file=sys.stderr)
         return 2
     image_sent = a.cmd in ("load", "run") or a.cmd is None
+    note_on = a.cmd == "note-on" or (a.cmd == "run" and a.note is not None)
+    # ONE preset resolution per command (#2411), after the refusals above: the
+    # image, the mixer weights, the note's increments and the release validator
+    # below are all handed THESE registers. Each used to resolve the name for
+    # itself -- four readings of the manifest and of the 5 MB reference for one
+    # held note -- so a manifest replaced between two of them sent one patch
+    # and validated another. Nothing is kept for the next command: its own run
+    # reads the reference again. A command that programs no patch register
+    # (`play`, `note-off`) resolves nothing here; `qualify` is then given no
+    # registers and resolves by name, once, as it always has.
+    regs = preset_regs(a.preset) if image_sent or note_on else None
     if image_sent and a.image in KNOWN_STATE_IMAGES:
         # R1's known-state session start (#279): voice RESET and drum RESET
         # zero every register and state of both sections BEFORE the image,
@@ -2449,17 +2482,16 @@ def main(argv=None, *, bridge_factory=None) -> int:
         for flag, sec, addr, data in known_state_preamble():
             commands.append(("write", flag, sec, addr, data))
     if image_sent:
-        for flag, sec, addr, data in voice_image_writes(a.preset):
+        for flag, sec, addr, data in voice_image_writes(a.preset, regs):
             commands.append(("write", flag, sec, addr, data))
         if not fx_static:
-            for flag, sec, addr, data in voice_mixer_writes(a.preset):
+            for flag, sec, addr, data in voice_mixer_writes(a.preset, regs):
                 commands.append(("write", flag, sec, addr, data))
     for flag, sec, addr, data in fx_static:
         commands.append(("write", flag, sec, addr, data))
-    if a.cmd == "note-on" or (a.cmd == "run" and a.note is not None):
+    if note_on:
         note = a.note if a.note is not None else 45
-        for flag, sec, addr, data in note_writes(note, True,
-                                                 preset_regs=preset_regs(a.preset)):
+        for flag, sec, addr, data in note_writes(note, True, preset_regs=regs):
             commands.append(("write", flag, sec, addr, data))
     if a.cmd == "note-off":
         # a standalone off releases what is sounding: the live gate-off write
@@ -2478,8 +2510,7 @@ def main(argv=None, *, bridge_factory=None) -> int:
         commands.append((a.cmd,))
     if not commands:
         ap.print_usage(); return 2
-    played_note = (a.note if a.note is not None else 45) if (
-        a.cmd == "note-on" or (a.cmd == "run" and a.note is not None)) else None
+    played_note = (a.note if a.note is not None else 45) if note_on else None
     if a.cmd in ("status", "abort"):
         pass  # management carries no musical patch to validate
     elif a.engineering:
@@ -2490,7 +2521,7 @@ def main(argv=None, *, bridge_factory=None) -> int:
         import qualified_domain as qd
         try:
             q = qualify(commands, preset=a.preset, note=played_note, image_sent=image_sent,
-                        image=a.image)
+                        image=a.image, regs=regs)
         except qd.Rejected as exc:
             print(f"uart_host: REFUSED -- outside the qualified release domain: {exc}",
                   file=sys.stderr)
