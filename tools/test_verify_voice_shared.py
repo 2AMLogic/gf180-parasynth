@@ -11,7 +11,6 @@ What could go wrong without anything else noticing:
 from __future__ import annotations
 
 import pathlib
-import re
 import subprocess
 import sys
 
@@ -147,16 +146,117 @@ def test_the_swaps_compile_the_replacements_and_not_the_originals():
             swap(["tb_voice.v", "ladder_dp_n.v"])
 
 
-def _config_files(impl: str) -> list[str]:
-    config = (ROOT / "pnr/orfs/synth_top/config.mk").read_text()
-    common = re.search(r"^VOICE_TOP_RTL = (.*)$", config, re.M).group(1)
-    block = re.search(rf"ifeq \(\$\(VOICE_IMPL\),{impl}\)\nexport VERILOG_FILES\s*= (.*)\nendif", config).group(1)
-    return sorted(f.replace("$(RTL)/", "") for f in block.replace("$(VOICE_TOP_RTL)", common).split())
+OSC, FILTER, PULSE = "-DVOICE_OSC_2X", "-DVOICE_FILTER_2X", "-DVOICE_PULSE_2X"
 
 
-def test_the_flow_synthesises_what_the_bench_simulates():
-    assert _config_files("direct") == sorted(vs.direct(vt.VOICE_ONLY_SRCS))
-    assert _config_files("shared") == sorted(vs.swap(vt.VOICE_ONLY_SRCS, ("osc", "filter")))
+def _config(impl, defines="", voice_only=1):
+    return subprocess.run(
+        ["make", "-s", "--no-print-directory", "-f", "pnr/orfs/synth_top/config.mk", "-f", "-",
+         "show", f"VOICE_ONLY={voice_only}", f"VOICE_IMPL={impl}", f"VERILOG_DEFINES={defines}"],
+        input='show:\n\t@echo "$$DESIGN_NAME"\n\t@echo "$$VERILOG_DEFINES"\n\t@echo "$$VERILOG_FILES"\n',
+        cwd=ROOT, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("impl,given,expected", [
+    ("direct", "", []), ("shared", "", [OSC, FILTER]),
+    ("shared", OSC + " -DOTHER", [OSC, FILTER, "-DOTHER"]),
+    ("shared", OSC + " " + FILTER, [OSC, FILTER]),
+])
+def test_the_flow_synthesises_what_the_bench_simulates(impl, given, expected):
+    result = _config(impl, given)
+    assert result.returncode == 0, result.stderr
+    top, defines, files = result.stdout.splitlines()
+    assert top == "synth_top_voice"
+    assert sorted(defines.split()) == sorted(expected)
+    bench = vs.direct(vt.VOICE_ONLY_SRCS) if impl == "direct" else vs.swap(vt.VOICE_ONLY_SRCS, ("osc", "filter"))
+    assert sorted(str(pathlib.Path(f).relative_to(vs.RTL)) for f in files.split()) == sorted(bench)
+
+
+@pytest.mark.parametrize("impl,defines,voice_only,reason", [
+    ("shared", PULSE, 1, "VOICE_PULSE_2X"),
+    ("shared", f"{OSC} {FILTER} {PULSE}=1", 1, "VOICE_PULSE_2X"),
+    ("shared", "", 0, "VOICE_ONLY=1"), ("direct", "", 0, "VOICE_ONLY=1"),
+    ("typo", "", 1, "VOICE_IMPL"),
+])
+def test_flow_refuses_unsupported_selection(impl, defines, voice_only, reason):
+    result = _config(impl, defines, voice_only)
+    assert result.returncode != 0 and reason in result.stderr
+
+
+@pytest.fixture
+def compiles(monkeypatch):
+    """Let the real bench construct its compiler argv. Stop before running any RTL."""
+    calls = []
+
+    def compiler(cmd, **kwargs):
+        assert cmd[0] == "iverilog"
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1, "", "stop at compiler")
+
+    monkeypatch.setattr(vv, "generate", lambda *a, **kw: ([], [], [], []))
+    for bench in (vv, vt):
+        monkeypatch.setattr(bench, "tool", lambda name: name)
+    monkeypatch.setattr(subprocess, "run", compiler)
+    return calls
+
+
+@pytest.mark.parametrize("options,blocks,defines", [
+    (["voice"], ("osc", "filter"), [OSC, FILTER]),
+    (["voice", "--osc2x"], ("osc", "filter"), [OSC, FILTER]),
+    (["--blocks", "osc", "voice"], ("osc",), [OSC]),
+    (["--blocks", "filter", "voice"], ("filter",), [OSC, FILTER]),
+    (["--blocks", "filter", "voice", "--pulse2x"], ("filter",), [OSC, FILTER, PULSE]),
+    (["voice", "--inject", "OSC2X_BANK_LASTPAIR"], ("osc", "filter"),
+     [OSC, FILTER, "-DINJECT_BUG_OSC2X_BANK_LASTPAIR"]),
+    (["top", "--voice-only", "--m5a-smoke"], ("osc", "filter"), [OSC, FILTER, "-DVOICE_ONLY"]),
+])
+def test_shared_compiler_receives_selected_blocks_and_defines(compiles, tmp_path, options, blocks, defines):
+    assert vs.main([*options, "--outdir", str(tmp_path)]) == 2
+    cmd, = compiles
+    assert sorted(x for x in cmd if x.startswith("-D")) == sorted(defines)
+    files = [str(pathlib.Path(x).relative_to(vs.RTL)) if pathlib.Path(x).is_absolute() else x
+             for x in cmd if x.endswith(".v")]
+    bench = [*vt.VOICE_ONLY_SRCS, "tb_top_bx.v", "uart_bridge.v"] if "top" in options else vv.RTL_FILES
+    assert sorted(files) == sorted(vs.swap(bench, blocks))
+
+
+def test_direct_override_reaches_the_compiler(compiles, tmp_path):
+    stub = vs.RTL / "stubs/voice_dp_stub.v"
+    assert vs.main(["--direct", "voice", "--rtl", str(stub), "--outdir", str(tmp_path)]) == 2
+    cmd, = compiles
+    assert "stubs/voice_dp_stub.v" in cmd and "decim_out_2x.v" in cmd
+    assert "voice_dp_direct.v" not in cmd and "voice_dp.v" not in cmd
+
+
+@pytest.mark.parametrize("copies", [0, 2])
+def test_missing_or_duplicate_override_target_refuses_before_compile(compiles, monkeypatch, tmp_path, copies, capsys):
+    files = [f for f in vv.RTL_FILES if f != vv.VOICE_RTL] + [vv.VOICE_RTL] * copies
+    monkeypatch.setattr(vv, "RTL_FILES", files)
+    assert vv.simulate(str(tmp_path), [], rtl="stubs/voice_dp_stub.v") is None
+    assert not compiles and "REFUSED" in capsys.readouterr().out
+
+
+def test_direct_then_shared_does_not_leak_sources_or_model(compiles, tmp_path):
+    original = vv.RTL_FILES, vv.VOICE_RTL, vv.vf.VoiceFx, vv.scenarios
+    args = ["--stress", "voice", "--outdir", str(tmp_path)]
+    assert vs.main(["--direct", *args]) == 2
+    assert (vv.RTL_FILES, vv.VOICE_RTL, vv.vf.VoiceFx, vv.scenarios) == original
+    assert vs.main(args) == 2
+    direct, shared = compiles
+    assert "voice_dp_direct.v" in direct and "voice_dp.v" not in direct and OSC not in direct
+    assert "voice_dp.v" in shared and "voice_dp_direct.v" not in shared and OSC in shared
+
+
+@pytest.mark.parametrize("args", [
+    ["voice", "--pulse2x"], ["top", "--pulse2x"], ["voice", "--define", "VOICE_PULSE_2X"],
+    ["voice", "--define=VOICE_PULSE_2X=1"], ["--blocks", "", "voice"],
+    ["--direct", "voice", "--filter2x"], ["--blocks", "osc,osc", "voice"], ["--direct", "top"],
+    ["--blocks", "osc", "--direct", "voice"], ["voice", "--define", "VOICE_FILTER_2X"],
+])
+def test_invalid_voice_selection_is_refused_before_compile(compiles, tmp_path, args):
+    with pytest.raises(SystemExit) as exc:
+        vs.main([*args, "--outdir", str(tmp_path)])
+    assert exc.value.code == 2 and not compiles
 
 
 def test_none_of_these_files_is_an_arty_source():

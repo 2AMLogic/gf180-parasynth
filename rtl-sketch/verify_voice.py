@@ -134,7 +134,8 @@ FIELDS = ["sample", "osc0", "osc1", "osc2", "inc0", "inc1", "inc2", "sh0", "sh1"
 STATE_FIELDS = ["phase0", "phase1", "phase2", "inc_acc0", "inc_acc1", "inc_acc2",
                 "level_a", "level_f", "seg_a", "seg_f", "phase2x0", "phase2x1", "phase2x2",
                 "drift_cnt", "drift_acc0", "drift_acc1", "drift_acc2"]
-RTL_FILES = ["tb_voice.v", "voice_dp.v", "recip_div.v", "ladder_dp_n.v",
+VOICE_RTL = "voice_dp.v"
+RTL_FILES = ["tb_voice.v", VOICE_RTL, "recip_div.v", "ladder_dp_n.v",
              "osc_2x_saw_path.v", "polyblep_saw_pair.v", "osc_substep_pair.v",
              "decimate_2x_tm_sym.v", "osc_2x_saw_bank.v", "rate_conv_2x.v"]
 F1CAL = "surge-type2-clean-v1"
@@ -723,7 +724,10 @@ def simulate(outdir: str, defines: list, rtl: str = None, timeout_s: float = 360
     vvp_file = os.path.join(outdir, "tb_voice.vvp")
     out_file = os.path.join(outdir, "voice_rtl_out.txt")
     if os.path.exists(out_file): os.remove(out_file)
-    files = [rtl if (f == "voice_dp.v" and rtl) else f for f in RTL_FILES]
+    if RTL_FILES.count(VOICE_RTL) != 1:
+        print(f"verify_voice: REFUSED -- expected exactly one {VOICE_RTL} in the compiler inputs")
+        return None
+    files = [rtl if (f == VOICE_RTL and rtl) else f for f in RTL_FILES]
     if simulator == "verilator":
         verilator = shutil.which("verilator")
         if not verilator:
@@ -813,7 +817,7 @@ def main(argv=None) -> int:
         if a.inject:
             defines.append(f"INJECT_BUG_VOICE_{a.inject}")
         rtl = os.path.relpath(os.path.abspath(a.rtl), HERE) if a.rtl else None
-        print(f"verify_voice: simulating {rtl or 'voice_dp.v'} ({', '.join(RTL_FILES[2:])}; "
+        print(f"verify_voice: simulating {rtl or VOICE_RTL} ({', '.join(RTL_FILES[2:])}; "
               f"defines {', '.join(defines) or '(none)'}), {len(expected)} frames, "
               f"{len(writes)} writes at the register port")
         out = simulate(a.outdir, defines, rtl, simulator=a.simulator, go=a.go)

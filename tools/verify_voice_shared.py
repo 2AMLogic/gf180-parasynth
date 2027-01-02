@@ -4,9 +4,10 @@
 rtl-sketch/voice_shared/ holds drop-in replacements for two blocks of the 2x
 voice: the oscillator bank and the filter's rate converter. They keep the module
 names, ports and arithmetic of the originals, so the check is the originals'
-own: the same model, stimulus, taps and zero tolerance, with only the file list
-changed. Nothing here modifies verify_voice.py, verify_synth_top.py or any file
-the Arty image compiles.
+own: the same model, stimulus, taps and zero tolerance. Each selected replacement
+enables its 2x path in both model and RTL. The shared bank excludes --pulse2x
+because three rectangles with ROUTE enabled can overrun a frame. Nothing here
+changes any file the Arty image compiles.
 
   tools/verify_voice_shared.py voice [verify_voice arguments]
   tools/verify_voice_shared.py top   [verify_synth_top arguments]
@@ -186,12 +187,13 @@ def conv(frames: int, inject: str | None, expect_fail: bool) -> int:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--blocks", default="osc,filter")
-    ap.add_argument("--direct", action="store_true")
+    choice = ap.add_mutually_exclusive_group()
+    choice.add_argument("--blocks", default="osc,filter")
+    choice.add_argument("--direct", action="store_true")
     ap.add_argument("--stress", action="store_true")
     ap.add_argument("bench", choices=("voice", "top", "conv"))
     a, rest = ap.parse_known_args(argv)
-    blocks = [b for b in a.blocks.split(",") if b]
+    blocks = a.blocks.split(",")
     if a.bench == "conv":
         p = argparse.ArgumentParser(prog="verify_voice_shared conv")
         p.add_argument("--frames", type=int, default=4000)
@@ -199,34 +201,68 @@ def main(argv=None) -> int:
         p.add_argument("--expect-fail", action="store_true")
         b = p.parse_args(rest)
         return conv(b.frames, b.inject, b.expect_fail)
-    unknown = [b for b in blocks if b not in BLOCKS]
-    if unknown:
-        ap.error(f"unknown block(s) {unknown}; choose from {sorted(BLOCKS)}")
+    if not set(blocks) <= BLOCKS.keys() or len(set(blocks)) != len(blocks):
+        ap.error(f"select each block at most once from {sorted(BLOCKS)}")
+    # Parse both --flag=value and --flag value before forwarding to the
+    # benches. Raw rate defines would change the RTL without its model.
+    selection = argparse.ArgumentParser(add_help=False)
+    selection.add_argument("--osc2x", action="store_true")
+    selection.add_argument("--filter2x", action="store_true")
+    selection.add_argument("--pulse2x", action="store_true")
+    selection.add_argument("--define", action="append", default=[])
+    selection.add_argument("--inject")
+    flags, rest = selection.parse_known_args(rest)
+    for define in flags.define:
+        if define.partition("=")[0] in {"VOICE_OSC_2X", "VOICE_FILTER_2X", "VOICE_PULSE_2X"}:
+            ap.error("use the 2x options to select both model and RTL, not --define")
+        rest.extend(["--define", define])
+    if flags.pulse2x:
+        if a.direct or "osc" in blocks:
+            ap.error("--pulse2x is unsupported on the reduced voices (shared bank can overrun with ROUTE)")
+        rest.append("--pulse2x")
+    if a.direct and a.bench == "voice" and (flags.osc2x or flags.filter2x):
+        ap.error("the direct voice has its own 2x datapath; the component bench needs no 2x switches")
+    if flags.osc2x or (not a.direct and "osc" in blocks):
+        rest.append("--osc2x")
+    if flags.filter2x or (not a.direct and "filter" in blocks):
+        rest.append("--filter2x")
+    if flags.inject:
+        if a.bench == "voice" and flags.inject in CONTROLS:
+            rest.extend(["--define", f"INJECT_BUG_{flags.inject}"])
+        else:
+            rest.extend(["--inject", flags.inject])
+
     swapped = direct if a.direct else lambda files: swap(files, blocks)
     if a.bench == "voice":
         import verify_voice as vv
-        vv.RTL_FILES = swapped(vv.RTL_FILES)
-        if a.direct:
-            spec_as_direct(vv.vf)
-        if a.stress:
-            vv.scenarios = stress
-        print(f"verify_voice_shared: compiling {' '.join(vv.RTL_FILES)}")
-        if "--inject" in rest and rest[(at := rest.index("--inject")) + 1] in CONTROLS:
-            rest[at:at + 2] = ["--define", f"INJECT_BUG_{rest[at + 1]}"]     # not one of verify_voice's own
-        return vv.main(rest)
+        original = vv.RTL_FILES, vv.VOICE_RTL, vv.vf.VoiceFx, vv.scenarios
+        try:
+            vv.RTL_FILES = swapped(vv.RTL_FILES)
+            if a.direct:
+                vv.VOICE_RTL = "voice_dp_direct.v"
+                spec_as_direct(vv.vf)
+            if a.stress:
+                vv.scenarios = stress
+            return vv.main(rest)
+        finally:
+            vv.RTL_FILES, vv.VOICE_RTL, vv.vf.VoiceFx, vv.scenarios = original
     import verify_synth_top as vt
-    vt.SRCS = tuple(swapped(vt.SRCS))
-    vt.VOICE_ONLY_SRCS = tuple(swapped(vt.VOICE_ONLY_SRCS))
-    if a.direct:
-        if "--voice-only" not in rest:
-            ap.error("the direct voice has no drum path: top needs --voice-only")
-        spec_as_direct(vt.vf, vt.stm)
-    print(f"verify_voice_shared: compiling {' '.join(vt.VOICE_ONLY_SRCS if '--voice-only' in rest else vt.SRCS)}")
-    status = vt.main(rest)
+    if a.direct and "--voice-only" not in rest:
+        ap.error("the direct voice has no drum path: top needs --voice-only")
+    original = vt.SRCS, vt.VOICE_ONLY_SRCS, vt.vf.VoiceFx, vt.stm.VoiceFx
+    try:
+        vt.SRCS = tuple(swapped(vt.SRCS))
+        vt.VOICE_ONLY_SRCS = tuple(swapped(vt.VOICE_ONLY_SRCS))
+        if a.direct:
+            spec_as_direct(vt.vf, vt.stm)
+        print(f"verify_voice_shared: compiling {' '.join(vt.VOICE_ONLY_SRCS if '--voice-only' in rest else vt.SRCS)}")
+        status = vt.main(rest)
+    finally:
+        vt.SRCS, vt.VOICE_ONLY_SRCS, vt.vf.VoiceFx, vt.stm.VoiceFx = original
     if "--expect-fail" not in rest:
         return status
     # as verify_synth_top.py's own __main__ judges a control
-    inject = rest[rest.index("--inject") + 1]
+    inject = flags.inject
     why = vt.voice_only_control_reason(inject, vt.LAST) if status == 1 and inject not in CONTROLS else None
     caught = status == 1 and not why
     print(f"verify_voice_shared: negative control {inject} {'CAUGHT' if caught else f'NOT CAUGHT ({why or status})'}")
