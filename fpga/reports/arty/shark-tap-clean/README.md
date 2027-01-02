@@ -14,7 +14,7 @@ stays bound, byte for byte, to `reports/arty/r2-clean`
 
 | file | what |
 |---|---|
-| `verification.json` / `.txt` | clean `phrase`: 87/87 writes, 6,734 I2S periods bit-exact against the integer model, `worst_strobe_cycle` **171** of 256. Spot batch job `rs-20270102T065151Z-7b820d04-...-s02`, source commit `7b820d04` |
+| `verification.json` / `.txt` | clean `phrase`: 87/87 writes, 6,734 I2S periods bit-exact against the integer model, `worst_strobe_cycle` **171** of 256. Run locally, Icarus 13.0, source commit `05ff6a92` |
 | `start-red.json` / `.txt` | the same bench and configuration against `fpga/stubs/arty_a7_uart_stub.v`: `FAIL`, 0 of 26 writes. Run locally, Icarus 13.0 |
 
 Against `r2-clean` exactly one source digest moves, `rtl-sketch/voice_dp.v`, and

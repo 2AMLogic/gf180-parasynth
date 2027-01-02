@@ -48,7 +48,7 @@
   },
   "source_sha256": {
     "rtl-sketch/synth_top.v": "2fc3939d1140b48eaeddfd968e02091638c1f3ea5089f4f58663f0170d42b704",
-    "rtl-sketch/voice_dp.v": "f8631dcebdef2172cfb130418efe4ad9f8973521a26f1d048ba4a3b6082085d9",
+    "rtl-sketch/voice_dp.v": "a556e4096f2c813657b8c530318e9b5bd2f4731140b01d09383fc44304b4d6e9",
     "rtl-sketch/spi_ctl.v": "8892b72cde65c2ac52cd577fdefb0cf9d9e50c3b2fef5676745a07750eafe815",
     "rtl-sketch/drum_regs.v": "1282ebc944eea40fbd33349faa8452905f76cac000a76ce69c7879d3f6578195",
     "rtl-sketch/drum_kit.v": "23e97ff6e0e4cd79b050d89df0ac374029dae0d7d574940e4f4c4ce3a994c5f1",

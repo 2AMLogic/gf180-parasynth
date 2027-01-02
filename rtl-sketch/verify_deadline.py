@@ -468,9 +468,11 @@ SCHEDULE_RTL = {
 #:                        oscillators (#333/R2). The capture's defines include
 #:                        VOICE_OSC_2X, so THIS ONE PLAUSIBLY MOVES THE SCHEDULE
 #:                        (the monitor has not been re-run on it).
-#:                        Then #2418: the shark-tooth's modulation tap, two states
-#:                        entered only when WAVE[2] is the shark-tooth, which no
-#:                        scenario here selects. Shown, not only argued: the monitor
+#:                        Then #2418: the shark-tooth's modulation tap. It adds no
+#:                        state: its two products use multiplier slots the red noise
+#:                        leaves idle (the worst shark-tooth frame is pinned by
+#:                        tools/test_voice_shark_deadline.py; no scenario here selects
+#:                        that shape). Shown, not only argued: the monitor
 #:                        run at 085c928d and with the fix gives byte-identical
 #:                        command, I2S, write and .sched files for stress-saw,
 #:                        stress-pulse --pulse2x and arty-uart. That is about #2418's
@@ -483,7 +485,7 @@ SCHEDULE_RTL = {
 #: record hash equal the tree's. This waiver is NOT evidence the schedule is
 #: unmoved; it is an open finding (see the PR for #452).
 KNOWN_RTL_DRIFT = {
-    "voice_dp.v": ("67d59af7e249", "f8631dcebdef"),
+    "voice_dp.v": ("67d59af7e249", "a556e4096f2c"),
     "ladder_dp_n.v": ("22e2be19863b", "2276e89d112b"),
     "polyblep_saw_pair.v": ("1576461daa91", "cac599b32b23"),
 }
