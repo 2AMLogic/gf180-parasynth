@@ -36,8 +36,10 @@ def definition(name):
     # One read: the patch is parsed from, and the digest reported for, the same
     # bytes (#2411), as mono_m5a_score's loader does. Two reads let a manifest
     # replaced between them pair one file's patch with the other file's digest.
+    # Decoded here because json.loads(bytes) guesses the encoding, and would
+    # accept a BOM or UTF-16 that reading the manifest as text always rejected.
     manifest_bytes = score.MANIFEST.read_bytes()
-    manifest = json.loads(manifest_bytes)
+    manifest = json.loads(manifest_bytes.decode("utf-8"))
     audio = score.MANIFEST.parent / manifest["audio"]["file"]
     if hashlib.sha256(audio.read_bytes()).hexdigest() != manifest["audio"]["sha256"]:
         raise Refused("selected preset reference audio differs from frozen manifest")

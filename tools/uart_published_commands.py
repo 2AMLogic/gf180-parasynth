@@ -28,12 +28,15 @@ of them at once, before and after.
 
 PRECONDITIONS, refused (exit 2) rather than reported: each record exists and
 publishes exactly the number of byte-pinned commands in EXPECTED, HELD held
-notes among them -- so a record that lost its `cmds_sha256` keys cannot pass
-with nothing compared -- and each `command` string starts with the prefix the
-argv is cut from. A refusal raised inside the CLI (a named preset whose
-reference audio no longer matches its manifest) is refused here too. A
-command the CLI itself declines with exit 2 is NOT: the record says that
-command plays, so that row DIFFERS.
+notes among them (so a record that lost its `cmds_sha256` keys cannot pass
+with nothing compared), each `command` string starts with the prefix the
+argv is cut from, and each `validator` is the release validator's success
+line: a record with none would match a command that skipped the validator. A
+refusal raised inside the CLI (a named preset whose reference audio no longer
+matches its manifest) is refused here too. A command the CLI itself declines,
+or whose parser exits -- with ANY status, `--help`'s 0 included -- is NOT: the
+record says that command plays, so that row DIFFERS on `rc` and the command
+and the reason are printed under it.
 
 CONTROLS, and what each family is BLIND to (docs/verification-rules.md rule
 4). Both add one LSB to the VOL register the host's `preset_regs` returns:
@@ -47,15 +50,24 @@ CONTROLS, and what each family is BLIND to (docs/verification-rules.md rule
                 `published` and `legacy` are BLIND, which is the point of the
                 device family -- the records cannot see the live path.
 
-`--inject NAME` exits 1 like any disagreement. `--expect-fail` inverts it:
-exit 0 only if exactly the rows the injection declares went red -- a control
-that turned nothing red, or a row outside its declaration, is NOT CAUGHT.
+A control is judged by rule 5's three conditions:
+
+  1. the clean comparison is run first and every row of it matches;
+  2. every injected row EXECUTED: exit 0, no crash, no reset, writes sent;
+  3. exactly the rows the injection declares are red, each on the one field
+     it moves (INTENDED) and no other -- one LSB on a datum changes no count.
+
+Without 1 or 2 there is NO VERDICT, exit 2: a mutant that crashed, or a host
+that was already wrong, says nothing about this tool. Without 3 the control is
+NOT CAUGHT. `--inject NAME` exits 1 like any disagreement; `--expect-fail`
+inverts it, exit 0 only when CAUGHT and 1 when NOT CAUGHT.
 
     python tools/uart_published_commands.py
     python tools/uart_published_commands.py --inject vol-lsb --expect-fail
     python tools/uart_published_commands.py --inject live-vol-lsb --expect-fail
 
-Exit: 0 every row matches, 1 a row disagrees, 2 REFUSED -- nothing compared.
+Exit: 0 every row matches, 1 a row disagrees, 2 REFUSED (nothing compared) or
+NO VERDICT (a control that could not be judged).
 """
 from __future__ import annotations
 
@@ -89,6 +101,10 @@ LEGACY_CAPTURE = RELEASE / "evidence/held-note/default-legacy/capture.cmds"
 HELD = ("held-default", "held-m5a-saw", "held-m5a-pulse")
 #: injection -> the families it must turn red; every other family must stay green
 INJECTIONS = {"vol-lsb": ("published", "legacy"), "live-vol-lsb": ("device",)}
+#: family -> the one field an injection may move there; red on any other is not a catch
+INTENDED = {"published": "cmds_sha256", "device": "writes", "legacy": "bytes"}
+#: how the release validator's success line starts (`uart_host.main`)
+VALIDATOR_OK = "uart_host: release domain OK -- "
 
 
 class Refused(refusal.Refused, RuntimeError):
@@ -114,8 +130,21 @@ def published() -> list:
         for name, entry in pinned.items():
             if not entry["command"].startswith(PREFIX):
                 raise Refused(f"{record} {name}: command does not start with {PREFIX!r}")
+            if not str(entry.get("validator")).startswith(VALIDATOR_OK):
+                raise Refused(f"{record} {name}: validator is {entry.get('validator')!r}, not the "
+                              f"release validator's success line ({VALIDATOR_OK!r}...)")
             rows.append((record, name, entry["command"][len(PREFIX):].split(), entry))
     return rows
+
+
+def _cli(run):
+    """`run()`'s exit status, with a parser exit as a status that is never 0.
+    argparse leaves `uart_host.main` as SystemExit, and `--help`'s carries 0:
+    uncaught, it ended this tool as a success with nothing compared."""
+    try:
+        return run()
+    except SystemExit as exc:
+        return f"exit {exc.code}"
 
 
 def emitted(argv: list, workdir: Path) -> dict:
@@ -124,7 +153,7 @@ def emitted(argv: list, workdir: Path) -> dict:
     prefix = str(workdir / "cap")
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        rc = uh.main(["--dry-run", *argv, "--capture", prefix])
+        rc = _cli(lambda: uh.main(["--dry-run", *argv, "--capture", prefix]))
     if rc != 0:
         return {"rc": rc, "stderr": err.getvalue().strip()}
     cmds = Path(prefix + ".cmds").read_bytes()
@@ -134,7 +163,7 @@ def emitted(argv: list, workdir: Path) -> dict:
     return {"rc": 0, "cmds_sha256": hashlib.sha256(cmds).hexdigest(),
             "packets": len(cmds.splitlines()),
             "validator": next((line for line in out.getvalue().splitlines()
-                               if "release domain" in line), None),
+                               if line.startswith(VALIDATOR_OK)), None),
             "writes": [[r["expect"][k] for k in ("flag", "sec", "addr", "data")]
                        for r in applied]}
 
@@ -181,8 +210,9 @@ def _digest(writes: list) -> str:
 
 
 def compare(inject: str | None = None) -> list:
-    """One dict per row: its family, what it is held against, what ran, and
-    the fields that differ (empty: the row matches)."""
+    """One dict per row: its family, what it is held against, what ran, whether
+    it `executed`, and the fields that differ (empty: the row matches; `["rc"]`:
+    it did not execute, so there was nothing to compare)."""
     dry, live = inject == "vol-lsb", inject in ("vol-lsb", "live-vol-lsb")
     results = []
     with tempfile.TemporaryDirectory() as tmp:
@@ -195,18 +225,21 @@ def compare(inject: str | None = None) -> list:
                        if got.get(k) != entry.get(k)] if got["rc"] == 0 else ["rc"]
             results.append({"family": "published", "record": record, "name": name, "argv": argv,
                             "image": sends_image(argv), "differs": differs,
-                            "published": entry, "emitted": got})
+                            "executed": got["rc"] == 0, "published": entry, "emitted": got})
             if name not in HELD:
                 continue
             with injected(live):
                 ran = executed(argv)
             planned = got.get("writes")
-            clean = ran["rc"] == 0 and not ran["crash"] and not ran["resets"] \
-                and not ran["device_errors"]
-            differs = (["rc"] if not clean or planned is None else
-                       [] if ran["writes"] == planned else ["writes"])
+            # `writes` too: `measure` reports a parser exit as its code, and
+            # `--help`'s is 0 with nothing sent
+            done = bool(ran["rc"] == 0 and not ran["crash"] and not ran["resets"]
+                        and not ran["device_errors"] and ran["writes"] and planned)
+            differs = (["rc"] if not done else
+                       ["writes"] * (ran["writes"] != planned)
+                       + ["packets"] * (len(ran["writes"]) != len(planned)))
             results.append({"family": "device", "record": record, "name": name, "argv": argv,
-                            "image": True, "differs": differs,
+                            "image": True, "differs": differs, "executed": done,
                             "published": {"cmds_sha256": _digest(planned), "packets": len(planned)}
                             if planned is not None else {"cmds_sha256": "-", "packets": 0},
                             "emitted": {**ran, "cmds_sha256": _digest(ran["writes"]),
@@ -214,16 +247,19 @@ def compare(inject: str | None = None) -> list:
         import held_note_audible as hna
         prefix = str(Path(tmp) / "legacy")
         with injected(dry):
-            rc = hna.capture("default", hna.NOTES["default"], prefix, legacy=True)
+            rc = _cli(lambda: hna.capture("default", hna.NOTES["default"], prefix, legacy=True))
         try:
             want = LEGACY_CAPTURE.read_bytes()
         except OSError as exc:
             raise Refused(f"cannot read the legacy capture {LEGACY_CAPTURE}: {exc}") from exc
         got = Path(prefix + ".cmds").read_bytes() if rc == 0 else None
+        differs = (["rc"] if got is None else
+                   ["bytes"] * (got != want)
+                   + ["packets"] * (len(got.splitlines()) != len(want.splitlines())))
         results.append({"family": "legacy", "record": "evidence/held-note/default-legacy",
                         "name": "capture.cmds",
                         "argv": ["(held_note_audible.capture legacy=True)"], "image": True,
-                        "differs": [] if got == want else ["rc" if rc else "bytes"],
+                        "differs": differs, "executed": got is not None,
                         "published": {"cmds_sha256": hashlib.sha256(want).hexdigest(),
                                       "packets": len(want.splitlines())},
                         "emitted": {"rc": rc, **({"cmds_sha256": hashlib.sha256(got).hexdigest(),
@@ -243,19 +279,27 @@ def render(results: list) -> str:
                      f"{have} {got.get('cmds_sha256', 'rc=' + str(got['rc']))[:12]} "
                      f"{got.get('packets', '-'):>4}"
                      + (f"  <- {', '.join(r['differs'])}" if r["differs"] else ""))
+        if not r["executed"]:
+            why = (got.get("crash") or (got.get("stderr") or "").strip()
+                   or "no reason given on stderr")
+            lines.append(f"        did not execute: {' '.join(r['argv'])} -- "
+                         f"rc={got['rc']}, {why.splitlines()[-1]}")
     return "\n".join(lines)
 
 
 def matrix(results: list, inject: str) -> tuple:
     """(lines, caught): per family, MOVED or BLIND under `inject`, against what
-    the injection declares. Caught only if every row it must redden is red and
-    no other row is."""
+    the injection declares. Caught only if every row executed, every row it
+    must redden is red on its family's INTENDED field and nothing else, and no
+    other row is red. The clean comparison is the caller's to have passed."""
     lines, caught = [], True
     for family in ("published", "device", "legacy"):
         rows = [r for r in results if r["family"] == family]
         must = [r for r in rows if family in INJECTIONS[inject] and r["image"]]
         red = [r for r in rows if r["differs"]]
-        ok = bool(rows) and [id(r) for r in red] == [id(r) for r in must]
+        ok = (bool(rows) and all(r["executed"] for r in rows)
+              and [id(r) for r in red] == [id(r) for r in must]
+              and all(r["differs"] == [INTENDED[family]] for r in must))
         caught = caught and ok
         lines.append(f"  {family:<10}{'MOVED' if red else 'BLIND':<6} {len(red)} of {len(rows)} rows "
                      f"red, {len(must)} declared{'' if ok else '  <- NOT AS DECLARED'}")
@@ -272,7 +316,10 @@ def main(argv=None) -> int:
     if a.expect_fail and not a.inject:
         ap.error("--expect-fail is the control's verdict: it needs --inject")
     try:
-        results = compare(a.inject)
+        clean = compare() if a.inject else None
+        already = [r for r in clean or () if r["differs"]]
+        # not run on a host that is already wrong: its red would be that defect's
+        results = clean if already else compare(a.inject)
     except refusal.Refused as exc:
         # the base, not this module's class: a refusal raised INSIDE the CLI --
         # a damaged reference leaves `uart_host.main` as
@@ -284,6 +331,13 @@ def main(argv=None) -> int:
     if a.json:
         a.json.write_text(json.dumps(results, indent=2) + "\n")
     if a.inject:
+        dead = [r for r in results if not r["executed"]]
+        if already or dead:
+            print(f"uart_published_commands: control {a.inject} -- NO VERDICT: " + (
+                f"the clean comparison (the rows above) already disagrees on {len(already)} "
+                f"of {len(results)} rows, so the injection was not run" if already else
+                f"{len(dead)} of {len(results)} injected rows did not execute"))
+            return exit_contract.REFUSED
         lines, caught = matrix(results, a.inject)
         print(f"uart_published_commands: control {a.inject} -- "
               f"{'CAUGHT' if caught else 'NOT CAUGHT'}")

@@ -6,13 +6,15 @@ command reproduces" printed for a host that no longer emits them, or with
 nothing compared. So: the clean run on this tree is green on all three
 families and COUNTS what it compared; each injection reddens exactly the rows
 it declares and leaves the family it is blind to green; an injection that
-reddens nothing, or a row outside its declaration, is NOT CAUGHT; and a record
-that stops publishing what is compared is REFUSED, never passed.
+reddens nothing, or a row outside its declaration, or a field it does not move,
+is NOT CAUGHT; one that crashed, or ran on a host already wrong, is NO VERDICT;
+and a record that stops publishing what is compared is REFUSED, never passed.
 
 The three full runs (clean, and one per injection) are made once and shared.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import sys
@@ -113,6 +115,67 @@ def test_the_phrase_row_going_red_under_vol_lsb_is_not_caught(runs):
     assert not upc.matrix(spilled, "vol-lsb")[1]
 
 
+@pytest.mark.parametrize("inject, family, field", [
+    ("vol-lsb", "published", "validator"), ("vol-lsb", "published", "packets"),
+    ("vol-lsb", "legacy", "packets"), ("live-vol-lsb", "device", "packets"),
+    ("live-vol-lsb", "device", "rc")])
+def test_a_declared_row_red_on_another_field_is_not_caught(runs, inject, family, field):
+    """The right rows are red, for a reason that is not one LSB on VOL: alone,
+    or beside the intended field."""
+    for differs in ([field], [upc.INTENDED[family], field]):
+        other = copy.deepcopy(runs[inject])
+        next(r for r in other if r["family"] == family and r["image"])["differs"] = differs
+        assert not upc.matrix(other, inject)[1], differs
+
+
+@pytest.mark.parametrize("inject", sorted(upc.INJECTIONS))
+def test_a_row_that_did_not_execute_is_never_part_of_a_catch(runs, inject):
+    for index in range(len(runs[inject])):
+        dead = copy.deepcopy(runs[inject])
+        dead[index]["executed"] = False
+        assert not upc.matrix(dead, inject)[1], index
+
+
+@pytest.mark.parametrize("failure, reason", [
+    (RuntimeError("the mutant is broken"), "RuntimeError: the mutant is broken"),
+    (SystemExit(0), "rc=0")])                # reported by `measure` as rc 0, nothing sent
+def test_control_a_mutant_that_crashes_is_no_verdict_not_a_catch(
+        monkeypatch, capsys, failure, reason):
+    """The defect as shipped: all nine device rows had crashed, all nine were
+    red, and the control printed CAUGHT and exited 0."""
+    import uart_host as uh
+
+    @contextlib.contextmanager
+    def crashing(armed):
+        def broke(preset=None):
+            raise failure
+        with monkeypatch.context() as patch:
+            if armed:
+                patch.setattr(uh, "preset_regs", broke)
+            yield
+
+    monkeypatch.setattr(upc, "injected", crashing)
+    assert upc.main(["--inject", "live-vol-lsb", "--expect-fail"]) == exit_contract.REFUSED
+    out = capsys.readouterr().out
+    assert "control live-vol-lsb -- NO VERDICT: 9 of 28 injected rows did not execute" in out
+    assert reason in out and "CAUGHT" not in out
+
+
+def test_control_a_host_that_is_already_wrong_is_no_verdict_not_a_catch(monkeypatch, capsys):
+    """The defect as shipped: with the one-LSB VOL error already in the host the
+    clean comparison failed, and `--inject vol-lsb --expect-fail` still exited 0."""
+    import uart_host as uh
+    honest = uh.preset_regs
+    monkeypatch.setattr(uh, "preset_regs",
+                        lambda preset=None: {**honest(preset), "vol": honest(preset)["vol"] + 1})
+    assert upc.main([]) == exit_contract.FAIL
+    capsys.readouterr()
+    assert upc.main(["--inject", "vol-lsb", "--expect-fail"]) == exit_contract.REFUSED
+    out = capsys.readouterr().out
+    assert "control vol-lsb -- NO VERDICT: the clean comparison" in out
+    assert "already disagrees on 18 of 28 rows" in out and "CAUGHT" not in out
+
+
 def _records_in(tmp_path, monkeypatch, edit):
     for record in upc.EXPECTED:
         doc = json.loads((upc.RELEASE / record).read_bytes())
@@ -143,7 +206,30 @@ def _reword_a_command(record, doc):
         doc["commands"]["demo"]["command"] = "python3 fpga/uart_host.py run --fixture demo"
 
 
+def _held_default(**changes):
+    """Edit R0's `held-default`: `append` to its command, `validator` replaced
+    (or, given as `...`, removed)."""
+    def edit(record, doc):
+        if record == "baseline-2025.1.json":
+            entry = doc["commands"]["held-default"]
+            entry["command"] += changes.get("append", "")
+            if changes.get("validator", "") is ...:
+                del entry["validator"]
+            elif "validator" in changes:
+                entry["validator"] = changes["validator"]
+    return edit
+
+
+NO_VALIDATOR = "baseline-2025.1.json held-default: validator is "
+
+
 @pytest.mark.parametrize("edit, reason", [
+    # the defect as shipped: no validator ran, none was expected, None == None
+    (_held_default(append=" --engineering", validator=None), NO_VALIDATOR + "None"),
+    (_held_default(append=" --engineering", validator=...), NO_VALIDATOR + "None"),
+    (_held_default(validator=""), NO_VALIDATOR + "''"),
+    (_held_default(validator="uart_host: REFUSED -- outside the qualified release domain: x"),
+     NO_VALIDATOR + "'uart_host: REFUSED"),
     (_strip_one_hash, "r1-2025.1.json publishes 5 byte-pinned commands, not the 6"),
     (_strip_every_hash, "baseline-2025.1.json publishes 0 byte-pinned commands, not the 6"),
     (_rename_a_held_note, "r2-2025.1.json does not publish the held notes"),
@@ -159,6 +245,31 @@ def test_a_record_that_no_longer_publishes_what_is_compared_is_refused(
     said = capsys.readouterr()
     assert f"uart_published_commands: REFUSED -- {reason}" in said.err
     assert said.out == ""
+
+
+def test_a_command_that_skips_the_validator_differs_from_a_record_that_has_its_line(
+        tmp_path, monkeypatch, capsys):
+    """The bytes match; the evidence that they were validated is absent."""
+    _records_in(tmp_path, monkeypatch, _held_default(append=" --engineering"))
+    assert upc.main([]) == exit_contract.FAIL
+    out = capsys.readouterr().out
+    assert [line.split("<- ")[1] for line in out.splitlines() if "DIFFERS" in line] == ["validator"]
+    assert "17 of 18 published commands reproduce" in out
+
+
+@pytest.mark.parametrize("flag, reason", [
+    ("--help", "rc=exit 0, no reason given on stderr"),          # as shipped: exit 0, no row printed
+    ("--no-such-flag", "rc=exit 2, uart_host.py: error: unrecognized arguments: --no-such-flag")])
+def test_a_command_whose_parser_exits_is_named_and_never_ends_the_tool(
+        tmp_path, monkeypatch, capsys, flag, reason):
+    """argparse raises SystemExit out of `uart_host.main`, and `--help`'s is 0.
+    The row DIFFERS, the command is named, every other row is still compared."""
+    monkeypatch.setattr(sys, "argv", ["uart_host.py"])            # argparse's prog
+    _records_in(tmp_path, monkeypatch, _held_default(append=f" {flag}"))
+    assert upc.main([]) == exit_contract.FAIL
+    out = capsys.readouterr().out
+    assert f"did not execute: run --note 45 --fixture none {flag} -- {reason}" in out
+    assert "17 of 18 published commands reproduce" in out and "8 of 9 held notes" in out
 
 
 def test_a_missing_record_is_refused(tmp_path, monkeypatch, capsys):

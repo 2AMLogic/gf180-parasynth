@@ -121,6 +121,24 @@ def test_an_unrelated_value_error_stays_an_execution_error_at_the_cli(tmp_path):
     assert not out.parent.exists()
 
 
+@pytest.mark.parametrize("encoding, error", [("utf-8-sig", "JSONDecodeError"),
+                                             ("utf-16", "UnicodeDecodeError")])
+def test_a_manifest_that_is_not_plain_utf8_is_still_an_execution_error(tmp_path, encoding, error):
+    """Parsing the digested bytes must not widen what is accepted (#2411):
+    json.loads(bytes) guesses the encoding and would load both of these, which
+    reading the manifest as text always rejected."""
+    frozen = json.loads(preset.score.MANIFEST.read_text())
+    frozen["audio"]["file"] = str(preset.score.MANIFEST.parent / frozen["audio"]["file"])
+    manifest = tmp_path / "manifest.json"
+    manifest.write_bytes(json.dumps(frozen).encode(encoding))
+    assert json.loads(manifest.read_bytes()) == frozen, "the manifest is otherwise valid"
+    out = tmp_path / "written" / "m5a-saw.json"
+    done = run_cli(manifest, out)
+    assert done.returncode == 1, done.stderr
+    assert "Traceback" in done.stderr and error in done.stderr
+    assert not out.parent.exists()
+
+
 def test_clean_run_writes_the_preset_and_exits_zero(tmp_path):
     """The positive control: the real command on the unmodified tree exits 0
     and writes exactly `definition()`'s preset."""
