@@ -66,7 +66,7 @@
         "role": "hygiene",
         "path": ".github/workflows/rungs.yml",
         "passed": true,
-        "content_hash": "sha256:5194933276e4f743e27f57defc989a54f3690a57c5b0d263f1b08a0fa112d9fb"
+        "content_hash": "sha256:928ccb12c0bc713e0f73b044fd12c3ee3c9fc374056b92d749af3293e643d17c"
       },
       {
         "check": "present",
