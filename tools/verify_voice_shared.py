@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The existing voice benches, run on the area-shared 2x blocks (issue #1048).
+"""The existing voice benches, run on the area-reduced 2x voices (issue #1048).
 
 rtl-sketch/voice_shared/ holds drop-in replacements for two blocks of the 2x
 voice: the oscillator bank and the filter's rate converter. They keep the module
@@ -11,6 +11,7 @@ the Arty image compiles.
   tools/verify_voice_shared.py voice [verify_voice arguments]
   tools/verify_voice_shared.py top   [verify_synth_top arguments]
   tools/verify_voice_shared.py conv [--frames N] [--inject NAME] [--expect-fail]
+  tools/verify_voice_shared.py [--direct] [--stress] voice|top ...
 
   voice   component bench: every sample, every contract 16.4 tap, final state
   top     through the SPI and I2S pins
@@ -18,6 +19,13 @@ the Arty image compiles.
           once a frame at the spacing its contract allows. (The original's bench
           strobes every cycle, which the serial form refuses by design.)
 
+  --direct    the other candidate instead: rtl-sketch/voice_dp_direct.v against
+              model/voice_direct2x.py. A different specification, so a PASS says
+              the RTL is that model, not that it sounds like the 2x voice.
+  --stress    (voice) replace the scenario set by the frames that take longest:
+              three shark-tooths, then rectangles under oscillator modulation,
+              gliding so that all three reciprocals are recomputed every frame.
+              The drum filter is off. Nothing else here reaches the deadline.
   --blocks osc,filter   which replacements to use (default both), given first
   --bank-inject NAME    compile an INJECT_BUG_<NAME> of the shared blocks:
                         OSC2X_BANK_CROSSTALK, OSC2X_BANK_LASTPAIR,
@@ -49,7 +57,10 @@ BLOCKS = {
     "filter": ("rate_conv_2x.v", ("rate_conv_2x.v",)),
 }
 CONTROLS = ("OSC2X_BANK_CROSSTALK", "OSC2X_BANK_LASTPAIR",
-            "RATE_CONV_2X_SIGN", "RATE_CONV_2X_NEWEST", "RATE_CONV_2X_CLAMP")
+            "RATE_CONV_2X_SIGN", "RATE_CONV_2X_NEWEST", "RATE_CONV_2X_CLAMP",
+            "VOICE_DIRECT_SUBPHASE", "VOICE_DIRECT_STEP", "VOICE_DIRECT_SWAP", "DECIM_OUT_SIGN")
+TWO_X = ("osc_2x_saw_bank.v", "osc_2x_saw_path.v", "polyblep_saw_pair.v", "osc_substep_pair.v",
+         "decimate_2x_tm_sym.v", "rate_conv_2x.v")
 
 
 def swap(files, blocks) -> list[str]:
@@ -63,6 +74,52 @@ def swap(files, blocks) -> list[str]:
                 raise ValueError(f"{name} is not in the bench's file list; block {block!r} cannot be swapped")
             out.remove(name)
         out.append(f"voice_shared/{new}")
+    return out
+
+
+def direct(files) -> list[str]:
+    """`files` with the direct voice in place of voice_dp.v and its 2x blocks."""
+    out = [f for f in map(str, files) if f not in TWO_X]
+    if "voice_dp.v" not in out or len(out) == len(files):
+        raise ValueError("the bench's file list has no 2x voice to replace")
+    out[out.index("voice_dp.v")] = "voice_dp_direct.v"
+    return out + ["decim_out_2x.v"]
+
+
+def spec_as_direct(*modules) -> None:
+    """Make VoiceDirect2x what every later VoiceFx(...) call in `modules` builds.
+    Each module that imported the name needs it: one left out compares this RTL
+    with the other voice's model, which fails."""
+    from voice_direct2x import VoiceDirect2x
+
+    class Spec(VoiceDirect2x):
+        def __init__(self, **options):                    # the benches pass VoiceFx's 2x switches
+            super().__init__()
+    for m in modules:
+        m.VoiceFx = Spec
+
+
+def stress(which, only=None):
+    """verify_voice.scenarios' tuples: the longest frames, for the deadline.
+    shark3 modulates nothing: with a shark-tooth on oscillator 3 the modulation
+    tap of voice_dp.v is the band-limited wave and the model's is the raw one,
+    in the original voice as well, and that is not this bench's question."""
+    import voice_fx as vf
+    out = []
+    for key, waves, mod, notes in (
+            ("shark3", ("shark",) * 3, False, (60, 100, 36, 108, 72)),
+            ("rect3", ("pulse15", "pulse29", "square"), True, (60, 100, 36, 108, 72)),
+            ("mixed3", ("shark", "shark", "pulse15"), True, (84, 108, 48, 96, 60)),
+            ("saw3", ("saw",) * 3, True, (60, 100, 36, 108, 72))):
+        regs = vf.VoiceFx.patch_regs(waves=waves, detune=(0.0, 0.1, 7.0), mix=(1.0, 0.8, 0.7), noise=0.3, nsel=1,
+                                     cutoff=(200, 12000), q=0.9, drive=1.6, amp=(0.002, 0.2, 0.8, 0.1),
+                                     fenv=(0.001, 0.2, 0.5, 0.1), track=0.5, glide_s=0.2, mod_mix=0.5, mod_wheel=1.0,
+                                     osc_mod=mod, filt_mod=mod, osc3_ctl=mod)
+        w = [(0, "INC", k, x, True) for k, x in enumerate(vf.VoiceFx.note_incs(48, regs["detune"]))] + [(0, "GATE", 1)]
+        for j, n in enumerate(notes):
+            w += [(10 + 800 * j, "INC", k, x, False) for k, x in enumerate(vf.VoiceFx.note_incs(n, regs["detune"]))]
+        if only is None or key in only:
+            out.append((key, f"deadline stress, {'/'.join(waves)}", regs, w, 4000))
     return out
 
 
@@ -102,6 +159,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--blocks", default="osc,filter")
     ap.add_argument("--bank-inject", default=None, choices=CONTROLS)
+    ap.add_argument("--direct", action="store_true")
+    ap.add_argument("--stress", action="store_true")
     ap.add_argument("bench", choices=("voice", "top", "conv"))
     a, rest = ap.parse_known_args(argv)
     blocks = [b for b in a.blocks.split(",") if b]
@@ -115,20 +174,37 @@ def main(argv=None) -> int:
     unknown = [b for b in blocks if b not in BLOCKS]
     if unknown:
         ap.error(f"unknown block(s) {unknown}; choose from {sorted(BLOCKS)}")
+    swapped = direct if a.direct else lambda files: swap(files, blocks)
     if a.bench == "voice":
         import verify_voice as vv
-        vv.RTL_FILES = swap(vv.RTL_FILES, blocks)
+        vv.RTL_FILES = swapped(vv.RTL_FILES)
+        if a.direct:
+            spec_as_direct(vv.vf)
+        if a.stress:
+            vv.scenarios = stress
         print(f"verify_voice_shared: compiling {' '.join(vv.RTL_FILES)}")
         if a.bank_inject:
             rest += ["--define", f"INJECT_BUG_{a.bank_inject}"]
         return vv.main(rest)
     import verify_synth_top as vt
-    vt.SRCS = tuple(swap(vt.SRCS, blocks))
-    vt.VOICE_ONLY_SRCS = tuple(swap(vt.VOICE_ONLY_SRCS, blocks))
+    vt.SRCS = tuple(swapped(vt.SRCS))
+    vt.VOICE_ONLY_SRCS = tuple(swapped(vt.VOICE_ONLY_SRCS))
+    if a.direct:
+        if "--voice-only" not in rest:
+            ap.error("the direct voice has no drum path: top needs --voice-only")
+        spec_as_direct(vt.vf, vt.stm)
     print(f"verify_voice_shared: compiling {' '.join(vt.VOICE_ONLY_SRCS if '--voice-only' in rest else vt.SRCS)}")
     if a.bank_inject:
         rest += ["--inject", a.bank_inject]
-    return vt.main(rest)
+    status = vt.main(rest)
+    if "--expect-fail" not in rest:
+        return status
+    # as verify_synth_top.py's own __main__ judges a control
+    inject = rest[rest.index("--inject") + 1]
+    why = vt.voice_only_control_reason(inject, vt.LAST) if status == 1 and inject not in CONTROLS else None
+    caught = status == 1 and not why
+    print(f"verify_voice_shared: negative control {inject} {'CAUGHT' if caught else f'NOT CAUGHT ({why or status})'}")
+    return 0 if caught else 1
 
 
 if __name__ == "__main__":
