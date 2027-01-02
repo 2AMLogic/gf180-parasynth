@@ -4,8 +4,11 @@ Expectations come from the song text and equal temperament, never from the
 code under test: a note's pitch is 440 * 2^((n - 69) / 12), and its frame is
 beats * 60 / bpm * 48000."""
 import contextlib
+import importlib
 import io
+import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -363,7 +366,6 @@ def play(argv, *, after=None):
     `after` is {reader: callable}, run once when that reader FIRST returns --
     every one of them runs in a song that plays, so the callable does not wait
     on a second lookup of anything. `unfired` names the ones that never ran."""
-    import importlib
     qd = _release_domain()
     h = vrp.Harness()
     seen = SimpleNamespace(opened=0, commands=[], given={r: [] for r in READERS},
@@ -528,12 +530,12 @@ def test_a_song_delivers_and_checks_one_patch_while_the_manifest_is_replaced(
 # is, with that one function no longer taking the command's registers. Every
 # row is what the device and the readers then get when the manifest is replaced
 # inside the command's first reading (1 = the patch resolved first, 2 = the
-# replacement, None = handed no registers), and how many resolutions ran.
+# replacement), and how many resolutions ran.
 SEPARATE_LOOKUPS = {
     "key-writes": ("play_song", "song_writes", 2, dict(
         device=[1], keyhost=[2], image=[1], mixer=[1], note=[1], patch=[1])),
-    "image-and-mixer": ("play_song", "build_commands", 3, dict(
-        device=[2], keyhost=[1], image=[None], mixer=[None], note=[1], patch=[1])),
+    "image-and-mixer": ("play_song", "build_commands", 2, dict(
+        device=[2], keyhost=[1], image=[2], mixer=[2], note=[1], patch=[1])),
     "validation": ("play_song", "qualify", 2, dict(
         device=[1], keyhost=[1], image=[1], mixer=[1], note=[2], patch=[2])),
     "patch-validation": ("uart_host", "qualify", 2, dict(
@@ -550,7 +552,6 @@ def test_control_a_reader_that_resolves_for_itself_gets_a_patch_that_was_not_sen
     The resolution count shows the mutant ran; the moved columns are the ones
     `test_a_song_delivers_and_checks_one_patch_while_the_manifest_is_replaced`
     compares, so that test fails on every row here."""
-    import importlib
     module, name, resolutions, moved = SEPARATE_LOOKUPS[lookup]
     owner = importlib.import_module(module)
     real = getattr(owner, name)
@@ -565,7 +566,7 @@ def test_control_a_reader_that_resolves_for_itself_gets_a_patch_that_was_not_sen
     during = play_replaced(reference, replacement, "resolution")
     assert during.rc == 0, during.err
     assert reads_since(reference, before)["definition"] == resolutions
-    named = {None: None, first["amp"][0]: 1, second["amp"][0]: 2}
+    named = {first["amp"][0]: 1, second["amp"][0]: 2}
     got = {k: [named[a] for a in v] for k, v in attacks(during).items()}
     assert got == moved
     assert attacks(during) != one_patch(first["amp"][0])
@@ -589,6 +590,9 @@ def test_a_named_song_reads_the_reference_once_and_every_reader_gets_that_patch(
     assert {r: len(p.given[r]) for r in READERS} == {
         "keyhost": 1, "image": 1, "mixer": 1, "note": 3, "patch": 1}
     assert all(g == whole for r in READERS for g in p.given[r])
+    # and the device's image and mixer writes are those registers, every one
+    sent = [tuple(w) for w in uh.voice_image_writes(None, whole) + uh.voice_mixer_writes(None, whole)]
+    assert p.live[-len(sent):] == sent and len(p.live) == len(sent) + 2     # + R1's preamble
     # the stream check ran once, on the writes the device then executed, in order
     assert p.opened == 1 and p.events
     assert p.stream == [p.live + [e[1:] for e in p.events]]
@@ -599,6 +603,19 @@ def test_a_named_song_reads_the_reference_once_and_every_reader_gets_that_patch(
     assert reads_since(reference, before) == {"manifest": 3, "audio": 3, "definition": 3}
     assert all(g == whole for r in READERS for g in dry.given[r])
     assert [len(dry.given[r]) for r in READERS] == [1, 1, 1, 3, 1]
+
+
+def test_a_rendered_named_song_reads_the_reference_once(reference, tmp_path):
+    """The third way a song command ends: `--render` plays the same writes
+    through the model, and resolves nothing more. (~5 s: a 25 ms note and the
+    render's own one-second tail.)"""
+    before = reference.counts()
+    p = play(["--notes", "C5:0.1", "--bpm", "240", "--preset", "m5a-saw",
+              "--render", str(tmp_path / "song.wav")])
+    assert p.rc == 0 and p.opened == 0, p.err
+    assert "rendered" in p.out and (tmp_path / "song.wav").stat().st_size > 44
+    assert reads_since(reference, before) == {"manifest": 1, "audio": 1, "definition": 1}
+    assert [len(p.given[r]) for r in READERS] == [1, 1, 1, 1, 1]
 
 
 def test_the_default_patch_reads_no_reference_and_every_reader_gets_it(reference):
@@ -644,7 +661,7 @@ def test_a_damaged_reference_refuses_the_song_before_the_bridge_opens(reference)
      ["--notes", "C#-1:1", "--transpose", "-2"]),
 ])
 def test_a_transposed_note_out_of_range_refuses_before_the_bridge_opens(
-        reference, preset, plays, refused):
+        preset, plays, refused):
     qd = _release_domain()
     lo, hi = qd.playable_notes(uh.preset_regs(preset)["detune"])
     assert (lo, hi) == ((12, 126) if preset is None else (0, 127))
@@ -672,8 +689,6 @@ def capture_command_lists(path=PRE_CHANGE):
 
     REFUSES on a tree that differs from its commit in anything but this test
     file and the capture: the file would name a commit that did not produce it."""
-    import json
-    import subprocess
     root = str(ps.ROOT)
     dirty = subprocess.run(
         ["git", "status", "--porcelain", "--", ".", ":!fpga/test_play_song.py",
@@ -697,7 +712,6 @@ def capture_command_lists(path=PRE_CHANGE):
 
 
 def pre_change():
-    import json
     doc = json.loads(PRE_CHANGE.read_text())
     assert doc["captured_at"].startswith(PRE_CHANGE.stem.rsplit("_", 1)[1])
     return doc["argv"], {k: [tuple(c) for c in v] for k, v in doc["commands"].items()}
