@@ -1,0 +1,1986 @@
+{
+ "alias": {
+  "single": {
+   "saw": {
+    "40": {
+     "db": -45.22,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 43.3,
+     "rms": 4184.0
+    },
+    "52": {
+     "db": -42.96,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 48.9,
+     "rms": 4143.2
+    },
+    "64": {
+     "db": -40.19,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 49.3,
+     "rms": 4045.8
+    },
+    "76": {
+     "db": -37.97,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 50.2,
+     "rms": 3862.5
+    },
+    "88": {
+     "db": -36.23,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 66.3,
+     "rms": 3576.5
+    },
+    "100": {
+     "db": -33.5,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 65.6,
+     "rms": 3109.5
+    }
+   },
+   "square": {
+    "40": {
+     "db": -47.35,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 40.4,
+     "rms": 7300.5
+    },
+    "52": {
+     "db": -44.21,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 48.9,
+     "rms": 7227.6
+    },
+    "64": {
+     "db": -40.85,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 49.1,
+     "rms": 7080.9
+    },
+    "76": {
+     "db": -37.46,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 49.8,
+     "rms": 6777.9
+    },
+    "88": {
+     "db": -33.77,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 69.3,
+     "rms": 6156.0
+    },
+    "100": {
+     "db": -31.39,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 67.8,
+     "rms": 5054.7
+    }
+   },
+   "pulse25": {
+    "40": {
+     "db": -47.95,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 41.0,
+     "rms": 7301.0
+    },
+    "52": {
+     "db": -44.65,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 47.1,
+     "rms": 7228.7
+    },
+    "64": {
+     "db": -41.4,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 47.5,
+     "rms": 7081.4
+    },
+    "76": {
+     "db": -38.15,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 50.6,
+     "rms": 6784.5
+    },
+    "88": {
+     "db": -35.48,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 66.1,
+     "rms": 6226.3
+    },
+    "100": {
+     "db": -31.95,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 65.8,
+     "rms": 5315.3
+    }
+   },
+   "shark": {
+    "40": {
+     "db": -78.37,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 9.1,
+     "rms": 3579.5
+    },
+    "52": {
+     "db": -75.25,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 19.4,
+     "rms": 3576.5
+    },
+    "64": {
+     "db": -70.64,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 19.3,
+     "rms": 3554.3
+    },
+    "76": {
+     "db": -64.06,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 23.2,
+     "rms": 3503.2
+    },
+    "88": {
+     "db": -55.29,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 51.2,
+     "rms": 3389.0
+    },
+    "100": {
+     "db": -48.61,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 52.3,
+     "rms": 3111.6
+    }
+   },
+   "tri": {
+    "40": {
+     "db": -81.12,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 6.3,
+     "rms": 4250.0
+    },
+    "52": {
+     "db": -79.43,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 15.4,
+     "rms": 4247.7
+    },
+    "64": {
+     "db": -73.07,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 16.8,
+     "rms": 4222.5
+    },
+    "76": {
+     "db": -65.37,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 21.8,
+     "rms": 4147.1
+    },
+    "88": {
+     "db": -57.96,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 48.4,
+     "rms": 3965.6
+    },
+    "100": {
+     "db": -46.55,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 54.1,
+     "rms": 3607.3
+    }
+   }
+  },
+  "osc2x": {
+   "saw": {
+    "40": {
+     "db": -49.97,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 38.5,
+     "rms": 3565.9
+    },
+    "52": {
+     "db": -46.07,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 45.7,
+     "rms": 3539.2
+    },
+    "64": {
+     "db": -43.35,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 46.1,
+     "rms": 3475.5
+    },
+    "76": {
+     "db": -40.85,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 47.4,
+     "rms": 3348.4
+    },
+    "88": {
+     "db": -38.25,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 63.9,
+     "rms": 3117.0
+    },
+    "100": {
+     "db": -35.52,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 63.3,
+     "rms": 2761.6
+    }
+   },
+   "square": {
+    "40": {
+     "db": -47.35,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 40.4,
+     "rms": 7300.5
+    },
+    "52": {
+     "db": -44.21,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 48.9,
+     "rms": 7227.6
+    },
+    "64": {
+     "db": -40.85,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 49.1,
+     "rms": 7080.9
+    },
+    "76": {
+     "db": -37.46,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 49.8,
+     "rms": 6777.9
+    },
+    "88": {
+     "db": -33.77,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 69.3,
+     "rms": 6156.0
+    },
+    "100": {
+     "db": -31.39,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 67.8,
+     "rms": 5054.7
+    }
+   },
+   "pulse25": {
+    "40": {
+     "db": -47.95,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 41.0,
+     "rms": 7301.0
+    },
+    "52": {
+     "db": -44.65,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 47.1,
+     "rms": 7228.7
+    },
+    "64": {
+     "db": -41.4,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 47.5,
+     "rms": 7081.4
+    },
+    "76": {
+     "db": -38.15,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 50.6,
+     "rms": 6784.5
+    },
+    "88": {
+     "db": -35.48,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 66.1,
+     "rms": 6226.3
+    },
+    "100": {
+     "db": -31.95,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 65.8,
+     "rms": 5315.3
+    }
+   },
+   "shark": {
+    "40": {
+     "db": -78.37,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 9.1,
+     "rms": 3579.5
+    },
+    "52": {
+     "db": -75.25,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 19.4,
+     "rms": 3576.5
+    },
+    "64": {
+     "db": -70.64,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 19.3,
+     "rms": 3554.3
+    },
+    "76": {
+     "db": -64.06,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 23.2,
+     "rms": 3503.2
+    },
+    "88": {
+     "db": -55.29,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 51.2,
+     "rms": 3389.0
+    },
+    "100": {
+     "db": -48.61,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 52.3,
+     "rms": 3111.6
+    }
+   },
+   "tri": {
+    "40": {
+     "db": -81.12,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 6.3,
+     "rms": 4250.0
+    },
+    "52": {
+     "db": -79.43,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 15.4,
+     "rms": 4247.7
+    },
+    "64": {
+     "db": -73.07,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 16.8,
+     "rms": 4222.5
+    },
+    "76": {
+     "db": -65.37,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 21.8,
+     "rms": 4147.1
+    },
+    "88": {
+     "db": -57.96,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 48.4,
+     "rms": 3965.6
+    },
+    "100": {
+     "db": -46.55,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 54.1,
+     "rms": 3607.3
+    }
+   }
+  },
+  "ship": {
+   "saw": {
+    "40": {
+     "db": -61.34,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 27.2,
+     "rms": 3566.7
+    },
+    "52": {
+     "db": -57.45,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 34.4,
+     "rms": 3540.2
+    },
+    "64": {
+     "db": -54.21,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 35.3,
+     "rms": 3476.2
+    },
+    "76": {
+     "db": -52.06,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 36.2,
+     "rms": 3350.6
+    },
+    "88": {
+     "db": -50.56,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 51.5,
+     "rms": 3124.2
+    },
+    "100": {
+     "db": -52.06,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 46.7,
+     "rms": 2774.2
+    }
+   },
+   "square": {
+    "40": {
+     "db": -56.7,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 31.1,
+     "rms": 7300.8
+    },
+    "52": {
+     "db": -53.57,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 39.5,
+     "rms": 7228.4
+    },
+    "64": {
+     "db": -49.97,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 40.0,
+     "rms": 7082.5
+    },
+    "76": {
+     "db": -46.64,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 40.6,
+     "rms": 6781.0
+    },
+    "88": {
+     "db": -43.13,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 60.0,
+     "rms": 6162.6
+    },
+    "100": {
+     "db": -40.24,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 58.9,
+     "rms": 5069.2
+    }
+   },
+   "pulse25": {
+    "40": {
+     "db": -57.79,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 31.2,
+     "rms": 7301.3
+    },
+    "52": {
+     "db": -53.9,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 37.8,
+     "rms": 7229.5
+    },
+    "64": {
+     "db": -50.55,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 38.3,
+     "rms": 7082.9
+    },
+    "76": {
+     "db": -47.41,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 41.3,
+     "rms": 6788.3
+    },
+    "88": {
+     "db": -44.59,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 57.0,
+     "rms": 6232.5
+    },
+    "100": {
+     "db": -40.12,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 57.6,
+     "rms": 5329.0
+    }
+   },
+   "shark": {
+    "40": {
+     "db": -78.96,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 8.5,
+     "rms": 3579.7
+    },
+    "52": {
+     "db": -78.05,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 16.6,
+     "rms": 3576.4
+    },
+    "64": {
+     "db": -75.67,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 14.2,
+     "rms": 3553.7
+    },
+    "76": {
+     "db": -71.83,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 15.4,
+     "rms": 3504.5
+    },
+    "88": {
+     "db": -65.82,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 40.6,
+     "rms": 3393.0
+    },
+    "100": {
+     "db": -59.52,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 41.3,
+     "rms": 3122.1
+    }
+   },
+   "tri": {
+    "40": {
+     "db": -81.4,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 6.1,
+     "rms": 4249.9
+    },
+    "52": {
+     "db": -81.58,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 13.3,
+     "rms": 4247.6
+    },
+    "64": {
+     "db": -77.67,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 12.2,
+     "rms": 4222.9
+    },
+    "76": {
+     "db": -71.88,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 15.3,
+     "rms": 4148.6
+    },
+    "88": {
+     "db": -60.69,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 45.7,
+     "rms": 3971.0
+    },
+    "100": {
+     "db": -51.38,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 49.3,
+     "rms": 3619.3
+    }
+   }
+  },
+  "direct": {
+   "saw": {
+    "40": {
+     "db": -61.34,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 27.2,
+     "rms": 4184.6
+    },
+    "52": {
+     "db": -51.68,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 40.2,
+     "rms": 4144.5
+    },
+    "64": {
+     "db": -48.57,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 40.9,
+     "rms": 4049.2
+    },
+    "76": {
+     "db": -45.68,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 42.5,
+     "rms": 3869.6
+    },
+    "88": {
+     "db": -42.67,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 59.7,
+     "rms": 3590.0
+    },
+    "100": {
+     "db": -39.22,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 59.8,
+     "rms": 3139.6
+    }
+   },
+   "square": {
+    "40": {
+     "db": -63.22,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 24.6,
+     "rms": 7301.2
+    },
+    "52": {
+     "db": -53.41,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 39.7,
+     "rms": 7229.1
+    },
+    "64": {
+     "db": -49.83,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 40.1,
+     "rms": 7084.1
+    },
+    "76": {
+     "db": -46.51,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 40.7,
+     "rms": 6784.5
+    },
+    "88": {
+     "db": -42.89,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 60.2,
+     "rms": 6169.9
+    },
+    "100": {
+     "db": -39.93,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 59.2,
+     "rms": 5085.5
+    }
+   },
+   "pulse25": {
+    "40": {
+     "db": -63.76,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 25.2,
+     "rms": 7301.8
+    },
+    "52": {
+     "db": -53.75,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 38.0,
+     "rms": 7230.3
+    },
+    "64": {
+     "db": -50.41,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 38.5,
+     "rms": 7084.6
+    },
+    "76": {
+     "db": -47.24,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 41.5,
+     "rms": 6791.4
+    },
+    "88": {
+     "db": -44.38,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 57.2,
+     "rms": 6239.7
+    },
+    "100": {
+     "db": -41.19,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 56.5,
+     "rms": 5343.7
+    }
+   },
+   "shark": {
+    "40": {
+     "db": -80.64,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 6.9,
+     "rms": 3579.4
+    },
+    "52": {
+     "db": -78.39,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 16.3,
+     "rms": 3576.5
+    },
+    "64": {
+     "db": -76.54,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 13.4,
+     "rms": 3554.3
+    },
+    "76": {
+     "db": -73.87,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 13.4,
+     "rms": 3504.4
+    },
+    "88": {
+     "db": -67.42,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 39.0,
+     "rms": 3395.7
+    },
+    "100": {
+     "db": -61.18,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 39.7,
+     "rms": 3132.6
+    }
+   },
+   "tri": {
+    "40": {
+     "db": null,
+     "refused": "outside validated domain: snr = 5.884 dB above the record's own measured leakage floor, below the validated minimum 6 dB above the record's own measured leakage floor",
+     "reading_db": -81.57,
+     "headroom_db": 5.9,
+     "rms": 4250.0
+    },
+    "52": {
+     "db": -81.98,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 12.9,
+     "rms": 4248.1
+    },
+    "64": {
+     "db": -79.3,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 10.6,
+     "rms": 4223.5
+    },
+    "76": {
+     "db": -74.97,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 12.2,
+     "rms": 4148.5
+    },
+    "88": {
+     "db": -65.6,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 40.8,
+     "rms": 3970.2
+    },
+    "100": {
+     "db": -58.84,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 41.8,
+     "rms": 3619.5
+    }
+   }
+  }
+ },
+ "driven": {
+  "single": {
+   "saw": {
+    "40": {
+     "db": -45.89,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 42.4,
+     "rms": 13605.2
+    },
+    "52": {
+     "db": -40.99,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 51.6,
+     "rms": 12696.5
+    },
+    "64": {
+     "db": -37.35,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 52.1,
+     "rms": 11403.1
+    },
+    "76": {
+     "db": -33.54,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 54.5,
+     "rms": 9656.8
+    },
+    "88": {
+     "db": -28.87,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 77.6,
+     "rms": 7588.7
+    },
+    "100": {
+     "db": -20.02,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 81.2,
+     "rms": 3075.5
+    }
+   },
+   "square": {
+    "40": {
+     "db": -46.86,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 40.7,
+     "rms": 24053.9
+    },
+    "52": {
+     "db": -42.32,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 51.3,
+     "rms": 21359.5
+    },
+    "64": {
+     "db": -37.38,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 52.6,
+     "rms": 16824.8
+    },
+    "76": {
+     "db": -31.6,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 55.6,
+     "rms": 12167.4
+    },
+    "88": {
+     "db": -26.02,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 80.6,
+     "rms": 7405.0
+    },
+    "100": {
+     "db": -19.7,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 81.5,
+     "rms": 3099.5
+    }
+   },
+   "pulse25": {
+    "40": {
+     "db": -47.53,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 41.2,
+     "rms": 23974.6
+    },
+    "52": {
+     "db": -43.71,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 48.7,
+     "rms": 22089.6
+    },
+    "64": {
+     "db": -38.84,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 50.3,
+     "rms": 17997.4
+    },
+    "76": {
+     "db": -33.65,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 54.6,
+     "rms": 13620.7
+    },
+    "88": {
+     "db": -28.84,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 76.2,
+     "rms": 9604.6
+    },
+    "100": {
+     "db": -24.47,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 76.4,
+     "rms": 7333.7
+    }
+   },
+   "shark": {
+    "40": {
+     "db": -75.27,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 12.2,
+     "rms": 12073.8
+    },
+    "52": {
+     "db": -75.41,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 19.1,
+     "rms": 11694.9
+    },
+    "64": {
+     "db": -67.67,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 22.2,
+     "rms": 11156.0
+    },
+    "76": {
+     "db": -74.91,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 12.3,
+     "rms": 11053.0
+    },
+    "88": {
+     "db": -68.35,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 38.3,
+     "rms": 7366.1
+    },
+    "100": {
+     "db": -46.61,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 54.6,
+     "rms": 3067.9
+    }
+   },
+   "tri": {
+    "40": {
+     "db": null,
+     "refused": "outside validated domain: snr = 5.279 dB above the record's own measured leakage floor, below the validated minimum 6 dB above the record's own measured leakage floor",
+     "reading_db": -82.21,
+     "headroom_db": 5.3,
+     "rms": 14195.6
+    },
+    "52": {
+     "db": -75.9,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 18.7,
+     "rms": 13495.2
+    },
+    "64": {
+     "db": -71.28,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 18.6,
+     "rms": 12705.5
+    },
+    "76": {
+     "db": -70.46,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 16.8,
+     "rms": 12047.8
+    },
+    "88": {
+     "db": -70.9,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 35.7,
+     "rms": 7377.4
+    },
+    "100": {
+     "db": -42.8,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 58.4,
+     "rms": 3074.1
+    }
+   }
+  },
+  "osc2x": {
+   "saw": {
+    "40": {
+     "db": -44.42,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 44.0,
+     "rms": 11942.6
+    },
+    "52": {
+     "db": -40.72,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 51.5,
+     "rms": 11349.1
+    },
+    "64": {
+     "db": -37.42,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 52.0,
+     "rms": 10474.2
+    },
+    "76": {
+     "db": -33.86,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 54.2,
+     "rms": 9319.3
+    },
+    "88": {
+     "db": -29.54,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 76.9,
+     "rms": 7600.4
+    },
+    "100": {
+     "db": -20.82,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 80.4,
+     "rms": 3064.8
+    }
+   },
+   "square": {
+    "40": {
+     "db": -46.86,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 40.7,
+     "rms": 24053.9
+    },
+    "52": {
+     "db": -42.32,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 51.3,
+     "rms": 21359.5
+    },
+    "64": {
+     "db": -37.38,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 52.6,
+     "rms": 16824.8
+    },
+    "76": {
+     "db": -31.6,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 55.6,
+     "rms": 12167.4
+    },
+    "88": {
+     "db": -26.02,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 80.6,
+     "rms": 7405.0
+    },
+    "100": {
+     "db": -19.7,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 81.5,
+     "rms": 3099.5
+    }
+   },
+   "pulse25": {
+    "40": {
+     "db": -47.53,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 41.2,
+     "rms": 23974.6
+    },
+    "52": {
+     "db": -43.71,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 48.7,
+     "rms": 22089.6
+    },
+    "64": {
+     "db": -38.84,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 50.3,
+     "rms": 17997.4
+    },
+    "76": {
+     "db": -33.65,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 54.6,
+     "rms": 13620.7
+    },
+    "88": {
+     "db": -28.84,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 76.2,
+     "rms": 9604.6
+    },
+    "100": {
+     "db": -24.47,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 76.4,
+     "rms": 7333.7
+    }
+   },
+   "shark": {
+    "40": {
+     "db": -75.27,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 12.2,
+     "rms": 12073.8
+    },
+    "52": {
+     "db": -75.41,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 19.1,
+     "rms": 11694.9
+    },
+    "64": {
+     "db": -67.67,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 22.2,
+     "rms": 11156.0
+    },
+    "76": {
+     "db": -74.91,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 12.3,
+     "rms": 11053.0
+    },
+    "88": {
+     "db": -68.35,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 38.3,
+     "rms": 7366.1
+    },
+    "100": {
+     "db": -46.61,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 54.6,
+     "rms": 3067.9
+    }
+   },
+   "tri": {
+    "40": {
+     "db": null,
+     "refused": "outside validated domain: snr = 5.279 dB above the record's own measured leakage floor, below the validated minimum 6 dB above the record's own measured leakage floor",
+     "reading_db": -82.21,
+     "headroom_db": 5.3,
+     "rms": 14195.6
+    },
+    "52": {
+     "db": -75.9,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 18.7,
+     "rms": 13495.2
+    },
+    "64": {
+     "db": -71.28,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 18.6,
+     "rms": 12705.5
+    },
+    "76": {
+     "db": -70.46,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 16.8,
+     "rms": 12047.8
+    },
+    "88": {
+     "db": -70.9,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 35.7,
+     "rms": 7377.4
+    },
+    "100": {
+     "db": -42.8,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 58.4,
+     "rms": 3074.1
+    }
+   }
+  },
+  "ship": {
+   "saw": {
+    "40": {
+     "db": -70.35,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 18.0,
+     "rms": 11943.7
+    },
+    "52": {
+     "db": -51.84,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 40.4,
+     "rms": 11349.4
+    },
+    "64": {
+     "db": -48.15,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 41.3,
+     "rms": 10476.8
+    },
+    "76": {
+     "db": -44.38,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 43.7,
+     "rms": 9318.4
+    },
+    "88": {
+     "db": -40.34,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 66.1,
+     "rms": 7601.3
+    },
+    "100": {
+     "db": -29.42,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 71.8,
+     "rms": 3061.4
+    }
+   },
+   "square": {
+    "40": {
+     "db": -56.59,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 31.0,
+     "rms": 24052.9
+    },
+    "52": {
+     "db": -51.05,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 42.6,
+     "rms": 21368.0
+    },
+    "64": {
+     "db": -45.26,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 44.7,
+     "rms": 16830.2
+    },
+    "76": {
+     "db": -40.24,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 47.0,
+     "rms": 12167.0
+    },
+    "88": {
+     "db": -33.88,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 72.8,
+     "rms": 7404.0
+    },
+    "100": {
+     "db": -27.13,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 74.1,
+     "rms": 3095.8
+    }
+   },
+   "pulse25": {
+    "40": {
+     "db": -57.84,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 30.9,
+     "rms": 23975.4
+    },
+    "52": {
+     "db": -52.42,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 40.0,
+     "rms": 22087.3
+    },
+    "64": {
+     "db": -47.22,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 41.9,
+     "rms": 18005.3
+    },
+    "76": {
+     "db": -42.84,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 45.4,
+     "rms": 13621.2
+    },
+    "88": {
+     "db": -40.32,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 64.8,
+     "rms": 9564.1
+    },
+    "100": {
+     "db": -32.57,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 68.3,
+     "rms": 7226.5
+    }
+   },
+   "shark": {
+    "40": {
+     "db": -76.98,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 10.5,
+     "rms": 12074.6
+    },
+    "52": {
+     "db": -79.49,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 15.1,
+     "rms": 11690.5
+    },
+    "64": {
+     "db": -75.74,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 14.1,
+     "rms": 11152.3
+    },
+    "76": {
+     "db": -76.69,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 10.6,
+     "rms": 11061.3
+    },
+    "88": {
+     "db": -69.1,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 37.5,
+     "rms": 7367.9
+    },
+    "100": {
+     "db": -56.63,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 44.6,
+     "rms": 3071.5
+    }
+   },
+   "tri": {
+    "40": {
+     "db": null,
+     "refused": "outside validated domain: snr = 2.571 dB above the record's own measured leakage floor, below the validated minimum 6 dB above the record's own measured leakage floor",
+     "reading_db": -84.92,
+     "headroom_db": 2.6,
+     "rms": 14195.7
+    },
+    "52": {
+     "db": -82.38,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 12.2,
+     "rms": 13491.6
+    },
+    "64": {
+     "db": -78.42,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 11.5,
+     "rms": 12704.3
+    },
+    "76": {
+     "db": -70.01,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 17.2,
+     "rms": 12050.7
+    },
+    "88": {
+     "db": -71.68,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 35.0,
+     "rms": 7379.1
+    },
+    "100": {
+     "db": -61.62,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 39.6,
+     "rms": 3077.9
+    }
+   }
+  },
+  "direct": {
+   "saw": {
+    "40": {
+     "db": -72.24,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 16.1,
+     "rms": 13607.7
+    },
+    "52": {
+     "db": -47.09,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 45.5,
+     "rms": 12700.1
+    },
+    "64": {
+     "db": -43.4,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 46.0,
+     "rms": 11411.7
+    },
+    "76": {
+     "db": -39.37,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 48.7,
+     "rms": 9666.6
+    },
+    "88": {
+     "db": -35.29,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 71.2,
+     "rms": 7597.9
+    },
+    "100": {
+     "db": -25.35,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 75.9,
+     "rms": 3072.4
+    }
+   },
+   "square": {
+    "40": {
+     "db": -73.13,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 14.5,
+     "rms": 24053.5
+    },
+    "52": {
+     "db": -48.39,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 45.3,
+     "rms": 21363.4
+    },
+    "64": {
+     "db": -43.04,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 46.9,
+     "rms": 16827.3
+    },
+    "76": {
+     "db": -38.35,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 48.9,
+     "rms": 12166.9
+    },
+    "88": {
+     "db": -30.63,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 76.0,
+     "rms": 7405.1
+    },
+    "100": {
+     "db": -22.85,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 78.4,
+     "rms": 3100.4
+    }
+   },
+   "pulse25": {
+    "40": {
+     "db": -77.4,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 11.3,
+     "rms": 23975.1
+    },
+    "52": {
+     "db": -49.73,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 42.7,
+     "rms": 22090.1
+    },
+    "64": {
+     "db": -45.34,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 43.8,
+     "rms": 18008.0
+    },
+    "76": {
+     "db": -40.3,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 48.0,
+     "rms": 13642.7
+    },
+    "88": {
+     "db": -34.08,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 71.0,
+     "rms": 9685.5
+    },
+    "100": {
+     "db": -30.78,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 70.1,
+     "rms": 7555.9
+    }
+   },
+   "shark": {
+    "40": {
+     "db": null,
+     "refused": "outside validated domain: snr = 1.894 dB above the record's own measured leakage floor, below the validated minimum 6 dB above the record's own measured leakage floor",
+     "reading_db": -85.61,
+     "headroom_db": 1.9,
+     "rms": 12073.4
+    },
+    "52": {
+     "db": -81.38,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 13.2,
+     "rms": 11692.6
+    },
+    "64": {
+     "db": -75.98,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 13.9,
+     "rms": 11155.2
+    },
+    "76": {
+     "db": -76.8,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 10.4,
+     "rms": 11060.8
+    },
+    "88": {
+     "db": -69.05,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 37.6,
+     "rms": 7367.7
+    },
+    "100": {
+     "db": -60.43,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 40.8,
+     "rms": 3071.8
+    }
+   },
+   "tri": {
+    "40": {
+     "db": null,
+     "refused": "outside validated domain: snr = 1.545 dB above the record's own measured leakage floor, below the validated minimum 6 dB above the record's own measured leakage floor",
+     "reading_db": -85.94,
+     "headroom_db": 1.5,
+     "rms": 14195.7
+    },
+    "52": {
+     "db": -82.42,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 12.2,
+     "rms": 13493.9
+    },
+    "64": {
+     "db": -78.42,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 11.5,
+     "rms": 12707.8
+    },
+    "76": {
+     "db": -70.0,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 17.2,
+     "rms": 12050.4
+    },
+    "88": {
+     "db": -71.67,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 35.0,
+     "rms": 7378.9
+    },
+    "100": {
+     "db": -60.77,
+     "refused": null,
+     "reading_db": null,
+     "headroom_db": 40.5,
+     "rms": 3078.1
+    }
+   }
+  }
+ },
+ "whistle": {
+  "single": {
+   "200": {
+    "hz": 199.82,
+    "cents": -1.53,
+    "rms": 1523.5
+   },
+   "400": {
+    "hz": 400.61,
+    "cents": 2.63,
+    "rms": 1511.4
+   },
+   "800": {
+    "hz": 802.75,
+    "cents": 5.95,
+    "rms": 1490.2
+   },
+   "1600": {
+    "hz": 1606.92,
+    "cents": 7.47,
+    "rms": 1455.0
+   },
+   "3000": {
+    "hz": 3012.97,
+    "cents": 7.47,
+    "rms": 1409.8
+   },
+   "6000": {
+    "hz": 6000.0,
+    "cents": 0.0,
+    "rms": 1345.9
+   },
+   "10000": {
+    "hz": 9910.26,
+    "cents": -15.61,
+    "rms": 1329.1
+   }
+  },
+  "osc2x": {
+   "200": {
+    "hz": 199.82,
+    "cents": -1.53,
+    "rms": 1523.7
+   },
+   "400": {
+    "hz": 400.61,
+    "cents": 2.63,
+    "rms": 1511.0
+   },
+   "800": {
+    "hz": 802.75,
+    "cents": 5.95,
+    "rms": 1490.2
+   },
+   "1600": {
+    "hz": 1606.92,
+    "cents": 7.47,
+    "rms": 1455.0
+   },
+   "3000": {
+    "hz": 3012.97,
+    "cents": 7.47,
+    "rms": 1409.8
+   },
+   "6000": {
+    "hz": 6000.0,
+    "cents": 0.0,
+    "rms": 1345.8
+   },
+   "10000": {
+    "hz": 9910.26,
+    "cents": -15.61,
+    "rms": 1329.1
+   }
+  },
+  "ship": {
+   "200": {
+    "hz": 199.82,
+    "cents": -1.53,
+    "rms": 1524.1
+   },
+   "400": {
+    "hz": 400.61,
+    "cents": 2.63,
+    "rms": 1511.4
+   },
+   "800": {
+    "hz": 802.75,
+    "cents": 5.95,
+    "rms": 1490.1
+   },
+   "1600": {
+    "hz": 1606.92,
+    "cents": 7.47,
+    "rms": 1454.9
+   },
+   "3000": {
+    "hz": 3012.98,
+    "cents": 7.47,
+    "rms": 1409.7
+   },
+   "6000": {
+    "hz": 6000.0,
+    "cents": 0.0,
+    "rms": 1345.9
+   },
+   "10000": {
+    "hz": 9910.25,
+    "cents": -15.61,
+    "rms": 1329.1
+   }
+  },
+  "direct": {
+   "200": {
+    "hz": 199.82,
+    "cents": -1.53,
+    "rms": 1523.7
+   },
+   "400": {
+    "hz": 400.61,
+    "cents": 2.63,
+    "rms": 1510.9
+   },
+   "800": {
+    "hz": 802.75,
+    "cents": 5.95,
+    "rms": 1489.9
+   },
+   "1600": {
+    "hz": 1606.92,
+    "cents": 7.47,
+    "rms": 1455.0
+   },
+   "3000": {
+    "hz": 3012.97,
+    "cents": 7.47,
+    "rms": 1409.8
+   },
+   "6000": {
+    "hz": 6000.0,
+    "cents": 0.0,
+    "rms": 1346.0
+   },
+   "10000": {
+    "hz": 9910.26,
+    "cents": -15.61,
+    "rms": 1329.1
+   }
+  }
+ },
+ "control": {
+  "naive_saw": {
+   "40": {
+    "db": -34.19,
+    "refused": null,
+    "reading_db": null,
+    "headroom_db": 54.3,
+    "rms": 4184.9
+   },
+   "52": {
+    "db": -30.26,
+    "refused": null,
+    "reading_db": null,
+    "headroom_db": 61.6,
+    "rms": 4145.1
+   },
+   "64": {
+    "db": -27.18,
+    "refused": null,
+    "reading_db": null,
+    "headroom_db": 62.3,
+    "rms": 4049.5
+   },
+   "76": {
+    "db": -24.16,
+    "refused": null,
+    "reading_db": null,
+    "headroom_db": 64.0,
+    "rms": 3869.3
+   },
+   "88": {
+    "db": -20.94,
+    "refused": null,
+    "reading_db": null,
+    "headroom_db": 81.8,
+    "rms": 3589.2
+   },
+   "100": {
+    "db": -17.13,
+    "refused": null,
+    "reading_db": null,
+    "headroom_db": 82.2,
+    "rms": 3138.9
+   }
+  },
+  "mean_worse_db": 13.7,
+  "caught": true
+ },
+ "provenance": {
+  "commit": "f8eb379d0def35bb388dfa5a0386889146076d4f",
+  "dirty": false,
+  "numpy": "2.6.0",
+  "python": "3.12.11"
+ }
+}

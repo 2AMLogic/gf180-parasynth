@@ -1,0 +1,207 @@
+{
+ "image": "openroad/orfs:26Q3-296-gda37dce1c@sha256:ebc8142da6d65d1a1e9a528aa2cedcde356243465dd859af8d3ade51075f8cb2",
+ "common": "pnr/orfs/run-orfs.sh synth_top VOICE_ONLY=1 'DIE_AREA=0 0 1314.88 1317.12' 'CORE_AREA=10.64 11.76 1304.24 1305.36' <flags> synth",
+ "core_um2": 1673401,
+ "host": "Apple Silicon Mac, linux/amd64 emulation",
+ "rtl_sha256": {
+  "synth_top_voice.v": "b2c6402bfbdb373b4cf0920501725a1a0c8e1c5c4c17386f353907838db595cf",
+  "spi_ctl.v": "8892b72cde65c2ac52cd577fdefb0cf9d9e50c3b2fef5676745a07750eafe815",
+  "voice_dp.v": "c1d21f5b8e0c616960e5626bdb76a0ce3fa2379de3670f89408b6e94c17acc59",
+  "voice_dp_direct.v": "9a00d65475a48664aed6ccd249dc06446293f15ba5c9d6f9d6f1f5493aad28e4",
+  "decim_out_2x.v": "07e70d212cd67ff4ec0e5324b97fc5b9a50b3a633974604f69dc6d761126309a",
+  "recip_div.v": "bf081a1b780d047d8ebc7a66a22db55d997de57507b3907a117f13fec2fc4388",
+  "ladder_dp_n.v": "2276e89d112bd24d6384f3deed427bcabb9525d3df68ded8c61d2c681a3a8373",
+  "i2s_tx.v": "2cdb2112a11e1cff855ae1d2dc99e06032b3ef4efab8fdff29ca061802326202",
+  "voice_shared/osc_2x_saw_bank.v": "e2018f8b1bbfa19d1b42b06f37eec1520fd6a69809b6f2a875d3421a0692d270",
+  "voice_shared/rate_conv_2x.v": "8339ae4d3e5b97a8c56c9d992cf99e3854ca4e7b00805c7811934ac1be4e8799",
+  "osc_2x_saw_bank.v": "05869337f593b23e61d1e9cca3b1f3061de7aeb038fc100de54a831b6cf5d0fa",
+  "osc_2x_saw_path.v": "9e61079d40fa7539b12c6af2a3937c04e86bde0e761b323e6522aca779b88461",
+  "polyblep_saw_pair.v": "cac599b32b23227827dbf3f3b7225a4d1fa8843e1d90d6877ad5916be6d3c886",
+  "osc_substep_pair.v": "6dc5cfb922cbce10e155b67b755d72b8684954a80475592bb66ae8deae20ef0d",
+  "decimate_2x_tm_sym.v": "0575e80ef33cd156d269a6ff09e4395e2046c8b2b527ef4cedf7c20bdee175f4",
+  "rate_conv_2x.v": "0e28468820bddbf9924d9216256e3c6548da53c3d3a7f85d13cf72ae2d6d2bd3"
+ },
+ "arms": {
+  "single": {
+   "flags": "",
+   "cells": 37187,
+   "area_um2": 1132960.0,
+   "percent_of_core": 67.7
+  },
+  "osc-only-2x": {
+   "flags": "VERILOG_DEFINES=-DVOICE_OSC_2X",
+   "cells": 66828,
+   "area_um2": 2118660.0,
+   "percent_of_core": 126.6
+  },
+  "filter-only-2x": {
+   "flags": "VERILOG_DEFINES=-DVOICE_FILTER_2X",
+   "cells": 61802,
+   "area_um2": 2333700.0,
+   "percent_of_core": 139.5
+  },
+  "shipping-2x": {
+   "flags": "VERILOG_DEFINES='-DVOICE_OSC_2X -DVOICE_FILTER_2X'",
+   "cells": 91460,
+   "area_um2": 3322910.0,
+   "percent_of_core": 198.6
+  },
+  "shared-2x": {
+   "flags": "VOICE_IMPL=shared VERILOG_DEFINES='-DVOICE_OSC_2X -DVOICE_FILTER_2X'",
+   "cells": 51384,
+   "area_um2": 1650460.0,
+   "percent_of_core": 98.6
+  },
+  "shared-2x-clockgate": {
+   "flags": "VOICE_IMPL=shared VERILOG_DEFINES='-DVOICE_OSC_2X -DVOICE_FILTER_2X' SYNTH_SCRIPT=<repo>/pnr/orfs/gf180_7t/synth_clockgate.tcl",
+   "cells": 46889,
+   "area_um2": 1518610.0,
+   "percent_of_core": 90.7
+  },
+  "shared-2x-small-cells": {
+   "flags": "VOICE_IMPL=shared VERILOG_DEFINES='-DVOICE_OSC_2X -DVOICE_FILTER_2X' DONT_USE_CELLS=",
+   "cells": 54401,
+   "area_um2": 1280830.0,
+   "percent_of_core": 76.5
+  },
+  "shared-2x-clockgate-small-cells": {
+   "flags": "VOICE_IMPL=shared VERILOG_DEFINES='-DVOICE_OSC_2X -DVOICE_FILTER_2X' SYNTH_SCRIPT=<repo>/pnr/orfs/gf180_7t/synth_clockgate.tcl DONT_USE_CELLS=",
+   "cells": 50301,
+   "area_um2": 1192270.0,
+   "percent_of_core": 71.2,
+   "2_1_floorplan": {
+    "floorplan__timing__setup__ws": 34.5623,
+    "floorplan__timing__hold__ws": 0.543594,
+    "floorplan__design__instance__count__stdcell": 50393,
+    "floorplan__design__instance__area__stdcell": 1193070.0,
+    "floorplan__design__instance__utilization": 0.712963
+   },
+   "3_5_place_dp": {
+    "detailedplace__design__instance__displacement__max": 127.409,
+    "detailedplace__design__violations": 0,
+    "detailedplace__timing__setup__ws": 27.7627,
+    "detailedplace__timing__hold__ws": 0.53096,
+    "detailedplace__design__instance__count__stdcell": 51385,
+    "detailedplace__design__instance__area__stdcell": 1207320.0,
+    "detailedplace__design__instance__utilization": 0.721478
+   }
+  },
+  "direct-2x": {
+   "flags": "VOICE_IMPL=direct",
+   "cells": 36019,
+   "area_um2": 1122610.0,
+   "percent_of_core": 67.1,
+   "2_1_floorplan": {
+    "floorplan__timing__setup__ws": 50.3378,
+    "floorplan__timing__hold__ws": 0.566768,
+    "floorplan__design__instance__count__stdcell": 36019,
+    "floorplan__design__instance__area__stdcell": 1122610.0,
+    "floorplan__design__instance__utilization": 0.670858
+   },
+   "3_5_place_dp": {
+    "detailedplace__design__instance__displacement__max": 39.7315,
+    "detailedplace__design__violations": 0,
+    "detailedplace__timing__setup__ws": 45.4695,
+    "detailedplace__timing__hold__ws": 0.558151,
+    "detailedplace__design__instance__count__stdcell": 37147,
+    "detailedplace__design__instance__area__stdcell": 1110850.0,
+    "detailedplace__design__instance__utilization": 0.663829
+   },
+   "4_1_cts": {
+    "cts__design__instance__displacement__max": 0,
+    "cts__design__violations": 0,
+    "cts__timing__setup__ws": 45.4076,
+    "cts__timing__hold__ws": 0.579338,
+    "cts__design__instance__count__stdcell": 37553,
+    "cts__design__instance__area__stdcell": 1151210.0,
+    "cts__design__instance__utilization": 0.687946
+   },
+   "5_1_grt": {
+    "globalroute__global_route__wirelength": 2820862,
+    "globalroute__design__instance__displacement__max": 0,
+    "globalroute__design__violations": 0,
+    "globalroute__antenna_diodes_count": 0,
+    "globalroute__antenna__violating__nets": 0,
+    "globalroute__antenna__violating__pins": 0,
+    "globalroute__timing__setup__ws": 43.8339,
+    "globalroute__timing__hold__ws": 0.587,
+    "globalroute__design__instance__count__stdcell": 37553,
+    "globalroute__design__instance__area__stdcell": 1151210.0,
+    "globalroute__design__instance__utilization": 0.687946
+   },
+   "5_2_route": {
+    "detailedroute__route__drc_errors": 0,
+    "detailedroute__route__wirelength": 1996332,
+    "detailedroute__antenna_diodes_count": 0,
+    "detailedroute__antenna__violating__nets": 0,
+    "detailedroute__antenna__violating__pins": 0
+   }
+  },
+  "direct-2x-clockgate": {
+   "flags": "VOICE_IMPL=direct SYNTH_SCRIPT=<repo>/pnr/orfs/gf180_7t/synth_clockgate.tcl",
+   "cells": 34414,
+   "area_um2": 1074020.0,
+   "percent_of_core": 64.2
+  },
+  "direct-2x-clockgate-small-cells": {
+   "flags": "VOICE_IMPL=direct SYNTH_SCRIPT=<repo>/pnr/orfs/gf180_7t/synth_clockgate.tcl DONT_USE_CELLS=",
+   "cells": 36969,
+   "area_um2": 829131,
+   "percent_of_core": 49.5
+  },
+  "single-clockgate": {
+   "flags": "SYNTH_SCRIPT=<repo>/pnr/orfs/gf180_7t/synth_clockgate.tcl",
+   "cells": 35957,
+   "area_um2": 1097240.0,
+   "percent_of_core": 65.6
+  },
+  "single-small-cells": {
+   "flags": "DONT_USE_CELLS=",
+   "cells": 39356,
+   "area_um2": 852831,
+   "percent_of_core": 51.0
+  },
+  "single-clockgate-small-cells": {
+   "flags": "SYNTH_SCRIPT=<repo>/pnr/orfs/gf180_7t/synth_clockgate.tcl DONT_USE_CELLS=",
+   "cells": 38547,
+   "area_um2": 838507,
+   "percent_of_core": 50.1
+  },
+  "single-booth": {
+   "flags": "Booth multipliers",
+   "cells": 36998,
+   "area_um2": 1121780.0,
+   "percent_of_core": 67.0
+  },
+  "shared-2x-booth": {
+   "flags": "Booth multipliers",
+   "cells": 51348,
+   "area_um2": 1634200.0,
+   "percent_of_core": 97.7
+  },
+  "hier-single": {
+   "flags": "SYNTH_HIERARCHICAL=1",
+   "cells": 38180,
+   "area_um2": 1160410.0,
+   "percent_of_core": 69.3
+  },
+  "hier-shipping-2x": {
+   "flags": "SYNTH_HIERARCHICAL=1 VERILOG_DEFINES='-DVOICE_OSC_2X -DVOICE_FILTER_2X'",
+   "cells": 105834,
+   "area_um2": 3680850.0,
+   "percent_of_core": 220.0
+  },
+  "hier-shared-2x": {
+   "flags": "SYNTH_HIERARCHICAL=1 VOICE_IMPL=shared VERILOG_DEFINES='-DVOICE_OSC_2X -DVOICE_FILTER_2X'",
+   "cells": 52983,
+   "area_um2": 1691450.0,
+   "percent_of_core": 101.1
+  },
+  "hier-direct-2x": {
+   "flags": "SYNTH_HIERARCHICAL=1 VOICE_IMPL=direct",
+   "cells": 37878,
+   "area_um2": 1167310.0,
+   "percent_of_core": 69.8
+  }
+ }
+}
