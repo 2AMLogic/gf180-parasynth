@@ -37,8 +37,19 @@ jobs:
         with: {python-version: '3.12'}
       - run: python -m pip install numpy scipy pytest
       - run: sudo apt-get update && sudo apt-get install -y iverilog tcl
+      - name: Regenerate the live R2-configuration proof and its red control
+        run: |
+          iverilog -V
+          python fpga/verify_uart_bridge.py --pulse2x --start-red
+          python fpga/verify_uart_bridge.py --pulse2x --scenario phrase
       - name: Shark-tooth frame deadlines at the production launch
         run: python -m pytest tools/test_voice_shark_deadline.py -q -s
+      - name: Check the shark modulation values on both filter builds
+        run: |
+          python rtl-sketch/verify_voice.py --set quick --only sharkmod,sharkmod_tri,sharkmod_busy --filter2x --outdir build/voice-shark-r1
+          python rtl-sketch/verify_voice.py --set quick --only sharkmod,sharkmod_tri,sharkmod_busy --filter2x --pulse2x --outdir build/voice-shark-r2
+          python tools/verify_voice_scoped.py --quick-key sharkmod --osc2x --filter2x --outdir build/voice-clean-sharkmod
+          python tools/verify_voice_scoped.py --quick-key sharkmod --osc2x --filter2x --inject SHARK_MOD_TAP --expect-fail --expect-first cut@1:200 --outdir build/voice-sharkmod-tap
       - run: python -m pytest fpga/test_build_arty.py fpga/test_publish_arty.py -q
       - name: SPI writes and decoded I2S, clean and mutated
         run: python fpga/verify_arty_controls.py
@@ -52,6 +63,8 @@ jobs:
         with:
           name: arty-digital-evidence
           path: |
+            build/uart-controls/**/verification.json
+            build/uart-controls/**/transcript.txt
             build/arty-controls/**/verification.*
             build/arty-controls/**/runner.txt
             build/arty-controls/controls.json

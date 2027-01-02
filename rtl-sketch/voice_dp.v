@@ -308,8 +308,8 @@ module voice_dp #(
     wire [7:0]  sa   = sidx[8] ? ~sidx[7:0] : sidx[7:0];
     wire [15:0] sq   = srom[sa];
     wire signed [15:0] sinev = sidx[9] ? -$signed(sq) : $signed(sq);
-    // the shark-tooth's NAIVE form is a mix and needs the multiplier, so it is
-    // built in S_SK0..2; `naive` carries every shape that is one expression.
+    // For the shark-tooth only, `naive` carries the CORRECTED mixer blend
+    // from S_SK0..2. The modulation tap below uses the raw phase instead.
     wire signed [15:0] naive = is_saw   ? sawv
                              : is_rev   ? ((revr > 17'sd32767) ? 16'sd32767 : revr[15:0])
                              : two_edge ? ((ph < dutyv) ? 16'sh7FFF : 16'sh8000)
@@ -319,7 +319,12 @@ module voice_dp #(
     // PolyBLEP windows (6.6.3, 6.6.4): win[1] selects the shifted phase, win[0] the side of the edge
     wire [23:0] P   = win[1] ? (ph + (24'd0 - dutyv)) : ph;
     wire [24:0] q   = 25'h1000000 - {1'b0, P};
-    wire        active = win[0] ? (q < {1'b0, inc}) : (P < inc);
+    // Above half a cycle per frame both sides can be active. For a shark
+    // the second writes BOTH c and b last (6.6.3, 6.6.5). Skip the four
+    // cycles S_W1..4 whose results it would overwrite, at each corner.
+    // Keep q at 25 bits: at P=0 it is a full cycle, never inside the window.
+    wire        second_active = q < {1'b0, inc};
+    wire        active = win[0] ? second_active : (P < inc && !(is_shark && second_active));
     wire [23:0] x   = win[0] ? q[23:0] : P;
     wire [38:0] xs  = {x, 15'b0} >> sh[kk];
     wire [15:0] p   = xs[15:0];                                   // 6.6.2
@@ -521,9 +526,8 @@ module voice_dp #(
     // naive3 holds the raw sawtooth -- the pre-advance phase, top bit inverted
     // -- and the raw blend is formed from it after the mixer has run, in two
     // multiplier slots the red noise leaves idle (loaded in S_RD1 and S_RD4,
-    // read in S_RD2 and S_RD5). It must cost NO state: with the single-pass
-    // ladder the worst legal frame already strobes at cycle 254, the last one
-    // i2s_tx accepts (tools/test_voice_shark_deadline.py).
+    // read in S_RD2 and S_RD5). The tap can change the next frame's pitch
+    // and open overlapping windows (tools/test_voice_shark_deadline.py).
     // The triangle below is triv's expression on that held phase.
     wire        shark3 = (wave[2] == 4'd5);
     wire [16:0] tq3 = {~naive3[15], naive3[14:0], naive3_l};

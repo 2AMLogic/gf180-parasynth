@@ -20,7 +20,7 @@
     "fpga/boards/arty-a7-100.xdc": "b594cc1545a73cdfd7753f578f03de51758ee962fff723273bece33ec3e48715",
     "fpga/rtl/arty_a7_top.v": "664a4359af9093e9bc3a24193ed5a38b72c54079c97278c20d98cdda9f6abfd1",
     "rtl-sketch/synth_top.v": "2fc3939d1140b48eaeddfd968e02091638c1f3ea5089f4f58663f0170d42b704",
-    "rtl-sketch/voice_dp.v": "a556e4096f2c813657b8c530318e9b5bd2f4731140b01d09383fc44304b4d6e9",
+    "rtl-sketch/voice_dp.v": "06230963a0ddc9bd3147738a5e8b2879ea2232d91d4afc5eb2cc16215c5b6240",
     "rtl-sketch/spi_ctl.v": "8892b72cde65c2ac52cd577fdefb0cf9d9e50c3b2fef5676745a07750eafe815",
     "rtl-sketch/drum_regs.v": "1282ebc944eea40fbd33349faa8452905f76cac000a76ce69c7879d3f6578195",
     "rtl-sketch/drum_kit.v": "23e97ff6e0e4cd79b050d89df0ac374029dae0d7d574940e4f4c4ce3a994c5f1",
