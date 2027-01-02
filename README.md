@@ -76,7 +76,7 @@ graph LR
     F3["· Measurement ground truth"]
   end
   subgraph minimoog["Minimoog voice"]
-    M1["✓ One Moog voice bit-exact"]
+    M1["! One Moog voice bit-exact"]
     M2["✓ Matches our own spec"]
     M3["? Matches software references"]
     M4["✗ Matches real hardware"]
@@ -91,9 +91,9 @@ graph LR
     I2["· Whole chip at its pins"]
   end
   subgraph silicon["Silicon"]
-    S1["· Routed on gf180, DRC clean"]
+    S1["! Routed on gf180, DRC clean"]
     S2["✗ Fits a real shuttle padframe"]
-    S3["· FPGA build of the real engine"]
+    S3["! FPGA build of the real engine"]
   end
   F1 --> M1
   M1 --> M2
@@ -113,7 +113,7 @@ graph LR
   style F1 fill:#0E6B5E,color:#fff
   style F2 fill:#0E6B5E,color:#fff
   style F3 fill:#3f8f5f,color:#fff
-  style M1 fill:#0E6B5E,color:#fff
+  style M1 fill:#9A6510,color:#fff
   style M2 fill:#0E6B5E,color:#fff
   style M3 fill:#5B4B8A,color:#fff
   style M4 fill:#8E2438,color:#fff
@@ -122,9 +122,9 @@ graph LR
   style D3 fill:#8E2438,color:#fff
   style I1 fill:#3f8f5f,color:#fff
   style I2 fill:#3f8f5f,color:#fff
-  style S1 fill:#3f8f5f,color:#fff
+  style S1 fill:#9A6510,color:#fff
   style S2 fill:#8E2438,color:#fff
-  style S3 fill:#3f8f5f,color:#fff
+  style S3 fill:#9A6510,color:#fff
 ```
 
 | | node | status | evidence |
@@ -132,7 +132,7 @@ graph LR
 | `F1` | Ladder bit-exact | **STAMPED** | node/F1-ladder |
 | `F2` | Modal bank bit-exact | **STAMPED** | node/F2-modal |
 | `F3` | Measurement ground truth | **GREEN** | 153 passed in 4.07s |
-| `M1` | One Moog voice bit-exact | **STAMPED** | node/M1-voice |
+| `M1` | One Moog voice bit-exact | **STALE** | rtl-sketch/voice_dp.v changed since this was last run |
 | `M2` | Matches our own spec | **STAMPED** | node/M2-minimoog |
 | `M3` | Matches software references **fidelity** | **REFUSED** | docs/reference-compare-results.json carries no passed/ok/success/green key -- no verdict to read |
 | `M4` | Matches real hardware **fidelity** | **BLOCKED** | 0 of 222 Legowelt recordings qualify -- needs one documented self-oscillation clip |
@@ -141,9 +141,9 @@ graph LR
 | `D3` | Per-voice measured against targets **fidelity** | **RED** | model/sound_report.py exit 1 |
 | `I1` | Control link carries every write | **GREEN** | verify_ctl: PASS -- all 209 writes reached the register port exactly as sent, every one in |
 | `I2` | Whole chip at its pins | **GREEN** | verify_synth_top: PASS -- 2851 I2S periods decoded from the wire, every one identical to t |
-| `S1` | Routed on gf180, DRC clean | **GREEN** | pnr/orfs/evidence/synth_top/joined-d1e5068/verdict.json passed=True |
+| `S1` | Routed on gf180, DRC clean | **STALE** | rtl-sketch/voice_dp.v changed since this was last run |
 | `S2` | Fits a real shuttle padframe | **BLOCKED** | The LibreLane half-slot run was lost before harvest (#353). The only known copy was on loom-worker-1, terminated with its root volume on 2026-11-23. The last committed evidence is step 42-openroad-stamidpnr-3, before detailed routing (pnr/shuttle/evidence/halfslot-metrics.json). It records 754 pad cells, all 5 wafer.space IP macros and 73.07 % core utilisation. The final router DRC count, post-route antenna result and post-route timing are unknown. pnr/shuttle/evidence/halfslot-verdict.json was never committed. A post-route answer needs a new route held by #33 (paused behind #282). See docs/pnr-shuttle-halfslot.md and open question 3 in docs/ROADMAP.md. |
-| `S3` | FPGA build of the real engine | **GREEN** | fpga/reports/ecp5_25f.txt contains 'RESULT: routed.' |
+| `S3` | FPGA build of the real engine | **STALE** | rtl-sketch/voice_dp.v changed since this was last run |
 
 > **Unvalidated subsystems.** Minimoog voice: no green fidelity evidence -- UNVALIDATED against anything external
 

@@ -150,7 +150,7 @@
         "role": "testbench",
         "path": "rtl-sketch/verify_voice.py",
         "passed": true,
-        "content_hash": "sha256:472fdc5c4e1bd44746c748c989fa8975ff902e3f2b871e958f9c98b05e0ff4c8"
+        "content_hash": "sha256:68d7242d8d8c24dd12dfaf964efa7d3a8c86b06d0efebf12f1f24fae4340869f"
       },
       {
         "check": "present",
@@ -235,7 +235,7 @@
         "path": "manifests/inventories/item-9.json",
         "scope": "repo"
       },
-      "content_hash": "sha256:24c30cfe72b5c40275f20fd4f679ccbab77d2691e7cfc587d01249fcef174ae0"
+      "content_hash": "sha256:11cb220e533e33a34698f71fae4e6f99321c9bf2c4ace57eee4e7008b8ad9e6c"
     }
   }
 }

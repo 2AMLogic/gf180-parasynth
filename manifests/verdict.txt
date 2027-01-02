@@ -19,9 +19,9 @@ T1: 2/11 items met
 [UNMET] T1 #8 Characterization report
         reason: no_evidence
 [MET  ] T1 #9 Testbenches shipped
-        cite: manifests/evidence/item-9.json (kind=generic, status=pass, content_hash=sha256:24c30cfe72b5c40275f20fd4f679ccbab77d2691e7cfc587d01249fcef174ae0, exit_status=0)
+        cite: manifests/evidence/item-9.json (kind=generic, status=pass, content_hash=sha256:11cb220e533e33a34698f71fae4e6f99321c9bf2c4ace57eee4e7008b8ad9e6c, exit_status=0)
         input: re-hashed the artifact this envelope names -- matches
-        bound: T1 item #9 -> manifests/inventories/item-9.json (content_hash=sha256:24c30cfe72b5c40275f20fd4f679ccbab77d2691e7cfc587d01249fcef174ae0)
+        bound: T1 item #9 -> manifests/inventories/item-9.json (content_hash=sha256:11cb220e533e33a34698f71fae4e6f99321c9bf2c4ace57eee4e7008b8ad9e6c)
 [MET  ] T1 #10 Repo hygiene
         cite: manifests/evidence/item-10.json (kind=generic, status=pass, content_hash=sha256:3fae46de00b0ab05f8e5ca04b6a14b35b53861d12bb6b4970a1ab62cdfdb8e1d, exit_status=0)
         input: re-hashed the artifact this envelope names -- matches
