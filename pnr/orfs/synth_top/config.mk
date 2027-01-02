@@ -51,8 +51,8 @@ RTL := $(abspath $(DESIGN_DIR)/../../../rtl-sketch)
 export VERILOG_FILES   = $(RTL)/synth_top.v $(RTL)/spi_ctl.v $(RTL)/drum_regs.v $(RTL)/drum_kit.v $(RTL)/drum_dp.v $(RTL)/modal_dp.v $(RTL)/voice_dp.v $(RTL)/recip_div.v $(RTL)/ladder_dp_n.v $(RTL)/i2s_tx.v $(RTL)/osc_2x_saw_bank.v $(RTL)/osc_2x_saw_path.v $(RTL)/polyblep_saw_pair.v $(RTL)/osc_substep_pair.v $(RTL)/decimate_2x_tm_sym.v $(RTL)/rate_conv_2x.v
 export VERILOG_INCLUDE_DIRS = $(RTL)
 # READ THIS BEFORE QUOTING A VOICE AREA. No defines here means voice_dp's LEGACY single-rate
-# oscillator and filter. The voice the Arty image builds with, and the one `make verify` runs
-# through the pins (--m5a-smoke --filter2x), is the 2x saw + 2x filter:
+# oscillator and filter. The voice `make verify` runs through the pins (--m5a-smoke
+# --filter2x) uses R1's switches on the current sources, the 2x saw + 2x filter:
 #     VERILOG_DEFINES='-DVOICE_OSC_2X -DVOICE_FILTER_2X'
 # Pass it on the make command line and record it with the number. The two differ in area.
 #

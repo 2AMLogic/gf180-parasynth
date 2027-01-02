@@ -8,7 +8,7 @@ mixer, ladder, VCA), read with the repository's own estimators:
 
   single   VoiceFx()                        the single-rate voice
   osc2x    oversample_2x                    2x saw, single-rate filter input
-  ship     2x saw and the 2x filter         the Arty R1 voice
+  ship     2x saw and the 2x filter         VoiceFx with R1's switches, pulse 2x off
   direct   model/voice_direct2x.py          96 kHz from oscillator to ladder
 
 Questions:
