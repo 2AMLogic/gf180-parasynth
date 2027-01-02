@@ -25,7 +25,9 @@ CONFIG = {"OSC2X": 1, "FILTER2X": 1, "PULSE2X": 0}
 # unchanged; the R2 candidate adds PULSE2X=1 (#333, fpga/release/R2.md).
 IMAGE_CONFIGS = {"r1": CONFIG, "r2": {"OSC2X": 1, "FILTER2X": 1, "PULSE2X": 1}}
 IMAGE_VERIFICATION = {"r1": ROOT / "fpga/reports/arty/rev14-clean/verification.json",
-                      "r2": ROOT / "fpga/reports/arty/r2-clean/verification.json"}
+                      # the live tree's run in R2's configuration. The PUBLISHED R2 is
+                      # bound to r2-clean at R2_FROZEN_AT by release/r2_release.py.
+                      "r2": ROOT / "fpga/reports/arty/shark-tap-clean/verification.json"}
 # The image THIS tree's compiled sources are (fpga/release/R2.md). R1's sources
 # are frozen at r1_candidate.RTL_FROZEN_AT and differ from the tree's, so an
 # `--image r1` build of this tree REFUSES at its verification record (the

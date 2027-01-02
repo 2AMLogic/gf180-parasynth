@@ -100,6 +100,7 @@ VOICE_BUGS = [("SQUARE_SIGN", "default"),          # the square takes the saw's 
               ("LFSR_TAP",    "noise"),            # one tap of the noise polynomial wrong (6.10)
               ("NOISE_SEL",   "noise"),            # the colour selector stuck on white (2.5)
               ("SHARK_MIX",   "waves3"),           # R030 and R031 read the wrong way round (W3)
+              ("SHARK_MOD_TAP", "sharkmod"),       # the mod tap taken after the edge corrections (#2418)
               ("MOD_NODELAY", "modulation")]       # the mod pan AND its register both gone (M9)
 
 

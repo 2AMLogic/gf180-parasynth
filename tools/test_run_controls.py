@@ -224,7 +224,7 @@ def test_live_recipe_parses_and_validates():
     run_controls.validate(specs)
     base = [s for s in specs if s["role"] == "baseline"]
     mut = [s for s in specs if s["role"] == "mutant"]
-    assert len(base) == 17 and len(mut) == 51
+    assert len(base) == 18 and len(mut) == 52
 
 
 VERIFIERS = ("verify_voice.py", "verify_ctl.py", "verify_synth_top.py", "verify_drums.py",
@@ -246,7 +246,9 @@ def test_every_flagged_rtl_control_is_behind_a_baseline():
     assert not bare, f"mutants with no clean baseline in make controls: {bare}"
 
 
-_INJECTION_FLAGS = {"--inject", "--expect-fail", "--expect-mismatch", "--wrong",
+# `--expect-first` pins WHERE the mutant must fail (verify_voice_scoped): like
+# `--expect-fail` it judges the outcome and does not describe the scenario.
+_INJECTION_FLAGS = {"--inject", "--expect-fail", "--expect-first", "--expect-mismatch", "--wrong",
                     "--inject-clamp", "--define"}
 _NON_CONFIG = {"--outdir"}
 # Flags a mutant may carry that its baseline lacks because they SELECT the

@@ -29,6 +29,15 @@ the test suite runs; --only picks by key):
              with both destinations on and OSC-3 CONTROL ON, which is
              oscillator 3 modulating its own pitch; and both depths at the
              register maximum, where the octave word saturates
+  sharkmod   oscillator 3 as a SHARK-TOOTH modulation source (#2418), off in
+             the mixer and alone on the bus to the cutoff: the one shape whose
+             tap (6.9, uncorrected) differs from what the mixer plays (6.6.5)
+  sharkmod_tri   the same image with WAVE[2] a triangle, the control: a shape
+             with no edge correction, so a wrong tap cannot show here
+  sharkmod_busy  three shark-tooths gliding at a high note, oscillator 3
+             audible AND modulating both destinations through a part-way pan,
+             with drift: corrected path and uncorrected tap in the same frame,
+             on the longest schedule the shark-tooth has
   drift      per-oscillator drift (6.11, DR 0019): the reference depth, the
              register maximum together with the SHARED modulation bus at full
              wheel, an oscillator drifted into the increment clamp, and a window
@@ -134,7 +143,7 @@ F1CAL = "surge-type2-clean-v1"
 #: requested image, so the bench must mismatch. Set by --f1cal-fault.
 F1CAL_FAULT = None
 BUGS = ["SQUARE_SIGN", "ENV_FLOOR", "ENV_RATE_EXP", "KEFF", "MIX_SAT", "GLIDE_FLOOR", "RECIP_CLAMP", "TRIG_RESET", "OUT_SAT", "OSC_SMOOTH_ON", "OSC2X_HEADROOM", "OSC2X_OFF", "FILTER2X_OFF", "PULSE2X_OFF", "PULSE2X_RECT_HEADROOM",
-        "LFSR_TAP", "NOISE_SEL", "SHARK_MIX", "SHARK_BLAMP_SIGN", "MOD_NODELAY",
+        "LFSR_TAP", "NOISE_SEL", "SHARK_MIX", "SHARK_BLAMP_SIGN", "SHARK_MOD_TAP", "MOD_NODELAY",
         "DRIFT_SHARED", "DRIFT_LEAKFLOOR", "DRIFT_MEANSTEP"]
 #: The production launch. tb_voice.v's GO must equal synth_top.v's GO_CYCLE:
 #: a bench that launches later than the chip refuses configurations the chip
@@ -489,6 +498,30 @@ def scenarios(which: str, only=None) -> list:
                 on = int(start * SR); off = min(n - 1, on + max(1, int(g * SR)))
                 if on < n: events.append((on, "on", note)); events.append((off, "off", note))
             add("audition", f"reference sequence {name} through KeyHost, first 0.8 s", regs, host.writes(events, regs), n)
+
+    # -- sharkmod / sharkmod_tri: oscillator 3's shark-tooth as the modulation
+    # source (#2418). The tap of 6.9 is the UNCORRECTED blend of 6.4 while the
+    # mixer plays the corrected one (6.6.5), and the two differ only in the
+    # frames where an edge window is open -- so a shark-tooth source is the one
+    # patch that can tell them apart. Oscillator 3 is off in the mixer and alone
+    # on the bus: any difference reaches the output through `cut` only. From
+    # reset the phase is 0, so frame 0 IS an active edge and frame 1 consumes
+    # its tap. Two keys rather than one so that each runs from reset under
+    # --only; the triangle, which has no correction, is the control: it is the
+    # same image but for WAVE[2]. Last in both sets, so no earlier scenario's
+    # carried voice state moves, and the same length in both.
+    for key, shape in (("sharkmod", "shark"), ("sharkmod_tri", "tri")):
+        regs = v.patch_regs(waves=("saw", "saw", shape), mix=(1.0, 0.8, 0.0),
+                            filt_mod=True, mod_wheel=1.0, mod_mix=0.0)
+        assert regs["weights"][2] == 0 and regs["mmix"] == 0, (key, regs)
+        add(key, f"osc 3 {shape} at mixer weight 0, alone on the modulation bus, to the cutoff; wheel full",
+            regs, _note_writes(45, regs) + [(0, "GATE", 1)], 2000)
+    regs = v.patch_regs(waves=("shark", "shark", "shark"), mix=(1.0, 0.8, 0.7), noise=0.3, nsel=1,
+                        cutoff=(300, 7000), q=0.9, drive=2.0, glide_s=0.02, osc_mod=True, filt_mod=True,
+                        osc3_ctl=True, mod_wheel=1.0, mod_mix=0.35, drift_cents=vf.DRIFT_REF_CENTS)
+    add("sharkmod_busy", "three shark-tooths gliding 96 -> 108, osc 3 audible and modulating both "
+        "destinations at pan 0.35, drift on", regs,
+        _note_writes(96, regs) + [(0, "GATE", 1)] + _note_writes(108, regs, 50, jump=False), 1200)
 
     # -- f1cal: plan074 D. OPT-IN ONLY (it must be named in --only), so the
     # existing quick/full sets and their recorded frame counts do not move.
