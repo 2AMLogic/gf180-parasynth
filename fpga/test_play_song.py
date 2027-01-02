@@ -19,6 +19,7 @@ import pytest
 import play_song as ps
 import uart_host as uh
 import verify_rolling_playback as vrp
+import exit_contract
 
 
 def run(argv, factory=None):
@@ -695,7 +696,8 @@ def capture_command_lists(path=PRE_CHANGE):
          ":!" + os.path.relpath(path, root)],
         cwd=root, check=True, capture_output=True, text=True).stdout
     if dirty:
-        raise SystemExit(f"REFUSED: the tree differs from its commit:\n{dirty}")
+        print(f"REFUSED: the tree differs from its commit:\n{dirty}", file=sys.stderr)
+        raise SystemExit(exit_contract.REFUSED)
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, check=True,
                           capture_output=True, text=True).stdout.strip()
     argv = ["--notes", "C4:1 C4:0.5 R:0.5 G4:1 E5:2", "--bpm", "120", "--transpose", "-5",
