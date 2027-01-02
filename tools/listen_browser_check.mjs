@@ -6,10 +6,10 @@
 //
 // Checks, in the page itself: it starts on a click; a computer key and a mouse
 // press on an on-screen key each make non-silent audio and stop again; the
-// cutoff slider darkens the sound; audio keeps up with the wall clock; the
+// cutoff slider darkens the sound; a held chord sounds for the full interval; the
 // committed vectors match sample for sample through the AudioWorklet, and stop
 // matching when one register is changed by one step; nothing was requested
-// from any other host. Exit 0 pass, 1 fail, 2 REFUSED (no browser).
+// from any other host. Exit 0 pass, 1 fail, 2 REFUSED (bad interval or no browser).
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -20,6 +20,10 @@ import { fileURLToPath } from "node:url";
 const LISTEN = join(dirname(fileURLToPath(import.meta.url)), "..", "docs", "listen");
 const arg = (n, d) => { const i = process.argv.indexOf(n); return i < 0 ? d : process.argv[i + 1]; };
 const seconds = Number(arg("--seconds", 10));
+if (!Number.isFinite(seconds) || seconds < 0.25 || seconds * 1000 > 0x7fffffff) {
+  console.log("REFUSED: --seconds must cover two worklet reports (at least 0.25 s) and fit a browser timer");
+  process.exit(2);
+}
 const chrome = [process.env.CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   "/usr/bin/google-chrome", "/usr/bin/chromium"].find((p) => p && existsSync(p));
 if (!chrome || typeof WebSocket === "undefined") { console.log("REFUSED: needs Chrome and Node 22 or later"); process.exit(2); }
@@ -40,6 +44,35 @@ const proc = spawn(chrome, ["--headless=new", "--remote-debugging-port=0", `--us
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const fails = [], result = { seconds };
 const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) fails.push(what); };
+
+// Runs in the page. The timer must finish even when the context is suspended
+// or the worklet stops reporting. Only new reports count, including for silence.
+async function observe(ms) {
+  const ctx = parasynth.context(), under = () => ctx.playbackStats?.underrunDuration ?? null;
+  const a = parasynth.stats(), u0 = under(), start = performance.now();
+  if (!a) throw new Error("no worklet reports after startup");
+  let peak = null, minPeak = null, frame = a.frame, continuous = ctx.state === "running";
+  parasynth.onStats = (s) => {
+    if (s.frames <= 0 || s.frame !== frame + s.frames) continuous = false;
+    frame = s.frame;
+    peak = Math.max(peak ?? 0, s.peak);
+    minPeak = Math.min(minPeak ?? Infinity, s.peak);
+  };
+  try {
+    // A fractional delay can be rounded down by setTimeout.
+    while (performance.now() - start < ms) {
+      await new Promise((ok) => setTimeout(ok, Math.ceil(ms - (performance.now() - start))));
+    }
+  } finally { delete parasynth.onStats; }
+  const end = performance.now(), b = parasynth.stats(), u1 = under();
+  const wallSeconds = (end - start) / 1000, audioSeconds = (b.frame - a.frame) / ctx.sampleRate;
+  // The worklet reports every 4,800 frames rounded up to a block (4,864
+  // frames, 101.3 ms). Allow one report plus scheduling jitter at the edges.
+  const slackMs = 125;
+  const fresh = continuous && ctx.state === "running" && b.frame > a.frame && peak !== null
+    && start - a.at <= slackMs && end - b.at <= slackMs && Math.abs(audioSeconds - wallSeconds) <= slackMs / 1000;
+  return { wallSeconds, audioSeconds, fresh, peak, minPeak, underrunSeconds: u0 === null ? null : u1 - u0 };
+}
 
 try {
   const ws = await new Promise((ok, no) => {
@@ -75,7 +108,11 @@ try {
   const mouse = async (type, [x, y]) => cdp("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
   const click = async (sel) => { const at = await centre(sel); await mouse("mousePressed", at); await mouse("mouseReleased", at); };
   const key = (type, code, k) => cdp("Input.dispatchKeyEvent", { type, code, key: k, windowsVirtualKeyCode: k.toUpperCase().charCodeAt(0) });
-  const peakOver = async (ms) => { let p = 0; for (let t = 0; t < ms; t += 50) { await sleep(50); p = Math.max(p, await js("parasynth.stats()?.peak ?? 0")); } return p; };
+  const playback = (ms) => js(`(${observe})(${ms})`);
+  const peakOver = async (ms) => {
+    const r = await playback(ms);
+    return r.fresh ? r.peak : null;
+  };
 
   const slide = (k, v) => js(`(() => { const e = document.getElementById("k-${k}"); e.value = ${v}; e.dispatchEvent(new Event("input")); })()`);
   // sample-to-sample change over level, averaged over 10 windows: rises with high-frequency content
@@ -122,19 +159,25 @@ try {
   // 220 Hz sine reads 2*pi*220/48000 = 0.0288 here; a closed filter must leave no more than that.
   check(bright[1] > 2 * bright[0] && bright[2] > 0 && bright[2] < 0.0288,
     `cutoff slider: brightness ${bright[0].toFixed(4)} as set, ${bright[1].toFixed(4)} fully open, ${bright[2].toFixed(4)} closed`);
+  // Changing presets calls releaseAll(), which would hide a lost pointer-up.
+  await sleep(900);
+  result.mouseReleasePeak = await peakOver(300);
+  check(result.mouseReleasePeak === 0 && await js("!document.querySelector('.key.on')"),
+    `silent after mouse release, no key lit (peak ${result.mouseReleasePeak})`);
 
   // real time: a held three-note chord, audio produced against the wall clock
   await js("(() => { const p = document.getElementById('preset'); p.value = 'para'; p.dispatchEvent(new Event('change')); })()");
   for (const [c, k] of [["KeyA", "a"], ["KeyD", "d"], ["KeyG", "g"]]) await key("keyDown", c, k);
   await sleep(600);
-  const a = await js("parasynth.stats()"), under = () => js("parasynth.context().playbackStats?.underrunDuration ?? null"), u0 = await under();
-  await sleep(seconds * 1000);
+  const { wallSeconds, audioSeconds, fresh, peak, minPeak, underrunSeconds } = await playback(seconds * 1000);
   if (arg("--shot")) writeFileSync(arg("--shot"), Buffer.from((await cdp("Page.captureScreenshot", { captureBeyondViewport: true })).data, "base64"));
-  const b = await js("parasynth.stats()");
   for (const [c, k] of [["KeyA", "a"], ["KeyD", "d"], ["KeyG", "g"]]) await key("keyUp", c, k);
-  result.realtimeRatio = (b.rendered - a.rendered) / (b.wall - a.wall);
-  result.underrunSeconds = u0 === null ? null : (await under()) - u0; // null: this Chrome does not report it
-  check(result.realtimeRatio > 0.98 && result.realtimeRatio < 1.02 && !result.underrunSeconds, `${(b.rendered - a.rendered).toFixed(2)} s of audio in ${(b.wall - a.wall).toFixed(2)} s of wall time; Chrome reports ${result.underrunSeconds ?? "no figure for"} s of dropouts`);
+  Object.assign(result, { wallSeconds, audioSeconds, freshFrames: fresh, realtimeRatio: audioSeconds / wallSeconds,
+    underrunSeconds, chordPeak: peak, minChordPeak: minPeak });
+  check(fresh && wallSeconds >= seconds && (underrunSeconds === null || underrunSeconds === 0),
+    `live playback: ${audioSeconds.toFixed(2)} s of audio in ${wallSeconds.toFixed(2)} s of wall time (${seconds} s requested)`
+    + `${fresh ? "" : ", missing or stale frames"}; Chrome reports ${underrunSeconds ?? "no figure for"} s of dropouts`);
+  check(peak > 1000 && minPeak > 0, `held chord: peaks ${minPeak} to ${peak} of 32767`);
 
   const good = await js("parasynth.verify()"), bad = await js("parasynth.verify(true)");
   Object.assign(result, { verify: good, control: bad });

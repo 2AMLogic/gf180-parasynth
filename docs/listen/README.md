@@ -46,11 +46,11 @@ average over any 100 ms is −23 dBFS, which also counts part-cycles of low note
 - **The voice clips are what the RTL puts out.** The register writes behind each of the five voice
   clips were also played through `voice_dp.v` in Verilator. All 2,265,600 samples and every internal
   signal the bench compares were identical.
-- **It runs live.** In headless Chrome 159 on an Apple M5 Max the page started on a click, played from
-  both keyboards, and made 20.06 s of audio in 20.06 s with no dropouts reported. Offline, the same
-  audio code ran 30 to 39 times faster than real time. Slower machines were not measured. That run
-  came before a later fix to keys pressed while the audio is starting. The fix is tested against a
-  stand-in for the browser's audio (`tools/listen_startup.mjs`), not in Chrome.
+- **It runs live.** In [Headless Chrome 160 on an AMD Ryzen AI Max+ 395](browser-check.json),
+  both keyboards sounded and went silent on release. During a 20.00 s hold, the worklet reported
+  19.96 s of audio. Every report contained sound and Chrome reported zero dropouts. The worklet
+  reports in blocks of about 101 ms, so the frame count can differ from the independent timer by
+  up to one report plus scheduling jitter. This measures digital output on one machine.
 
 ## What it does not prove
 
@@ -71,7 +71,8 @@ python3 tools/listen_demo.py check --clips    # also re-renders every clip (unde
 node tools/listen_parity.mjs                  # browser voice against the model
 node tools/listen_parity.mjs --controls       # every injected bug must be caught
 node tools/listen_startup.mjs                 # keys pressed while the audio is starting
-node tools/listen_browser_check.mjs           # drives the page in headless Chrome (Node 22+)
+node tools/listen_browser_check.mjs --seconds 20 --record run.json  # headless Chrome, Node 22+
+CHROME=/path/to/chrome python3 -m pytest -q tools/test_listen_demo.py -k live_playback
 python3 tools/listen_demo.py rtl growl-bass   # one clip through the RTL (needs Verilator)
 python3 tools/listen_demo.py rtl growl-bass --inject KEFF   # clean run, then bypass resonance compensation
 ```
@@ -81,7 +82,15 @@ It reports a catch only if the injected build first differs at `k_eff`. An incom
 run or a missed frame deadline gives `REFUSED`.
 
 The page itself has a **Run the comparison** button that repeats the sample check in your browser.
-The recorded browser run is [`browser-check.json`](browser-check.json).
+
+The live check needs at least 0.25 s to collect two reports. It requires consecutive reports,
+with one within 125 ms of each end of the interval. It checks for silence after the release
+tail before changing presets, since selecting a preset releases all keys.
+
+Set `CHROME` to run the live tests. The previous checker incorrectly accepted all three broken
+pages from review (early suspension, silent chord and stuck key). The tests require a clean
+pass, then check that the tool rejects those three cases and two more where reports stop
+or the chord goes silent partway through the hold.
 
 ## Putting the page on the web (operator step)
 

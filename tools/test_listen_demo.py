@@ -22,6 +22,7 @@ import listen_demo as ld
 
 PARITY = pathlib.Path(__file__).with_name("listen_parity.mjs")
 STARTUP = pathlib.Path(__file__).with_name("listen_startup.mjs")
+BROWSER = pathlib.Path(__file__).with_name("listen_browser_check.mjs")
 
 
 def parity(*args: str, script: pathlib.Path = PARITY) -> subprocess.CompletedProcess:
@@ -88,6 +89,77 @@ def test_keys_pressed_during_audio_startup_do_not_upset_the_first_note():
 def test_the_startup_check_fails_without_the_guard():
     r = parity("--control", script=STARTUP)
     assert r.returncode == 1 and r.stdout.count("FAIL ") == 3, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("seconds", ["NaN", "Infinity", "0", "0.1", "2147484"])
+def test_browser_refuses_unmeasurable_intervals(seconds):
+    r = parity("--seconds", seconds, script=BROWSER)
+    assert r.returncode == 2 and "REFUSED: --seconds" in r.stdout, r.stdout + r.stderr
+
+
+@pytest.fixture(scope="module")
+def live_browser(tmp_path_factory):
+    """Opt in with CHROME=/path/to/chrome. Require a clean pass before any mutant."""
+    if not os.environ.get("CHROME"):
+        pytest.skip("set CHROME to run the live playback controls")
+    record = tmp_path_factory.mktemp("live") / "clean.json"
+    r = parity("--seconds", "7", "--record", str(record), script=BROWSER)
+    assert r.returncode == 0, r.stdout + r.stderr
+    result = json.loads(record.read_text())
+    assert result["pass"] is True
+    return result
+
+
+def test_live_playback_record(live_browser):
+    assert live_browser["wallSeconds"] >= 7
+    assert live_browser["freshFrames"] is True
+    assert abs(live_browser["audioSeconds"] - live_browser["wallSeconds"]) <= 0.125
+    assert live_browser["chordPeak"] > 1000 and live_browser["minChordPeak"] > 0
+    assert live_browser["mouseReleasePeak"] == 0
+
+
+@pytest.mark.parametrize("defect, symptom", [
+    ("suspend", "FAIL live playback"),
+    ("stale", "FAIL live playback"),
+    ("mute", "FAIL held chord"),
+    ("mute-late", "FAIL held chord"),
+    ("stuck", "FAIL silent after mouse release"),
+])
+def test_live_playback_controls(live_browser, tmp_path, defect, symptom):
+    """Drive the real checker against a broken copy of the page, including choose()'s releaseAll."""
+    page = tmp_path / "docs/listen"
+    shutil.copytree(ld.OUT, page, ignore=shutil.ignore_patterns("*.wav", "*.mp3"))
+    (tmp_path / "tools").mkdir()
+    script = shutil.copy(BROWSER, tmp_path / "tools")
+    app = page / "app.mjs"
+    src = app.read_text()
+    if defect == "stuck":
+        target = 'for (const t of ["pointerup", "pointercancel", "lostpointercapture"])'
+        replacement = "for (const t of [])"
+    else:
+        target = "patch = clone(PRESETS[name]);"
+        change = {
+            "suspend": "setTimeout(() => ctx.suspend(), 2600);",
+            "stale": "setTimeout(() => { node.port.onmessage = null; }, 2600);",
+            "mute": "patch.vol = 0;",
+            "mute-late": "setTimeout(() => { patch.vol = 0; sendPatch(); }, 2600);",
+        }[defect]
+        replacement = target + f'\n  if (name === "para") {change}'
+    assert src.count(target) == 1
+    app.write_text(src.replace(target, replacement))
+    record = tmp_path / "result.json"
+    r = parity("--seconds", "7", "--record", str(record), script=script)
+    assert r.returncode == 1 and symptom in r.stdout, r.stdout + r.stderr
+    result = json.loads(record.read_text())
+    assert result["pass"] is False and result["wallSeconds"] >= 7
+    if defect in ("suspend", "stale"):
+        assert result["freshFrames"] is False
+        assert 0 < result["audioSeconds"] < 3 and result["chordPeak"] > 1000
+    elif defect in ("mute", "mute-late"):
+        assert result["freshFrames"] is True and result["minChordPeak"] == 0
+        assert result["chordPeak"] == 0 if defect == "mute" else result["chordPeak"] > 1000
+    else:
+        assert result["mouseReleasePeak"] > 0
 
 
 def test_host_vectors_do_not_depend_on_the_last_bits_of_pow():

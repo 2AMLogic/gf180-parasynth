@@ -32,7 +32,7 @@ const KNOBS = {
 };
 
 let patch = clone(Object.values(PRESETS)[0]), base = 48;
-let ctx = null, node = null, analyser = null, origin = null, last = null;
+let ctx = null, node = null, analyser = null, last = null;
 let image = new Map(); // register address -> value last sent
 const host = new KeyHost();
 const down = new Map(); // what pressed it -> MIDI note
@@ -60,16 +60,15 @@ async function start() {
   analyser = new AnalyserNode(c, { fftSize: 2048 });
   n.connect(analyser).connect(c.destination);
   await c.resume();
-  ctx = c; node = n; image = new Map(); origin = null;
+  ctx = c; node = n; image = new Map();
   sendPatch();
   $("start").textContent = "Audio is on";
   draw();
 }
 
 function onStats(s) {
-  const now = performance.now();
-  if (!origin) origin = { now, frame: s.frame };
-  last = { ...s, wall: (now - origin.now) / 1000, rendered: (s.frame - origin.frame) / SR };
+  last = { ...s, at: performance.now() };
+  globalThis.parasynth.onStats?.(last);
   const db = s.peak ? `${(20 * Math.log10(s.peak / 32768)).toFixed(1)} dBFS` : "silent";
   $("status").textContent = `Peak ${db}${s.peak >= 32767 ? " (clipping)" : ""}.`;
 }
