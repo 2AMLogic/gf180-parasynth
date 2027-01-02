@@ -222,7 +222,10 @@ def main(argv=None) -> int:
     selection.add_argument("--define", action="append", default=[])
     selection.add_argument("--inject")
     selection.add_argument("--only")
+    selection.add_argument("--rtl")
     flags, rest = selection.parse_known_args(rest)
+    if flags.rtl is not None:
+        rest.extend(["--rtl", flags.rtl])
     if flags.only is not None:
         if "bank3" in flags.only.split(",") and (not a.stress or flags.only != "bank3"):
             ap.error("run bank3 alone from reset with --stress voice --only bank3")
@@ -250,17 +253,29 @@ def main(argv=None) -> int:
     swapped = direct if a.direct else lambda files: swap(files, blocks)
     if a.bench == "voice":
         import verify_voice as vv
-        original = vv.RTL_FILES, vv.VOICE_RTL, vv.vf.VoiceFx, vv.scenarios
+        original = vv.RTL_FILES, vv.patch_to_writes, vv.vf.VoiceFx, vv.scenarios
         try:
             vv.RTL_FILES = swapped(vv.RTL_FILES)
             if a.direct:
-                vv.VOICE_RTL = "voice_dp_direct.v"
+                # Use the attested bench's own override slot for either source.
+                vv.RTL_FILES[vv.RTL_FILES.index("voice_dp_direct.v")] = "voice_dp.v"
+                if flags.rtl is None:
+                    rest.extend(["--rtl", str(RTL / "voice_dp_direct.v")])
                 spec_as_direct(vv.vf)
             if a.stress:
                 vv.scenarios = stress
+                patch = vv.patch_to_writes
+
+                def patch_with_route(regs, f0):
+                    writes = patch(regs, f0)
+                    if "route" in regs:
+                        writes.append((f0, 0, 0x0F, regs["route"]))
+                    return writes
+
+                vv.patch_to_writes = patch_with_route
             return vv.main(rest)
         finally:
-            vv.RTL_FILES, vv.VOICE_RTL, vv.vf.VoiceFx, vv.scenarios = original
+            vv.RTL_FILES, vv.patch_to_writes, vv.vf.VoiceFx, vv.scenarios = original
     import verify_synth_top as vt
     if a.direct and "--voice-only" not in rest:
         ap.error("the direct voice has no drum path: top needs --voice-only")

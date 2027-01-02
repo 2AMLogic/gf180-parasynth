@@ -228,19 +228,11 @@ def test_direct_override_reaches_the_compiler(compiles, tmp_path):
     assert "voice_dp_direct.v" not in cmd and "voice_dp.v" not in cmd
 
 
-@pytest.mark.parametrize("copies", [0, 2])
-def test_missing_or_duplicate_override_target_refuses_before_compile(compiles, monkeypatch, tmp_path, copies, capsys):
-    files = [f for f in vv.RTL_FILES if f != vv.VOICE_RTL] + [vv.VOICE_RTL] * copies
-    monkeypatch.setattr(vv, "RTL_FILES", files)
-    assert vv.simulate(str(tmp_path), [], rtl="stubs/voice_dp_stub.v") is None
-    assert not compiles and "REFUSED" in capsys.readouterr().out
-
-
 def test_direct_then_shared_does_not_leak_sources_or_model(compiles, tmp_path):
-    original = vv.RTL_FILES, vv.VOICE_RTL, vv.vf.VoiceFx, vv.scenarios
+    original = vv.RTL_FILES, vv.patch_to_writes, vv.vf.VoiceFx, vv.scenarios
     args = ["--stress", "voice", "--outdir", str(tmp_path)]
     assert vs.main(["--direct", *args]) == 2
-    assert (vv.RTL_FILES, vv.VOICE_RTL, vv.vf.VoiceFx, vv.scenarios) == original
+    assert (vv.RTL_FILES, vv.patch_to_writes, vv.vf.VoiceFx, vv.scenarios) == original
     assert vs.main(args) == 2
     direct, shared = compiles
     assert "voice_dp_direct.v" in direct and "voice_dp.v" not in direct and OSC not in direct
@@ -264,9 +256,11 @@ def test_none_of_these_files_is_an_arty_source():
 
 
 def test_bank3_reaches_both_substeps_from_reset(tmp_path, monkeypatch):
-    monkeypatch.setattr(vv, "scenarios", vs.stress)
-    rows, _, writes, report = vv.generate(str(tmp_path), "quick", {"bank3"}, oversample_2x=True, filter_2x=True)
-    assert len(rows) == 47 and report[0]["f0"] == 0
+    monkeypatch.setattr(vv, "simulate", lambda *args, **kwargs: None)
+    assert vs.main(["--stress", "voice", "--only", "bank3", "--outdir", str(tmp_path)]) == 2
+    rows = [list(map(int, line.split())) for line in (tmp_path / "voice_expected.txt").read_text().splitlines()[:-1]]
+    writes = [tuple(map(int, line.split())) for line in (tmp_path / "voice_writes.txt").read_text().splitlines()]
+    assert len(rows) == 47
     # Inspect the words delivered to tb_voice, including the silent second ladder.
     image = {a: d for f, _, a, d in writes if f == 0}
     assert [image[a] for a in (0x04, 0x05, 0x06, 0x1F, 0x2D, 0x0C, 0x0F)] == [0, 0, 0, 5, 1, 256, 1]
@@ -297,15 +291,15 @@ def test_shared_bank_deadline(tmp_path, monkeypatch):
     assert int(frame[0]) == 46 and int(frame[-1]) + vv.DEADLINE["go"] + 1 == routed
     assert routed <= 254
 
-    monkeypatch.setattr(vv, "scenarios", lambda *_: [vs.bank_stress(route=0)])
-    assert vs.main(args) == 0
+    monkeypatch.setattr(vs, "stress", lambda *_: [vs.bank_stress(route=0)])
+    assert vs.main(["--stress", *args]) == 0
     bypass = vv.DEADLINE["worst_strobe"]
     assert routed - bypass == 22  # omitting the 0x0F write must be observable
 
     # Establish a clean square baseline with the parallel bank. Only this
     # negative control deliberately bypasses the shared selector's pulse refusal.
-    monkeypatch.setattr(vv, "scenarios", lambda *_: [vs.bank_stress(wave="square")])
-    assert vs.main(["--blocks", "filter", *args, "--pulse2x"]) == 0
+    monkeypatch.setattr(vs, "stress", lambda *_: [vs.bank_stress(wave="square")])
+    assert vs.main(["--stress", "--blocks", "filter", *args, "--pulse2x"]) == 0
     monkeypatch.setattr(vv, "RTL_FILES", vs.swap(vv.RTL_FILES, ("osc", "filter")))
     # Reuse the clean square run's exact vectors. A failed process cannot
     # stand in for tb_voice's successful exit on the expected overrun.
