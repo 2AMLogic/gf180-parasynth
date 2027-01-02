@@ -57,11 +57,11 @@
   "S1": {
     "detail": "pnr/orfs/evidence/synth_top/joined-d1e5068/verdict.json passed=True",
     "passed": true,
-    "sha": "4fe488f1b08743d8eab105c80739032d1e0d4ddd"
+    "sha": "35b66977f851b7d0e53ab0854bbedfed3bb6d239"
   },
   "S3": {
     "detail": "fpga/reports/ecp5_25f.txt contains 'RESULT: routed.'",
     "passed": true,
-    "sha": "4fe488f1b08743d8eab105c80739032d1e0d4ddd"
+    "sha": "35b66977f851b7d0e53ab0854bbedfed3bb6d239"
   }
 }

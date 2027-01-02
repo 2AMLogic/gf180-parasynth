@@ -133,16 +133,18 @@ def generate(src: str) -> str:
             "`else\n"
             "    wire [23:0] wstp = stp;\n"
             "`endif\n")
-    t = one(t, "active = win[0] ? (q < {1'b0, inc}) : (P < inc);", "active = win[0] ? (q < {1'b0, wstp}) : (P < wstp);")
+    t = one(t, "second_active = q < {1'b0, inc};", "second_active = q < {1'b0, wstp};")
+    t = one(t, "win[0] ? second_active : (P < inc &&", "win[0] ? second_active : (P < wstp &&")
     # (e, r) describe inc; half of it has the same mantissa and one less in e
     t = one(t, "    wire [38:0] xs  = {x, 15'b0} >> sh[kk];\n",
             "    wire [39:0] xs  = {x, 16'b0} >> sh[kk];           // (e, r) are inc's; the sub-step's e is one less\n")
     t = one(t, "ma <= {1'b0, inc}; mb <= BLAMP_THIRD;", "ma <= {1'b0, stp}; mb <= BLAMP_THIRD;")
     t = one(t, "kk <= 2'd0; mixacc <= 0; state <= S_NZ0;", "kk <= 2'd0; sub <= 1'b0; mixacc <= 0; state <= S_NZ0;")
-    t = one(t, "                        phase[kk] <= ph + inc;\n                        if (kk == 2'd2) naive3 <= naive;\n"
+    t = one(t, "                        phase[kk] <= ph + inc;\n"
+               "                        if (kk == 2'd2) begin naive3 <= tap3; naive3_l <= ph[7]; end\n"
                "                        state <= S_ACC;\n                    end\n                end\n                S_OSCWAIT",
             "                        if (sub) phase[kk] <= phase[kk] + inc;\n"
-            "                        if (kk == 2'd2 && !sub) naive3 <= naive;\n"
+            "                        if (kk == 2'd2 && !sub) begin naive3 <= tap3; naive3_l <= ph[7]; end\n"
             "                        state <= S_ACC;\n                    end\n                end\n                S_OSCWAIT")
     # the divider runs beside the oscillators
     t = span(t, "                S_RCHK: begin\n", "                // ---- 2. oscillators ----\n",

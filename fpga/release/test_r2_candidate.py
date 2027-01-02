@@ -39,17 +39,22 @@ def test_r1_records_are_not_written_by_this_module():
 
 
 # ---- bound to R2_FROZEN_AT, not the working tree (#658) ---------------------------
-import shutil                                              # noqa: E402
 import subprocess                                          # noqa: E402
+
+import r2_release                                          # noqa: E402
 
 
 def _moved_tree(tmp_path, rel="rtl-sketch/drum_kit.v", extra=None):
-    """A copy of the working tree's frozen files with one byte changed (the
-    input that defeats a working-tree binding), and optionally an added file."""
+    """R2's frozen files, from R2_FROZEN_AT rather than the working tree (which
+    has its own drift once a compiled source moves past R2, #2418), with one
+    byte changed (the input that defeats a working-tree binding), and optionally
+    an added file."""
     rec = r2.rtl()
     for r in {**rec["sources"], **rec["roms"], **rec["constraints"]}:
         (tmp_path / r).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(r2.ROOT / r, tmp_path / r)
+        (tmp_path / r).write_bytes(subprocess.run(
+            ["git", "-C", str(r2.ROOT), "show", f"{r2_release.R2_FROZEN_AT}:{r}"],
+            capture_output=True, check=True).stdout)
     with open(tmp_path / rel, "ab") as f:
         f.write(b"\n// post-R2 edit\n")
     for e in extra or []:

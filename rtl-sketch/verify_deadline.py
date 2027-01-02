@@ -99,6 +99,9 @@ MUTANTS = {
              ("                S_IDLE: if (go) begin\n",
               "                    late_cnt <= 9'd0;                                  // MUTANT late\n"),
              ("                S_OUT2: begin\n", None)],
+    # #2418: restore the redundant first-side products when both sides
+    # are active. The pitch feedback vector then overruns at frame 40.
+    "fullsharkwin": [(" && !(is_shark && second_active)", None)],
     # R2 (#333): the skip2xwin correction is now IN voice_dp.v. `full2xwin`
     # reinstates R1's behaviour (every oscillator runs the window loop), the
     # reference the saving is measured against
@@ -125,6 +128,8 @@ def make_mutant(spec: str, outdir: str) -> str:
         if kind == "late" and anchor.strip() == "S_OUT2: begin":
             src = src.replace(anchor, f"                S_OUT2: if (late_cnt != 9'd{int(arg)}) "
                                       f"late_cnt <= late_cnt + 9'd1; else begin   // MUTANT late\n")
+        elif kind == "fullsharkwin":
+            src = src.replace(anchor, "")
         elif kind == "full2xwin":
             src = src.replace(anchor, "                    if (!blep) state <= S_MIX;   // MUTANT full2xwin")
         elif kind == "skipallwin":
@@ -468,6 +473,15 @@ SCHEDULE_RTL = {
 #:                        oscillators (#333/R2). The capture's defines include
 #:                        VOICE_OSC_2X, so THIS ONE PLAUSIBLY MOVES THE SCHEDULE
 #:                        (the monitor has not been re-run on it).
+#:                        Then #2418: the shark-tooth's modulation tap. It adds no
+#:                        state: its two products use multiplier slots the red noise
+#:                        leaves idle. The monitor at 085c928d and 05ff6a92
+#:                        gave byte-identical command, I2S, write and .sched files
+#:                        for stress-saw, stress-pulse --pulse2x and arty-uart.
+#:                        The subsequent skip of overwritten shark windows changes
+#:                        scheduling only for that shape, which none of those
+#:                        scenarios selects. tools/test_voice_shark_deadline.py
+#:                        drives the overlapping windows. 78c9df19 remains open.
 #:   ladder_dp_n.v        2f11792a  xg 25 -> 26 bits (#354); width only
 #:   polyblep_saw_pair.v  c6c9440b  per-shape gain under VOICE_PULSE_2X; data only
 #: An exact (record, tree) pair is waived so the suite is satisfiable today; ANY
@@ -476,7 +490,7 @@ SCHEDULE_RTL = {
 #: record hash equal the tree's. This waiver is NOT evidence the schedule is
 #: unmoved; it is an open finding (see the PR for #452).
 KNOWN_RTL_DRIFT = {
-    "voice_dp.v": ("67d59af7e249", "c1d21f5b8e0c"),
+    "voice_dp.v": ("67d59af7e249", "06230963a0dd"),
     "ladder_dp_n.v": ("22e2be19863b", "2276e89d112b"),
     "polyblep_saw_pair.v": ("1576461daa91", "cac599b32b23"),
 }
@@ -1083,7 +1097,8 @@ def main(argv=None) -> int:
     ap.add_argument("--inject", default=None, help="compile with -DINJECT_BUG_<NAME>")
     ap.add_argument("--mutant", default=None,
                     help="late:N (the late-completion control: N stall cycles), full2xwin "
-                         "(R1's window loop for 2x oscillators, the pre-#333 reference) or "
+                         "(R1's window loop for 2x oscillators, the pre-#333 reference), "
+                         "fullsharkwin (both sides of overlapping shark windows) or "
                          "skipallwin (the negative control); generated from voice_dp.v at "
                          "run time")
     ap.add_argument("--write-mutant", default=None, metavar="SPEC",

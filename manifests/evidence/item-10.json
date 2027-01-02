@@ -17,7 +17,7 @@
         "role": "hygiene",
         "path": ".github/workflows/arty.yml",
         "passed": true,
-        "content_hash": "sha256:1d2799f201a64da3ba89d0be0fcc3f7a697675357b133396fa4fab17ccd27bc6"
+        "content_hash": "sha256:ecc0dbe842913cb1393ecf68f9d2af6eeb1950658a19225a2fa9cd0679c40092"
       },
       {
         "check": "present",
@@ -66,7 +66,7 @@
         "role": "hygiene",
         "path": ".github/workflows/rungs.yml",
         "passed": true,
-        "content_hash": "sha256:936402517f647cf1eafb5681ac3795cef1185c17d6a0b949b17ee2abe06127de"
+        "content_hash": "sha256:928ccb12c0bc713e0f73b044fd12c3ee3c9fc374056b92d749af3293e643d17c"
       },
       {
         "check": "present",

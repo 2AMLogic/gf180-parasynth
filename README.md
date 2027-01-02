@@ -51,14 +51,14 @@ Every case is in [`docs/scorecard/BOARD.md`](docs/scorecard/BOARD.md). **Coverag
 ### Rate, measured from git
 
 <!-- HISTORY:BEGIN -->
-Measured from git, not remembered. **4996 commits over 2547 hours.**
+Measured from git, not remembered. **5015 commits over 2558 hours.**
 
 | | now | per hour |
 |---|---:|---:|
-| tests | 7391 | 2.9 |
-| injected controls | 537 | 0.2 |
+| tests | 7397 | 2.9 |
+| injected controls | 538 | 0.2 |
 | bit-exact verifiers | 9 | — |
-| lines of RTL | 11,261 | 4 |
+| lines of RTL | 11,298 | 4 |
 
 **Cycle time, which is the measure that matters.** 46 merged pull requests, **median 14 minutes** from open to merged, and PR size barely moves it — large changes (>1000 lines) median 16 minutes against 14 for small. That is because the work happens in the agent *before* the PR opens, so the real cost is agent wall-clock: **4–25 minutes** for a brief with one deliverable, **2–3.5 hours** for one containing "and" several times over.
 
@@ -76,7 +76,7 @@ graph LR
     F3["· Measurement ground truth"]
   end
   subgraph minimoog["Minimoog voice"]
-    M1["✓ One Moog voice bit-exact"]
+    M1["! One Moog voice bit-exact"]
     M2["✓ Matches our own spec"]
     M3["? Matches software references"]
     M4["✗ Matches real hardware"]
@@ -113,7 +113,7 @@ graph LR
   style F1 fill:#0E6B5E,color:#fff
   style F2 fill:#0E6B5E,color:#fff
   style F3 fill:#3f8f5f,color:#fff
-  style M1 fill:#0E6B5E,color:#fff
+  style M1 fill:#9A6510,color:#fff
   style M2 fill:#0E6B5E,color:#fff
   style M3 fill:#5B4B8A,color:#fff
   style M4 fill:#8E2438,color:#fff
@@ -132,7 +132,7 @@ graph LR
 | `F1` | Ladder bit-exact | **STAMPED** | node/F1-ladder |
 | `F2` | Modal bank bit-exact | **STAMPED** | node/F2-modal |
 | `F3` | Measurement ground truth | **GREEN** | 153 passed in 4.07s |
-| `M1` | One Moog voice bit-exact | **STAMPED** | node/M1-voice |
+| `M1` | One Moog voice bit-exact | **STALE** | rtl-sketch/voice_dp.v changed since this was last run |
 | `M2` | Matches our own spec | **STAMPED** | node/M2-minimoog |
 | `M3` | Matches software references **fidelity** | **REFUSED** | docs/reference-compare-results.json carries no passed/ok/success/green key -- no verdict to read |
 | `M4` | Matches real hardware **fidelity** | **BLOCKED** | 0 of 222 Legowelt recordings qualify -- needs one documented self-oscillation clip |

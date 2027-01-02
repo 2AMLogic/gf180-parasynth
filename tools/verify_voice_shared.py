@@ -106,18 +106,12 @@ def spec_as_direct(*modules) -> None:
 
 def stress(which, only=None):
     """verify_voice.scenarios' tuples: the longest frames, for the deadline.
-    shark3 modulates nothing: with a shark-tooth on oscillator 3 the modulation
-    tap of voice_dp.v is the band-limited wave and the model's is the raw one,
-    in the original voice as well (#2418), and that is not this bench's question.
-
-    `legal3`, only when named, is the longest frame the REGISTERS allow: three
-    modulated, drifting shark-tooths gliding at increments above 2^23, which is a
-    fundamental over 24 kHz. Model and RTL differ there for #2418's and #247's
-    reasons, so the run reports FAIL; only its DEADLINE line is meant."""
+    `legal3` is the longest frame the REGISTERS allow: three modulated, drifting
+    shark-tooths gliding at increments above 2^23, a fundamental over 24 kHz."""
     import voice_fx as vf
     out = []
     for key, waves, mod, notes in (
-            ("shark3", ("shark",) * 3, False, (60, 100, 36, 108, 72)),
+            ("shark3", ("shark",) * 3, True, (60, 100, 36, 108, 72)),
             ("rect3", ("pulse15", "pulse29", "square"), True, (60, 100, 36, 108, 72)),
             ("mixed3", ("shark", "shark", "pulse15"), True, (84, 108, 48, 96, 60)),
             ("saw3", ("saw",) * 3, True, (60, 100, 36, 108, 72)),
@@ -131,7 +125,7 @@ def stress(which, only=None):
             w += [(10 + 800 * j, "INC", k, x, False) for k, x in enumerate(vf.VoiceFx.note_incs(n, regs["detune"]))]
         if only is None or key in only:
             out.append((key, f"deadline stress, {'/'.join(waves)}", regs, w, 4000))
-    if only and "legal3" in only:
+    if only is None or "legal3" in only:
         regs = vf.VoiceFx.patch_regs(waves=("shark",) * 3, cutoff=(200, 12000), q=0.9, noise=0.3, nsel=1, glide_s=2.0,
                                      mod_mix=0.5, mod_wheel=1.0, mod_pitch=0.05, osc_mod=True, filt_mod=True,
                                      osc3_ctl=True, drift_cents=2.0)
@@ -139,7 +133,7 @@ def stress(which, only=None):
         w = [(0, "INC", k, x, True) for k, x in enumerate(lo)] + [(0, "GATE", 1)]
         for j in range(3):
             w += [(10 + 700 * j, "INC", k, x, False) for k, x in enumerate((hi, lo, hi)[j])]
-        out.append(("legal3", "deadline only: the longest register-legal frame", regs, w, 2800))
+        out.append(("legal3", "deadline stress, the longest register-legal frame", regs, w, 2800))
     return out
 
 

@@ -611,9 +611,9 @@ jobs:
       # soundfile-using modules give 376 passed / 0 skipped, vs 375 passed /
       # 1 skipped without; no corpus-gated test or probe misreports.
       - run: python -m pip install --upgrade pip numpy scipy pytest pytest-xdist pyyaml soundfile
-      # Five files under tools/ shell out to iverilog (test_check_f1_rtl_record,
+      # Six files under tools/ shell out to iverilog (test_check_f1_rtl_record,
       # test_check_iverilog_generate_case_string, test_run_controls,
-      # test_score_f1_rtl, test_trial). sympy is deliberately NOT installed:
+      # test_score_f1_rtl, test_trial, test_voice_shark_deadline). sympy is deliberately NOT installed:
       # test_tone_stage_schematic's sympy witness is meant to be a VISIBLE skip
       # beside two numpy-only witnesses of the same fact that do run.
       - run: sudo apt-get update && sudo apt-get install -y iverilog
@@ -703,7 +703,7 @@ jobs:
         run: python -m pytest $FPGA_UNCOVERED_PATHS -q
       - name: collection floor -- an exclusion cannot be silent
         run: |
-          FLOOR=360
+          FLOOR=383
           st=0
           out=$(python -m pytest $FPGA_UNCOVERED_PATHS --collect-only -q 2>&1) || st=$?
           n=$(printf '%s\n' "$out" | sed -n 's/^\([0-9][0-9]*\) tests\? collected.*/\1/p' | tail -n 1)
@@ -868,6 +868,8 @@ jobs:
         run: python rtl-sketch/verify_voice.py --set quick --osc2x --outdir build/voice-osc2x
       - name: M1b -- reconstructed 2x filter and measured pulse-duty challenger
         run: python rtl-sketch/verify_voice.py --set quick --only waves3 --filter2x --outdir build/voice-filter2x
+      - name: M1c -- shark-tooth modulation tap through the 2x filter (#2418)
+        run: python rtl-sketch/verify_voice.py --set quick --only sharkmod,sharkmod_tri,sharkmod_busy --filter2x --outdir build/voice-sharkmod
 
       # The integration checks. These are the ones that matter most and were
       # the last to reach CI: every block in this design was bit-exact against

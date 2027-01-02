@@ -145,6 +145,9 @@ help:
 ## clean half; `controls` runs the retained R1 width (INJECT_BUG_LADDER_XG25)
 ## on the same image and requires R1's recorded signature, first divergence
 ## y19 at frame 62 and 387 samples (--expect-first), not merely a failure.
+## #2418: a shark-tooth oscillator 3 on the modulation bus, in the R1 and R2
+## define sets. `controls` restores the corrected tap (SHARK_MOD_TAP) and
+## requires the unfixed RTL's own signature, `cut` at frame 1 and 200 samples.
 verify:
 	@$(RUN) --timeout 7200 --json build/verification/verify.json \
 	  "$(PY) -m pytest model/ spec/ tools/ fpga/ pnr/ rtl-sketch/test_verify_ctl_blindness.py rtl-sketch/test_verify_drums.py rtl-sketch/test_synth_count.py -q" \
@@ -155,6 +158,8 @@ verify:
 	  "$(PY) rtl-sketch/verify_synth_top.py --osc2x" \
 	  "$(PY) rtl-sketch/verify_voice.py --set quick --osc2x --outdir build/voice-osc2x" \
 	  "$(PY) rtl-sketch/verify_voice.py --set quick --only waves3 --filter2x --outdir build/voice-filter2x" \
+	  "$(PY) rtl-sketch/verify_voice.py --set quick --only sharkmod,sharkmod_tri,sharkmod_busy --filter2x --outdir build/voice-sharkmod-r1" \
+	  "$(PY) rtl-sketch/verify_voice.py --set quick --only sharkmod,sharkmod_tri,sharkmod_busy --filter2x --pulse2x --outdir build/voice-sharkmod-r2" \
 	  "$(PY) tools/verify_voice_scoped.py --extremes-index 0 --osc2x --filter2x --outdir build/voice-allmax-354" \
 	  "$(PY) rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --outdir build/top-m5a-filter2x" \
 	  "$(PY) rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --outdir build/top-voice-only-m5a-f2x" \
@@ -678,6 +683,7 @@ controls:
 	  "@baseline=voice-default $(PY) rtl-sketch/verify_voice.py --set quick --only default --outdir build/voice-clean-default" \
 	  "@baseline=voice-drift $(PY) rtl-sketch/verify_voice.py --set quick --only drift --outdir build/voice-clean-drift" \
 	  "@baseline=voice-waves3 $(PY) rtl-sketch/verify_voice.py --set quick --only waves3 --outdir build/voice-clean-waves3" \
+	  "@baseline=voice-sharkmod $(PY) tools/verify_voice_scoped.py --quick-key sharkmod --osc2x --filter2x --outdir build/voice-clean-sharkmod" \
 	  "@baseline=top-m5a-2x $(PY) rtl-sketch/verify_synth_top.py --m5a-smoke --osc2x --outdir build/top-clean-m5a-2x" \
 	  "@baseline=top-m5a-f2x $(PY) rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --outdir build/top-clean-m5a-f2x" \
 	  "@baseline=top-clap $(PY) rtl-sketch/verify_synth_top.py --clap-phrase --outdir build/top-clean-clap" \
@@ -700,6 +706,7 @@ controls:
 	  "@after=voice-drift $(PY) rtl-sketch/verify_voice.py --set quick --only drift --inject DRIFT_MEANSTEP --expect-fail --outdir build/voice-drift-meanstep" \
 	  "@after=voice-waves3 $(PY) rtl-sketch/verify_voice.py --set quick --only waves3 --inject SHARK_BLAMP_SIGN --expect-fail --outdir build/voice-shark-blamp-sign" \
 	  "$(PY) tools/verify_voice_scoped.py --extremes-index 0 --osc2x --filter2x --define INJECT_BUG_LADDER_XG25 --expect-fail --expect-first y19@62:387 --outdir build/voice-allmax-354-xg25" \
+	  "@after=voice-sharkmod $(PY) tools/verify_voice_scoped.py --quick-key sharkmod --osc2x --filter2x --inject SHARK_MOD_TAP --expect-fail --expect-first cut@1:200 --outdir build/voice-sharkmod-tap" \
 	  "@after=ctl $(PY) rtl-sketch/verify_ctl.py --link dr7rev1 --expect-fail --outdir build/ctl-rev1" \
 	  "@after=ctl $(PY) rtl-sketch/verify_ctl.py --inject SPI_ADDR7 --expect-fail --outdir build/ctl-addr7" \
 	  "@after=ctl $(PY) rtl-sketch/verify_ctl.py --inject SPI_DATA24 --expect-fail --outdir build/ctl-data24" \

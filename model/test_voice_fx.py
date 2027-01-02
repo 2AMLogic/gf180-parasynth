@@ -575,6 +575,32 @@ def test_release_rate_clamps_below_seven_microseconds():
     assert levels(65535) == [FULL24, 256, 1, 0, 0]  # fastest representable rate
 
 
+@pytest.mark.parametrize("phase,tap,corrected", [
+    (0x000000, -32768, True),   # the wrap and the valley: saw -32768, triangle -32768
+    (0x000080, -32768, True),   # saw -32768, triangle -32767: floor(-32767.18)
+    (0x400000, -2875, False),   # saw -16384, triangle 0:      floor(-2874.5)
+    (0x7FFFFF, 27018, True),    # saw -1, triangle 32767:      27018.0 exactly
+    (0x800000, 27018, True),    # the peak: saw 0, triangle 32767
+    (0xFFFFFF, -21271, True),   # saw 32767, triangle -32768:  floor(-21270.18)
+])
+def test_shark_tooth_modulation_tap_is_the_uncorrected_blend(phase, tap, corrected):
+    """Contract 6.9 on 6.4's table (#2418). The literals are
+    (5749 * saw + 27019 * tri) >> 15 evaluated from the contract's formulas, not
+    read back from the model. The RTL latched the edge-CORRECTED blend here and
+    agreed with the model at every phase away from an edge, so the phases are
+    the corners, plus one mid-slope. Oscillator 3 starts at `phase`; frame 1
+    must consume exactly that tap, while frame 0's audio sample is the
+    corrected one wherever an edge window is open."""
+    v = vf.VoiceFx()
+    regs = v.patch_regs(waves=("saw", "saw", "shark"), mix=(1.0, 0.8, 0.0),
+                        filt_mod=True, mod_wheel=1.0, mod_mix=0.0)
+    v.oscs[2].phase = phase
+    v.play(regs, [(0, "INC", 2, 1 << 20, True), (0, "GATE", 1)], 2)
+    assert v.trace["mod_sig"][0] == 0                 # reset: nothing to consume yet
+    assert v.trace["mod_sig"][1] == tap
+    assert (v.trace["osc"][2][0] != tap) == corrected
+
+
 def test_zero_increment_stalls_the_oscillator():
     """Open item 17.9. inc = 0 is a legal register value -- it is the reset
     value of section 14 -- that no host conversion produces: NOTE_INC's
