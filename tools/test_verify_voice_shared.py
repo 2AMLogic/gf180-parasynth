@@ -40,15 +40,36 @@ def test_check_reports_a_source_edit_the_copy_has_not_seen(monkeypatch, tmp_path
     assert gen.main(["--check"]) == 1
 
 
-@pytest.mark.parametrize("anchor", ["    wire [23:0] ph   = phase[kk];\n", "                S_DWAIT: begin\n",
-                                    "    reg         lad_sv, lad_ch;\n"])
-def test_a_missing_or_doubled_anchor_is_refused_and_writes_nothing(anchor, monkeypatch, tmp_path):
-    for bad in (SOURCE.replace(anchor, ""), SOURCE.replace(anchor, anchor * 2)):
-        src, out = tmp_path / "voice_dp.v", tmp_path / "out.v"
-        src.write_text(bad)
-        monkeypatch.setattr(gen, "SOURCE", src)
-        monkeypatch.setattr(gen, "TARGET", out)
-        assert gen.main([]) == 2 and not out.exists()
+@pytest.mark.parametrize("anchor", [
+    "    wire [23:0] ph   = phase[kk];\n", "    reg         lad_sv, lad_ch;\n",
+    "                S_DWAIT: begin\n", "                S_ACC: begin\n",
+    "                S_LGO: begin\n",
+    "                    lad_ch <= 1'b0; y_seen <= 1'b0; d_seen <= 1'b0;\n",
+    "                    state <= S_EA1;\n",
+])
+@pytest.mark.parametrize("copies", [0, 2])
+def test_a_missing_or_doubled_anchor_is_refused_and_writes_nothing(anchor, copies, monkeypatch, tmp_path, capsys):
+    assert SOURCE.count(anchor) == 1
+    src, out = tmp_path / "voice_dp.v", tmp_path / "out.v"
+    src.write_text(SOURCE.replace(anchor, anchor * copies))
+    out.write_bytes(b"last good generation\n")
+    monkeypatch.setattr(gen, "SOURCE", src)
+    monkeypatch.setattr(gen, "TARGET", out)
+    monkeypatch.setattr(gen, "ROOT", tmp_path)
+    for args in ([], ["--check"]):
+        assert gen.main(args) == 2
+        assert "REFUSED" in capsys.readouterr().out
+        assert out.read_bytes() == b"last good generation\n"
+
+
+def test_reversed_span_is_refused():
+    with pytest.raises(gen.Refused):
+        gen.span("end start", "start", "end", "")
+
+
+def test_launch_must_end_at_the_advance():
+    with pytest.raises(gen.Refused, match="missing end"):
+        gen.generate(SOURCE.replace("state <= S_EA1;\n                end\n", "state <= S_EA1;\n"))
 
 
 def test_undef_resolves_only_the_named_options():

@@ -85,20 +85,30 @@ def undef(text: str, names) -> str:
     return "".join(out)
 
 
+def positions(text: str, *anchors: str) -> list[int]:
+    """Locate each anchor once in the whole input, in the order the edit needs."""
+    result = []
+    end = 0
+    for anchor in anchors:
+        count = text.count(anchor)
+        if count != 1:
+            raise Refused(f"anchor occurs {count} times, not once: {anchor.strip()[:90]!r}")
+        start = text.index(anchor)
+        if start < end:
+            raise Refused(f"anchor out of order: {anchor.strip()[:90]!r}")
+        result.append(start)
+        end = start + len(anchor)
+    return result
+
+
 def one(text: str, old: str, new: str) -> str:
-    if text.count(old) != 1:
-        raise Refused(f"anchor occurs {text.count(old)} times, not once: {old.strip()[:90]!r}")
+    positions(text, old)
     return text.replace(old, new)
 
 
 def span(text: str, first: str, last: str, new: str) -> str:
     """Replace from the start of `first` up to, not including, `last`."""
-    if text.count(first) != 1:
-        raise Refused(f"anchor occurs {text.count(first)} times, not once: {first.strip()[:90]!r}")
-    i = text.index(first)
-    j = text.find(last, i)
-    if j < 0:
-        raise Refused(f"no {last.strip()[:60]!r} after {first.strip()[:60]!r}")
+    i, j = positions(text, first, last)
     return text[:i] + new + text[j:]
 
 
@@ -199,20 +209,23 @@ def generate(src: str) -> str:
             "            end\n")
     t = one(t, "            if (lad_yv &&  lad_ych) begin d19 <= lad_y; d_seen <= 1'b1; end\n", "")
     # the launch, once per sub-step: 0 then goes round for 1; 1 waits for 0 to be out of the ladder
-    i = t.index("                S_LGO: begin\n")
-    j = t.index("                    lad_ch <= 1'b0; y_seen <= 1'b0; d_seen <= 1'b0;\n", i)
-    k = t.index("                    state <= S_EA1;\n                end\n", j)
-    launch = t[i:j].replace("S_LGO: begin\n", "S_LGO: if (!sub || fphase) begin\n"
-                            "`ifdef INJECT_BUG_VOICE_DIRECT_STALE\n"
-                            "                    if (!sub)                             // NEGATIVE CONTROL: sub-step 0 again\n"
-                            "`endif\n")
-    t = (t[:i] + launch + "                    y_seen <= 1'b0;\n" + t[j:k].split("\n", 1)[1]
+    launch = "                S_LGO: begin\n"
+    clear = "                    lad_ch <= 1'b0; y_seen <= 1'b0; d_seen <= 1'b0;\n"
+    advance = "                    state <= S_EA1;\n"
+    i, j, k = positions(t, launch, clear, advance)
+    if not t.startswith("                end\n", k + len(advance)):
+        raise Refused("missing end after S_LGO launch")
+    t = (t[:i] + "                S_LGO: if (!sub || fphase) begin\n"
+                 "`ifdef INJECT_BUG_VOICE_DIRECT_STALE\n"
+                 "                    if (!sub)                             // NEGATIVE CONTROL: sub-step 0 again\n"
+                 "`endif\n"
+         + t[i + len(launch):j] + "                    y_seen <= 1'b0;\n" + t[j + len(clear):k]
          + "                    if (sub) state <= S_EA1;\n"
            "                    else begin\n"
            "                        sub <= 1'b1; mixacc <= 0; kk <= 2'd0; win <= 2'd0; c_pp <= 0; c_ps <= 0;\n"
            "                        b_pp <= 0; b_ps <= 0; m3_valid <= 1'b0; state <= S_WIN;\n"
-           "                    end\n                end\n"
-         + t[k:].split("\n", 2)[2])
+           "                    end\n"
+         + t[k + len(advance):])
 
     # ---- the drum path -------------------------------------------------------------------
     t = one(t, "    reg [15:0] vol, dvol, bvol;\n", "    reg [15:0] vol;\n")
