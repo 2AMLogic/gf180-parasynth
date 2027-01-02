@@ -166,6 +166,12 @@ verify:
 	  "$(PY) rtl-sketch/verify_synth_top.py --drum-solo SD --drum-seconds 0.15 --outdir build/top-drum-solo-smoke" \
 	  "$(PY) tools/gen_rate_conv_2x.py --check" \
 	  "$(PY) tools/gen_synth_top_voice.py --check" \
+	  "$(PY) tools/gen_voice_direct.py --check" \
+	  "$(PY) tools/verify_voice_shared.py conv" \
+	  "$(PY) tools/verify_voice_shared.py --stress voice --osc2x --filter2x --outdir build/voice-shared-stress" \
+	  "$(PY) tools/verify_voice_shared.py --direct --stress voice --outdir build/voice-direct-stress" \
+	  "$(PY) tools/verify_voice_shared.py top --m5a-smoke --filter2x --voice-only --outdir build/top-voice-shared" \
+	  "$(PY) tools/verify_voice_shared.py --direct top --m5a-smoke --filter2x --voice-only --outdir build/top-voice-direct" \
 	  "$(PY) tools/verify_rate_conv_2x.py" \
 	  "$(PY) tools/verify_mono_case.py" \
 	  "$(PY) fpga/verify_fixture.py --outdir build/fx-base" \
@@ -322,6 +328,7 @@ verify:
 ## 32 tests, ~1 s measured. `make controls` runs the same file.
 verify-fast:
 	@$(RUN) --timeout 1200 --json build/verification/verify-fast.json \
+	  "$(PY) -m pytest -q -s tools/test_verify_voice_shared.py -k 'bank3_reaches or shared_bank_deadline'" \
 	  "$(PY) -m pytest tools/test_run_case.py -q" \
 	  "$(PY) -m pytest model/test_filter_rate_chain.py tools/test_rate_conv_2x.py tools/test_mono_m5a_score.py tools/test_measure_m5a_saw_cutoff.py tools/test_score_m5a_i2s.py tools/test_compare_m5a_i2s_candidate.py tools/test_score_drum_i2s.py tools/test_compare_drum_i2s_candidate.py tools/test_verify_m5a_filter2x_i2s.py tools/test_measure_m5a_filter_oversample.py tools/test_measure_m5a_filter_headroom.py tools/test_measure_m5a_pulse_duty.py tools/test_measure_m5a_signal_path.py tools/test_mono_artifact_probe.py tools/test_diagnose_tom_body.py tools/test_measure_m5a_attack_bias.py tools/test_measure_mono_attack_context.py tools/test_measure_mono_m1a_reference.py tools/test_mono_m1a_score.py tools/test_qualify_m1a_attack.py tools/test_measure_m1a_volume_mapping.py tools/test_regen_m1a_units.py tools/test_verify_attack_context_model.py tools/test_check_attack_context_rebind.py tools/test_m5a_fast_workflow.py tools/test_score_ensemble_i2s.py tools/test_compare_ensemble_candidate.py tools/test_compare_candidate_tails.py tools/test_result_destination.py tools/test_run_all.py tools/test_refusal_exit_census.py tools/test_manifest.py tools/test_characterize_synth_top.py tools/test_external_claim.py tools/test_check_workflows.py tools/test_setup_ci_verilator.py tools/test_check_attested_hashes.py tools/test_signoff_klt_version.py tools/test_provenance_retention.py tools/test_corpus_path_single_source.py pnr/test_report_synth_area.py pnr/orfs/test_area_provenance.py rtl-sketch/test_m5a_stimulus.py rtl-sketch/test_verify_ctl_blindness.py rtl-sketch/test_verify_drums.py rtl-sketch/test_synth_count.py -q" \
  	  "$(PY) -m pytest fpga/test_selected_preset.py fpga/test_build_selected.py fpga/test_build_arty.py fpga/test_publish_arty.py fpga/test_xdc_bindings.py fpga/test_verify_xdc_binding.py fpga/test_probe_xdc_bindings.py tools/test_check_arty_evidence_binding.py fpga/test_publish_binding.py fpga/test_arty_sd_top.py fpga/test_verify_sd_dac.py fpga/test_publish_selected.py fpga/test_uart_host.py fpga/test_uart_host_rolling.py fpga/test_hold_timing.py fpga/test_uart_replay_reuse.py tools/test_setup_ci_oss_cad.py fpga/test_spi_host.py fpga/test_midi_session.py fpga/test_late_events.py fpga/test_coremidi_input.py fpga/test_measure_mac_midi_latency.py fpga/test_image_kit.py fpga/test_midi_image_kit.py fpga/test_pads_rom.py fpga/test_build_arty_pads.py fpga/test_named_r1.py fpga/test_named_r2.py fpga/test_verifier_summary_exit.py -q" \
@@ -735,6 +742,19 @@ controls:
 	  "@after=top-default $(PY) rtl-sketch/verify_synth_top.py --inject DRUM_DONE_NOWAIT --expect-fail --outdir build/top-nowait" \
 	  "@after=top-voice-only $(PY) rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --inject DRUM_READY_STALL --expect-fail --outdir build/top-voice-only-stall" \
 	  "@after=top-voice-only $(PY) rtl-sketch/verify_synth_top.py --m5a-smoke --filter2x --voice-only --inject VOICE_SILENT --expect-fail --outdir build/top-voice-only-silent" \
+	  "@baseline=rate-conv-shared $(PY) tools/verify_voice_shared.py conv" \
+	  "@baseline=voice-shared-saw3 $(PY) tools/verify_voice_shared.py --stress voice --only saw3 --osc2x --filter2x --outdir build/voice-shared-clean" \
+	  "@baseline=voice-direct-mixed3 $(PY) tools/verify_voice_shared.py --direct --stress voice --only mixed3 --outdir build/voice-direct-clean" \
+	  "@after=rate-conv-shared $(PY) tools/verify_voice_shared.py conv --inject RATE_CONV_2X_SIGN --expect-fail" \
+	  "@after=rate-conv-shared $(PY) tools/verify_voice_shared.py conv --inject RATE_CONV_2X_NEWEST --expect-fail" \
+	  "@after=rate-conv-shared $(PY) tools/verify_voice_shared.py conv --inject RATE_CONV_2X_CLAMP --expect-fail" \
+	  "@after=voice-shared-saw3 $(PY) tools/verify_voice_shared.py --stress voice --only saw3 --osc2x --filter2x --inject OSC2X_BANK_CROSSTALK --expect-fail --outdir build/voice-shared-crosstalk" \
+	  "@after=voice-shared-saw3 $(PY) tools/verify_voice_shared.py --stress voice --only saw3 --osc2x --filter2x --inject OSC2X_BANK_LASTPAIR --expect-fail --outdir build/voice-shared-lastpair" \
+	  "@after=voice-direct-mixed3 $(PY) tools/verify_voice_shared.py --direct --stress voice --only mixed3 --inject VOICE_DIRECT_SUBPHASE --expect-fail --outdir build/voice-voice-direct-subphase" \
+	  "@after=voice-direct-mixed3 $(PY) tools/verify_voice_shared.py --direct --stress voice --only mixed3 --inject VOICE_DIRECT_STEP --expect-fail --outdir build/voice-voice-direct-step" \
+	  "@after=voice-direct-mixed3 $(PY) tools/verify_voice_shared.py --direct --stress voice --only mixed3 --inject VOICE_DIRECT_STALE --expect-fail --outdir build/voice-voice-direct-stale" \
+	  "@after=voice-direct-mixed3 $(PY) tools/verify_voice_shared.py --direct --stress voice --only mixed3 --inject VOICE_DIRECT_NOWAIT --expect-fail --outdir build/voice-voice-direct-nowait" \
+	  "@after=voice-direct-mixed3 $(PY) tools/verify_voice_shared.py --direct --stress voice --only mixed3 --inject DECIM_OUT_SIGN --expect-fail --outdir build/voice-decim-out-sign" \
 	  "@after=top-default $(PY) rtl-sketch/verify_synth_top.py --inject DRUMS_ABSENT --expect-fail --outdir build/top-voice-only-kit-gone" \
 	  "$(PY) tools/run_case.py --inject MONO_PITCH_UP_25_CENTS M5B --results build/case-m5b-pitch --expect changed" \
 	  "@after=fixture $(PY) fpga/verify_fixture.py --wrong no-coef-seq --expect-fail --outdir build/fx-nocoef" \

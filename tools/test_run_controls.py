@@ -224,11 +224,12 @@ def test_live_recipe_parses_and_validates():
     run_controls.validate(specs)
     base = [s for s in specs if s["role"] == "baseline"]
     mut = [s for s in specs if s["role"] == "mutant"]
-    assert len(base) == 18 and len(mut) == 52
+    assert len(base) == 21 and len(mut) == 62
 
 
 VERIFIERS = ("verify_voice.py", "verify_ctl.py", "verify_synth_top.py", "verify_drums.py",
-             "verify_fixture.py", "verify_rate_conv_2x.py", "f1_rtl_filter_path.py")
+             "verify_fixture.py", "verify_rate_conv_2x.py", "f1_rtl_filter_path.py",
+             "verify_voice_shared.py")
 FLAGS = ("--inject", "--expect-fail", "--expect-mismatch", "--wrong", "--inject-clamp", "--define")
 
 

@@ -51,8 +51,8 @@ RTL := $(abspath $(DESIGN_DIR)/../../../rtl-sketch)
 export VERILOG_FILES   = $(RTL)/synth_top.v $(RTL)/spi_ctl.v $(RTL)/drum_regs.v $(RTL)/drum_kit.v $(RTL)/drum_dp.v $(RTL)/modal_dp.v $(RTL)/voice_dp.v $(RTL)/recip_div.v $(RTL)/ladder_dp_n.v $(RTL)/i2s_tx.v $(RTL)/osc_2x_saw_bank.v $(RTL)/osc_2x_saw_path.v $(RTL)/polyblep_saw_pair.v $(RTL)/osc_substep_pair.v $(RTL)/decimate_2x_tm_sym.v $(RTL)/rate_conv_2x.v
 export VERILOG_INCLUDE_DIRS = $(RTL)
 # READ THIS BEFORE QUOTING A VOICE AREA. No defines here means voice_dp's LEGACY single-rate
-# oscillator and filter. The voice the Arty image builds with, and the one `make verify` runs
-# through the pins (--m5a-smoke --filter2x), is the 2x saw + 2x filter:
+# oscillator and filter. The voice `make verify` runs through the pins (--m5a-smoke
+# --filter2x) uses R1's switches on the current sources, the 2x saw + 2x filter:
 #     VERILOG_DEFINES='-DVOICE_OSC_2X -DVOICE_FILTER_2X'
 # Pass it on the make command line and record it with the number. The two differ in area.
 #
@@ -67,6 +67,31 @@ export VERILOG_INCLUDE_DIRS = $(RTL)
 ifeq ($(VOICE_ONLY),1)
 export DESIGN_NAME     = synth_top_voice
 export VERILOG_FILES   = $(RTL)/synth_top_voice.v $(RTL)/spi_ctl.v $(RTL)/voice_dp.v $(RTL)/recip_div.v $(RTL)/ladder_dp_n.v $(RTL)/i2s_tx.v $(RTL)/osc_2x_saw_bank.v $(RTL)/osc_2x_saw_path.v $(RTL)/polyblep_saw_pair.v $(RTL)/osc_substep_pair.v $(RTL)/decimate_2x_tm_sym.v $(RTL)/rate_conv_2x.v
+endif
+# THE SMALLER 2x VOICES (issue #1048, docs/voice-area-options.md), with VOICE_ONLY=1:
+#   VOICE_IMPL=shared   the shared oscillator bank and rate converter, both enabled.
+#                       Compared with VoiceFx at 2cd5688a with R1's switches.
+#   VOICE_IMPL=direct   voice_dp_direct.v, 96 kHz from oscillator to filter; no defines. NOT
+#                       sample-identical: its specification is model/voice_direct2x.py.
+# SYNTH_SCRIPT=<path>/gf180_7t/synth_clockgate.tcl adds clock gating to any of them.
+VOICE_TOP_RTL = $(RTL)/synth_top_voice.v $(RTL)/spi_ctl.v $(RTL)/recip_div.v $(RTL)/ladder_dp_n.v $(RTL)/i2s_tx.v
+ifneq ($(VOICE_IMPL),)
+ifneq ($(VOICE_ONLY),1)
+$(error VOICE_IMPL requires VOICE_ONLY=1)
+endif
+ifeq ($(VOICE_IMPL),shared)
+# Listing a replacement without its define leaves it uninstantiated. Keep
+# unrelated command-line defines and export exactly one of each selection.
+ifneq ($(filter -DVOICE_PULSE_2X -DVOICE_PULSE_2X=% VOICE_PULSE_2X VOICE_PULSE_2X=%,$(VERILOG_DEFINES)),)
+$(error VOICE_PULSE_2X exceeds the shared bank's frame budget with ROUTE enabled)
+endif
+override export VERILOG_DEFINES := $(strip $(filter-out -DVOICE_OSC_2X -DVOICE_FILTER_2X,$(VERILOG_DEFINES)) -DVOICE_OSC_2X -DVOICE_FILTER_2X)
+export VERILOG_FILES   = $(VOICE_TOP_RTL) $(RTL)/voice_dp.v $(RTL)/voice_shared/osc_2x_saw_bank.v $(RTL)/voice_shared/rate_conv_2x.v
+else ifeq ($(VOICE_IMPL),direct)
+export VERILOG_FILES   = $(VOICE_TOP_RTL) $(RTL)/voice_dp_direct.v $(RTL)/decim_out_2x.v
+else
+$(error Unknown VOICE_IMPL=$(VOICE_IMPL), choose shared or direct)
+endif
 endif
 export SDC_FILE        = $(DESIGN_DIR)/constraint.sdc
 # voice_dp's sine (256 x 16) / g (129 x 16) / kc (33 x 16) tables and the ladder's tanh16 are
