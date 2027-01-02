@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'">
+<title>gf180-parasynth playground</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.mjs"></script>
+</head>
+<body>
+<main>
+<header>
+  <h1>gf180-parasynth</h1>
+  <p>Play the chip's synthesizer voice in your browser. This page runs the same integer
+  arithmetic the chip design is checked against. <strong>No chip has been made yet: this is
+  simulation.</strong></p>
+  <p class="config">Configuration: <b id="config"></b></p>
+</header>
+
+<section aria-labelledby="play-h">
+  <h2 id="play-h">Play</h2>
+  <div class="row">
+    <button id="start" class="primary">Start audio</button>
+    <label>Preset <select id="preset"></select></label>
+    <label>Keys <select id="mode">
+      <option value="mono">One note, last key wins</option>
+      <option value="para">Up to three notes, one filter</option>
+    </select></label>
+    <span class="octave">Octave
+      <button id="down" aria-label="Octave down">&minus;</button>
+      <output id="octave"></output>
+      <button id="up" aria-label="Octave up">+</button></span>
+  </div>
+  <div id="keys" role="group" aria-label="Piano keys"></div>
+  <p class="hint">Computer keys: <kbd>A</kbd> to <kbd>;</kbd> are the white keys, <kbd>W</kbd> <kbd>E</kbd>
+  <kbd>T</kbd> <kbd>Y</kbd> <kbd>U</kbd> <kbd>O</kbd> <kbd>P</kbd> the black ones. <kbd>Z</kbd> and
+  <kbd>X</kbd> change octave.</p>
+  <div id="knobs"></div>
+  <div class="row status">
+    <canvas id="scope" width="600" height="80" aria-hidden="true"></canvas>
+    <p id="status" role="status">Audio is off.</p>
+  </div>
+</section>
+
+<section aria-labelledby="clips-h">
+  <h2 id="clips-h">Listen</h2>
+  <p>Rendered from the Python fixed-point model at the level the chip would send out, with no
+  normalising and no effects.</p>
+  <ul id="clips"></ul>
+</section>
+
+<section aria-labelledby="check-h">
+  <h2 id="check-h">Check this browser</h2>
+  <p>Plays recorded test notes through this page's voice, silently, and compares every sample with
+  the Python model's answer.</p>
+  <div class="row"><button id="verify">Run the comparison</button> <p id="result" role="status"></p></div>
+</section>
+
+<footer><p>What this does and does not prove is in
+<a href="https://github.com/2AMLogic/gf180-parasynth/blob/main/docs/listen/README.md">the listening notes</a>.</p></footer>
+</main>
+</body>
+</html>

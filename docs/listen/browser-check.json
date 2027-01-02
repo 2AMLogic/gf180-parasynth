@@ -1,0 +1,33 @@
+{
+ "seconds": 20,
+ "keyPeak": 17743,
+ "mousePeak": 13889,
+ "brightness": [
+  0.03972929126399199,
+  0.2244128945485925,
+  0.018908104798159346
+ ],
+ "mouseReleasePeak": 0,
+ "wallSeconds": 20.000200000047684,
+ "audioSeconds": 19.962666666666667,
+ "freshFrames": true,
+ "realtimeRatio": 0.9981233520974326,
+ "underrunSeconds": 0,
+ "chordPeak": 16250,
+ "minChordPeak": 12554,
+ "verify": {
+  "frames": 107744,
+  "bad": 0,
+  "ms": 56.799999952316284,
+  "speed": 39.5187793758991
+ },
+ "control": {
+  "frames": 107744,
+  "bad": 3803,
+  "ms": 46.60000014305115,
+  "speed": 48.168812441546415
+ },
+ "browser": "HeadlessChrome/160.0.8195.19",
+ "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+ "pass": true
+}

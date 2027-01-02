@@ -29,6 +29,12 @@ The T1 evidence-tier verdict for this block, graded by `klt signoff --manifest` 
 <!-- claim: grep="^\[MET  \] T1 #9 Testbenches shipped$" in=manifests/verdict.txt issue=789 note="the first attested item this sentence names" -->
 <!-- claim: grep="^\[MET  \] T1 #10 Repo hygiene$" in=manifests/verdict.txt issue=789 note="the second" -->
 
+## Hear it
+
+[`docs/listen/`](docs/listen/README.md) has audio clips of the voice and a page that plays it
+live in a browser, both from the fixed-point model. That page says what the audio
+does and does not prove.
+
 ## Where we are
 
 ### The board
