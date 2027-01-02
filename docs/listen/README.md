@@ -73,7 +73,12 @@ node tools/listen_parity.mjs --controls       # every injected bug must be caugh
 node tools/listen_startup.mjs                 # keys pressed while the audio is starting
 node tools/listen_browser_check.mjs           # drives the page in headless Chrome (Node 22+)
 python3 tools/listen_demo.py rtl growl-bass   # one clip through the RTL (needs Verilator)
+python3 tools/listen_demo.py rtl growl-bass --inject KEFF   # clean run, then bypass resonance compensation
 ```
+
+The `KEFF` control requires the clean build to match the model for the entire clip.
+It reports a catch only if the injected build first differs at `k_eff`. An incomplete
+run or a missed frame deadline gives `REFUSED`.
 
 The page itself has a **Run the comparison** button that repeats the sample check in your browser.
 The recorded browser run is [`browser-check.json`](browser-check.json).

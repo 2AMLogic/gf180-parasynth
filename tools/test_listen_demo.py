@@ -98,18 +98,76 @@ def test_host_vectors_do_not_depend_on_the_last_bits_of_pow():
     assert ld.host_patches(10 ** 6) != want                             # control: a real change still shows
 
 
+@pytest.mark.parametrize("already_broken", [True, False])
+def test_rtl_keff_requires_a_clean_pass_on_the_same_clip(monkeypatch, capsys, already_broken):
+    """Run the real generator and comparator on the first growl-bass frame.
+    The KEFF defect puts raw k on k_eff. If both builds do that, refuse."""
+    import verify_voice as vv
+    regs, writes, _ = ld.score("growl-bass")[0]
+    monkeypatch.setattr(ld, "score", lambda name: [(regs, [w for w in writes if w[0] == 0], 1)])
+    original = vv.scenarios
+    builds = []
+
+    def simulate(outdir, defines, rtl, simulator, go):
+        builds.append(defines)
+        row, state = (pathlib.Path(outdir) / "voice_expected.txt").read_text().splitlines()
+        fields = row.split()
+        tap = vv.FIELDS.index("k_eff")
+        assert int(fields[tap]) != regs["k"]
+        if already_broken or "INJECT_BUG_VOICE_KEFF" in defines:
+            fields[tap] = str(regs["k"])
+        output = pathlib.Path(outdir) / "voice_rtl_out.txt"
+        output.write_text(f"0 {' '.join(fields)} 200\n{state}\n")
+        return output
+
+    monkeypatch.setattr(vv, "simulate", simulate)
+    status = ld.cmd_rtl("growl-bass", None, "KEFF")
+    out = capsys.readouterr().out
+    assert "first k_eff mismatch at frame 0 [growl-bass]" in out
+    if already_broken:
+        assert status == 2 and "REFUSED" in out and "KEFF CAUGHT" not in out, out
+        assert builds == [[]]
+    else:
+        assert status == 0 and "KEFF CAUGHT" in out, out
+        assert builds == [[], ["INJECT_BUG_VOICE_KEFF"]]
+    assert vv.scenarios is original
+
+
+@pytest.mark.parametrize("inject, status", [(None, 2), ("KEFF", 2), ("KEFF", 0)])
+def test_rtl_restores_scenarios_on_an_incomplete_comparison(monkeypatch, inject, status):
+    import verify_voice as vv
+    original = vv.scenarios
+    calls = []
+
+    def incomplete(argv):
+        calls.append(argv)
+        assert {s[0] for s in vv.scenarios("full")} == {"growl-bass"}
+        if status == 0:  # A pass on only part of the clip is insufficient.
+            vv.LAST_COMPARE.update(n=1, status=0, mism=dict.fromkeys(vv.FIELDS, 0))
+        return status
+
+    monkeypatch.setattr(vv, "main", incomplete)
+    assert ld.cmd_rtl("growl-bass", None, inject) == 2
+    assert vv.scenarios is original
+    assert len(calls) == 1 and "--inject" not in calls[0]
+
+
 def rtl_result(monkeypatch, compared: dict, deadline: dict, status: int) -> int:
-    """`rtl growl-bass --inject KEFF` with the simulation replaced by its outcome."""
+    """A clean pass, then the given result for `rtl growl-bass --inject KEFF`."""
     import verify_voice as vv
 
-    def main(_argv):
+    def main(argv):
+        assert not vv.LAST_COMPARE and not vv.DEADLINE
+        if "--inject" not in argv:
+            vv.LAST_COMPARE.update(n=206400, status=0, mism=dict.fromkeys(vv.FIELDS, 0))
+            vv.DEADLINE.update(go=8)
+            return 0
         vv.LAST_COMPARE.update(compared)
         vv.DEADLINE.update(deadline)
         return status
-    monkeypatch.setattr(vv, "scenarios", vv.scenarios)             # cmd_rtl replaces it; restore it after
     monkeypatch.setattr(vv, "main", main)
     monkeypatch.setattr(vv, "LAST_COMPARE", {"n": 206400, "mism": {"k_eff": 9}})   # stale: must not count
-    monkeypatch.setattr(vv, "DEADLINE", {})
+    monkeypatch.setattr(vv, "DEADLINE", {"overrun_frame": 0})
     return ld.cmd_rtl("growl-bass", None, "KEFF")
 
 
@@ -125,6 +183,7 @@ def test_rtl_defect_needs_a_completed_comparison_that_shows_it(monkeypatch, caps
     for compared, deadline, status, want in [
             ({}, {"overrun_frame": 0}, 1, 2),                      # overrun at frame 0, nothing compared
             ({}, {}, 2, 2),                                        # did not build or run
+            (mism(k_eff=5), {}, 2, 2),                             # a refusal invalidates even a matching symptom
             ({**mism(k_eff=5), "n": n - 1}, {}, 1, 2),             # short comparison
             (mism(k_eff=5), {"late_samples": 3}, 1, 2),
             (mism(), {}, 0, 1),                                    # defect not seen

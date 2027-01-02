@@ -9,7 +9,7 @@ from the float audition code.
     python tools/listen_demo.py check             # data + vectors + clip files are what this tree yields
     python tools/listen_demo.py check --clips     # ... and re-render every clip (minutes)
     python tools/listen_demo.py rtl NAME          # play one voice clip through rtl-sketch/voice_dp.v
-    python tools/listen_demo.py rtl NAME --inject KEFF   # ... with an RTL defect: exit 0 only if k_eff is where it shows
+    python tools/listen_demo.py rtl NAME --inject KEFF   # require a clean pass, then a mismatch at k_eff
 
 Exit: 0 ok, 1 something differs, 2 REFUSED (could not be checked).
 
@@ -380,13 +380,14 @@ def check(clips: bool, jobs: int) -> int:
 RTL_DEFECT_TAP = {"KEFF": "k_eff"}
 
 
-def defect_verdict(inject: str, frames: int, compared: dict, deadline: dict) -> tuple:
-    """(exit status, text) for an injected run, from verify_voice's LAST_COMPARE
-    and DEADLINE. CAUGHT needs all `frames` compared, the defect's own tap wrong
+def defect_verdict(inject: str, frames: int, status: int, compared: dict, deadline: dict) -> tuple:
+    """(exit status, text) for an injected run, from verify_voice's exit status,
+    LAST_COMPARE and DEADLINE. CAUGHT needs all `frames` compared, the defect's own tap wrong
     and every tap computed before it right. A missed deadline is not a catch."""
     tap = RTL_DEFECT_TAP[inject]
-    if compared.get("n") != frames:
-        return 2, f"REFUSED: {inject}: the comparison did not complete (deadline: {deadline or 'nothing reported'})"
+    if status not in (0, 1) or compared.get("n") != frames:
+        return 2, (f"REFUSED: {inject}: the comparison did not complete "
+                   f"(exit {status}, deadline: {deadline or 'nothing reported'})")
     if "overrun_frame" in deadline or deadline.get("late_samples"):
         return 2, f"REFUSED: {inject}: the run missed its frame deadline ({deadline})"
     taps = [f for f in compared["mism"] if f != "sample"]    # `sample` is the last result, listed first
@@ -401,21 +402,36 @@ def defect_verdict(inject: str, frames: int, compared: dict, deadline: dict) -> 
 def cmd_rtl(name: str, outdir: str | None, inject: str | None) -> int:
     """One clip's own register writes through voice_dp.v under Verilator, every
     sample and tap compared by rtl-sketch/verify_voice.py."""
+    from unittest.mock import patch
     import verify_voice as vv
     if name == "drums" or name not in CLIPS:
         print("REFUSED: rtl takes a voice clip: " + ", ".join(c for c in CLIPS if c != "drums")); return 2
     if inject and inject not in RTL_DEFECT_TAP:
         print(f"REFUSED: no expected tap is recorded for {inject}; one of {', '.join(RTL_DEFECT_TAP)}"); return 2
     segs = score(name)
-    vv.scenarios = lambda which, only=None: [(name, f"{name} segment {i}", r, w, n)
-                                             for i, (r, w, n) in enumerate(segs)]
-    vv.LAST_COMPARE.clear(); vv.DEADLINE.clear()             # only this run's evidence counts
+    frames = sum(n for _, _, n in segs)
+
+    def clip_scenarios(which, only=None):
+        return [(name, f"{name} segment {i}", r, w, n) for i, (r, w, n) in enumerate(segs)]
+
+    def run(directory, *flags):
+        # verify_voice stores its inputs and results in module globals. Give each
+        # build fresh evidence and restore the normal scenarios even on error.
+        with patch.multiple(vv, scenarios=clip_scenarios, LAST_COMPARE={}, DEADLINE={}, F1CAL_FAULT=None):
+            status = vv.main(["--simulator", "verilator", "--outdir", str(directory), *flags])
+            return status, vv.LAST_COMPARE, vv.DEADLINE
+
     with tempfile.TemporaryDirectory() as tmp:
-        status = vv.main(["--simulator", "verilator", "--outdir", outdir or tmp]
-                         + (["--inject", inject] if inject else []))
-    if not inject:
-        return status
-    status, text = defect_verdict(inject, sum(n for *_, n in segs), vv.LAST_COMPARE, vv.DEADLINE)
+        directory = pathlib.Path(outdir or tmp)
+        status, clean, _ = run(directory / "clean" if inject else directory)
+        if not inject:
+            return status
+        if status != 0 or clean.get("n") != frames:
+            print(f"REFUSED: {inject}: clean {name} run did not pass "
+                  f"(exit {status}, compared {clean.get('n', 0)} of {frames} frames)")
+            return 2
+        status, compared, deadline = run(directory, "--inject", inject)
+    status, text = defect_verdict(inject, frames, status, compared, deadline)
     print(text)
     return status
 
