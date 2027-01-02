@@ -1,0 +1,27 @@
+{
+ "seconds": 20,
+ "keyPeak": 26466,
+ "mousePeak": 14206,
+ "brightness": [
+  0.03935489011583297,
+  0.22678307843732848,
+  0.018088155779051995
+ ],
+ "realtimeRatio": 1,
+ "underrunSeconds": 0,
+ "verify": {
+  "frames": 107744,
+  "bad": 0,
+  "ms": 74.5,
+  "speed": 30.129753914988818
+ },
+ "control": {
+  "frames": 107744,
+  "bad": 3803,
+  "ms": 57.10000014305115,
+  "speed": 39.31114993070336
+ },
+ "browser": "Chrome/159.0.8154.113",
+ "cpu": "Apple M5 Max",
+ "pass": true
+}
